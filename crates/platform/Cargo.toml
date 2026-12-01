@@ -12,4 +12,5 @@ vdev.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 evdev.workspace = true
-nix = { version = "0.29", features = ["fs"] }
+libc.workspace = true
+nix = { version = "0.29", features = ["fs", "poll"] }

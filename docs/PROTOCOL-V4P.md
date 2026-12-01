@@ -145,3 +145,19 @@ Idle-сэмпл (`tests/fixtures/vader4pro_idle.txt`):
 4. ~~Вибрация `0x0F`~~ — ✅ подтверждена физически (оба мотора + триггеры).
 5. Поведение BT-режима (ожидается отсутствие vendor-интерфейса).
 6. Что за вариант `37d7:3001` (padctl) — на этом экземпляре не встречается.
+
+## 8. Интеграция с Linux (демон, скрытие)
+
+- **Демон `flystationd`**: passthrough (физический hidraw → виртуальный uinput-пад),
+  FF-passthrough (FF_RUMBLE → `0x0F`), hotplug-переподключение, остановка по Ctrl-C/SIGTERM.
+- **Скрытие физического устройства от SDL/Steam**:
+  - ⚠️ На ядре **7.3.6-cachyos ioctl `HIDIOCGRAB` удалён** (в `linux/hidraw.h` его нет;
+    `0x40044801` → EINVAL). `HIDIOCREVOKE` (`_IOW('H',0x0D,int)`) — необратимый
+    (аналог EVIOCREVOKE для BPF/logind), для динамического скрытия не подходит.
+  - Поэтому grab в `HidRaw::open` — **best-effort** (на ядрах с HIDIOCGRAB работает),
+    а основное скрытие — **SDL ignore-hints через `environment.d`**:
+    `SDL_GAMECONTROLLER_IGNORE_DEVICES=0x04b4/0x2412`, `SDL_JOYSTICK_HIDAPI_FLYDIGI=0`
+    (как в flydigi-apex4-linux). Установлено в `~/.config/environment.d/flystation.conf`;
+    нужен перелогин (или `systemctl --user import-environment …` + перезапуск Steam).
+- **systemd user service**: `contrib/systemd/flystationd.service`.
+- Виртуальный пад: uinput, раскладка Xbox + M1–M4/C/Z (BTN_TRIGGER_HAPPY1..6), FF_RUMBLE.
