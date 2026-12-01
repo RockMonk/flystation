@@ -52,6 +52,8 @@ enum Command {
         #[arg(short, long, default_value_t = 60)]
         secs: u64,
     },
+    /// Тест вибрации через виртуальный пад (FF-путь), Linux
+    Fftest,
     /// Применить профиль
     Apply { profile: PathBuf },
     /// Тест вибрации
@@ -264,6 +266,42 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             println!("passthrough завершён: {frames} кадров");
+        }
+        Command::Fftest => {
+            #[cfg(target_os = "linux")]
+            {
+                use evdev::{
+                    EventType, FFEffectData, FFEffectKind, FFReplay, FFTrigger, InputEvent,
+                };
+                let (_path, mut dev) = evdev::enumerate()
+                    .find(|(_, d)| d.name() == Some("FlyStation Virtual Pad"))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("виртуальный пад не найден (запустите passthrough)")
+                    })?;
+                let data = FFEffectData {
+                    direction: 0,
+                    trigger: FFTrigger {
+                        button: 0,
+                        interval: 0,
+                    },
+                    replay: FFReplay {
+                        length: 2000,
+                        delay: 0,
+                    },
+                    kind: FFEffectKind::Rumble {
+                        strong_magnitude: 0xFFFF,
+                        weak_magnitude: 0xFFFF,
+                    },
+                };
+                let effect = dev.upload_ff_effect(data)?;
+                let id = effect.id();
+                dev.send_events(&[InputEvent::new(EventType::FORCEFEEDBACK.0, id, 1)])?;
+                println!("вибрация 2с через виртуальный пад (FF → физический)...");
+                std::thread::sleep(Duration::from_secs(2));
+                dev.send_events(&[InputEvent::new(EventType::FORCEFEEDBACK.0, id, 0)])?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            println!("fftest доступен только на Linux");
         }
         cmd => tracing::info!(?cmd, "команда ещё не реализована (каркас)"),
     }
