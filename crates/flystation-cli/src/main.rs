@@ -16,8 +16,21 @@ enum Command {
     Info,
     /// Дамп HID-репортов (sniffer, Фаза 0)
     Dump {
+        /// Печатать сырые байты
         #[arg(short, long)]
         raw: bool,
+        /// Число репортов
+        #[arg(short, long, default_value_t = 20)]
+        count: usize,
+        /// Путь к hidraw (по умолчанию vendor-интерфейс, iface 2)
+        #[arg(short, long)]
+        path: Option<String>,
+    },
+    /// Интерактивная проверка карты кнопок: печатает изменения при нажатиях (Фаза 0)
+    Buttons {
+        /// Окно захвата, секунд
+        #[arg(short, long, default_value_t = 30)]
+        secs: u64,
     },
     /// Применить профиль
     Apply { profile: PathBuf },
@@ -36,6 +49,7 @@ enum Command {
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
@@ -60,7 +74,126 @@ fn main() -> anyhow::Result<()> {
                 );
             }
         }
+        Command::Dump { raw, count, path } => {
+            let dev = open_device(path)?;
+            tracing::info!(count, "reading reports");
+
+            let mut buf = [0u8; 64];
+            for i in 0..count {
+                let n = dev.read_timeout(&mut buf, 1000)?;
+                if n == 0 {
+                    println!("[{i}] timeout");
+                    continue;
+                }
+                if raw {
+                    for (j, b) in buf[..n].iter().enumerate() {
+                        if j > 0 {
+                            print!(" ");
+                        }
+                        print!("{b:02x}");
+                    }
+                    println!();
+                } else {
+                    println!(
+                        "[{i}] id={:02x} marker={:02x} len={n}",
+                        buf[0],
+                        buf.get(1).copied().unwrap_or(0)
+                    );
+                }
+            }
+        }
+        Command::Buttons { secs } => {
+            let dev = open_device(None)?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+            let mut buf = [0u8; 64];
+            let mut last = [0u8; 4];
+            let mut first = true;
+            eprintln!("Нажимайте кнопки по одной; окно {secs}с. Печатаются изменения.");
+            while std::time::Instant::now() < deadline {
+                let n = dev.read_timeout(&mut buf, 200)?;
+                if n < 11 {
+                    continue;
+                }
+                let cur = [buf[7], buf[8], buf[9], buf[10]];
+                if first || cur != last {
+                    println!(
+                        "b7={:02x} b8={:02x} b9={:02x} b10={:02x} | hat={} | [{}]",
+                        cur[0],
+                        cur[1],
+                        cur[2],
+                        cur[3],
+                        hat_name(cur[2] & 0x0f),
+                        decode_buttons(cur).join(", ")
+                    );
+                    last = cur;
+                    first = false;
+                }
+            }
+        }
         cmd => tracing::info!(?cmd, "команда ещё не реализована (каркас)"),
     }
     Ok(())
+}
+
+/// Открывает указанный hidraw или vendor-интерфейс (iface 2) первого Flydigi V1.
+fn open_device(path: Option<String>) -> anyhow::Result<hidapi::HidDevice> {
+    let api = hidapi::HidApi::new()?;
+    let target = match path {
+        Some(p) => p,
+        None => api
+            .device_list()
+            .find(|d| {
+                flydigi_proto::discovery::is_flydigi_v1(d.vendor_id(), d.product_id())
+                    && d.interface_number() == 2
+            })
+            .map(|d| d.path().to_string_lossy().into_owned())
+            .ok_or_else(|| anyhow::anyhow!("vendor-интерфейс (iface 2) не найден"))?,
+    };
+    let cpath = std::ffi::CString::new(target)?;
+    Ok(api.open_path(&cpath)?)
+}
+
+/// Декодирование имён кнопок по гипотезе SDL (верифицируется в Фазе 0).
+fn decode_buttons(b: [u8; 4]) -> Vec<&'static str> {
+    let mut v = Vec::new();
+    let mut add = |byte: u8, mask: u8, name: &'static str| {
+        if byte & mask != 0 {
+            v.push(name);
+        }
+    };
+    add(b[0], 0x01, "C");
+    add(b[0], 0x02, "Z");
+    add(b[0], 0x04, "M1");
+    add(b[0], 0x08, "M2");
+    add(b[0], 0x10, "M3");
+    add(b[0], 0x20, "M4");
+    add(b[1], 0x01, "+");
+    add(b[1], 0x08, "Home");
+    add(b[2], 0x10, "A");
+    add(b[2], 0x20, "B");
+    add(b[2], 0x40, "Back");
+    add(b[2], 0x80, "Y");
+    add(b[3], 0x01, "X");
+    add(b[3], 0x02, "Start");
+    add(b[3], 0x04, "LB");
+    add(b[3], 0x08, "RB");
+    add(b[3], 0x10, "LT");
+    add(b[3], 0x20, "RT");
+    add(b[3], 0x40, "LS");
+    add(b[3], 0x80, "RS");
+    v
+}
+
+fn hat_name(n: u8) -> &'static str {
+    match n {
+        1 => "Up",
+        2 => "Right",
+        4 => "Down",
+        8 => "Left",
+        3 => "UpRight",
+        6 => "DownRight",
+        12 => "DownLeft",
+        9 => "UpLeft",
+        _ => "Center",
+    }
 }

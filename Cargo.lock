@@ -1220,6 +1220,7 @@ dependencies = [
  "anyhow",
  "clap",
  "flydigi-proto",
+ "hidapi",
  "tracing",
  "tracing-subscriber",
 ]
