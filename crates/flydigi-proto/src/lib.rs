@@ -1,0 +1,13 @@
+//! Протокольный слой Flydigi (кроссплатформенный).
+//!
+//! Не содержит ОС-зависимостей: HID-доступ через `hidapi` (Linux/macOS/Windows).
+//! Точка расширения на новые геймпады — [`driver::DeviceDriver`] + реестр.
+
+pub mod discovery;
+pub mod driver;
+pub mod error;
+pub mod state;
+pub mod v1;
+
+pub use error::Error;
+pub use state::{remap_stick, Buttons, DeviceState, Hat};
