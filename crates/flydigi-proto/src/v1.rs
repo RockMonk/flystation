@@ -1,6 +1,8 @@
 //! Константы протокола V1 («старый диалект»).
 //!
-//! Гипотеза карты — по SDL `SDL_hidapi_flydigi.c`; верификация на железе в Фазе 0.
+//! Карта кнопок ✅ подтверждена на железе (Vader 4 Pro, DInput, 2026-12-01):
+//! совпадает с SDL `SDL_hidapi_flydigi.c`; карта padctl оказалась неверной.
+//! Масштабы gyro — ещё требуют измерения (Фаза 0).
 
 pub const REPORT_ID_INPUT: u8 = 0x04;
 pub const INPUT_MARKER: u8 = 0xFE;
@@ -25,13 +27,78 @@ pub const OFF_GYRO_ROLL: usize = 29;
 pub const OFF_GYRO_YAW_LO: usize = 18;
 pub const OFF_GYRO_YAW_HI: usize = 20;
 
-// Биты байта 7 (гипотеза SDL).
+// Биты байта 7 (доп. кнопки) — подтверждено.
 pub const BIT_C: u8 = 0x01;
 pub const BIT_Z: u8 = 0x02;
 pub const BIT_M1: u8 = 0x04;
 pub const BIT_M2: u8 = 0x08;
 pub const BIT_M3: u8 = 0x10;
 pub const BIT_M4: u8 = 0x20;
+
+// Биты байта 8 — подтверждено (Home).
+pub const BIT_PLUS: u8 = 0x01;
+pub const BIT_HOME: u8 = 0x08;
+
+// Биты байта 9 (face + Back); hat = младший ниббл — подтверждено.
+pub const BIT_A: u8 = 0x10;
+pub const BIT_B: u8 = 0x20;
+pub const BIT_BACK: u8 = 0x40;
+pub const BIT_Y: u8 = 0x80;
+
+// Биты байта 10 — подтверждено.
+pub const BIT_X: u8 = 0x01;
+pub const BIT_START: u8 = 0x02;
+pub const BIT_LB: u8 = 0x04;
+pub const BIT_RB: u8 = 0x08;
+pub const BIT_LT: u8 = 0x10;
+pub const BIT_RT: u8 = 0x20;
+pub const BIT_LS: u8 = 0x40;
+pub const BIT_RS: u8 = 0x80;
+
+use crate::state::{Buttons, Hat};
+
+/// Разбирает кнопки из 32-байтового репорта (карта подтверждена на железе).
+///
+/// Preconditions: `report.len() >= 11`.
+pub fn parse_buttons(report: &[u8]) -> Buttons {
+    let mut b = Buttons::empty();
+    let mut set = |byte: u8, mask: u8, flag: Buttons| {
+        if byte & mask != 0 {
+            b |= flag;
+        }
+    };
+    let (b7, b8, b9, b10) = (
+        report[OFF_EXTRA_BUTTONS],
+        report[OFF_HOME],
+        report[OFF_FACE_HAT],
+        report[OFF_SHOULDER],
+    );
+    set(b7, BIT_C, Buttons::C);
+    set(b7, BIT_Z, Buttons::Z);
+    set(b7, BIT_M1, Buttons::M1);
+    set(b7, BIT_M2, Buttons::M2);
+    set(b7, BIT_M3, Buttons::M3);
+    set(b7, BIT_M4, Buttons::M4);
+    set(b8, BIT_HOME, Buttons::GUIDE);
+    set(b9, BIT_A, Buttons::A);
+    set(b9, BIT_B, Buttons::B);
+    set(b9, BIT_BACK, Buttons::BACK);
+    set(b9, BIT_Y, Buttons::Y);
+    set(b10, BIT_X, Buttons::X);
+    set(b10, BIT_START, Buttons::START);
+    set(b10, BIT_LB, Buttons::LB);
+    set(b10, BIT_RB, Buttons::RB);
+    set(b10, BIT_LT, Buttons::LT_DIGITAL);
+    set(b10, BIT_RT, Buttons::RT_DIGITAL);
+    set(b10, BIT_LS, Buttons::LS);
+    set(b10, BIT_RS, Buttons::RS);
+    b
+}
+
+/// Hat (D-pad) из младшего ниббла байта 9.
+pub fn parse_hat(report: &[u8]) -> Hat {
+    Hat::from_nibble(report[OFF_FACE_HAT])
+}
 
 /// Собирает «разорванный» yaw: low = байт 18, high = байт 20.
 pub fn decode_yaw(report: &[u8]) -> i16 {
@@ -48,5 +115,50 @@ mod tests {
         r[OFF_GYRO_YAW_LO] = 0x34;
         r[OFF_GYRO_YAW_HI] = 0x12;
         assert_eq!(decode_yaw(&r), 0x1234);
+    }
+
+    // Значения сняты с реального Vader 4 Pro (Фаза 0, интерактивный тест).
+    #[test]
+    fn buttons_confirmed_map() {
+        let cases: [(usize, u8, Buttons); 19] = [
+            (7, 0x01, Buttons::C),
+            (7, 0x02, Buttons::Z),
+            (7, 0x04, Buttons::M1),
+            (7, 0x08, Buttons::M2),
+            (7, 0x10, Buttons::M3),
+            (7, 0x20, Buttons::M4),
+            (8, 0x08, Buttons::GUIDE),
+            (9, 0x10, Buttons::A),
+            (9, 0x20, Buttons::B),
+            (9, 0x40, Buttons::BACK),
+            (9, 0x80, Buttons::Y),
+            (10, 0x01, Buttons::X),
+            (10, 0x02, Buttons::START),
+            (10, 0x04, Buttons::LB),
+            (10, 0x08, Buttons::RB),
+            (10, 0x10, Buttons::LT_DIGITAL),
+            (10, 0x20, Buttons::RT_DIGITAL),
+            (10, 0x40, Buttons::LS),
+            (10, 0x80, Buttons::RS),
+        ];
+        for (off, mask, flag) in cases {
+            let mut r = [0u8; 32];
+            r[off] = mask;
+            assert_eq!(parse_buttons(&r), flag, "byte {off} mask {mask:02x}");
+        }
+    }
+
+    #[test]
+    fn hat_confirmed() {
+        let mut r = [0u8; 32];
+        for (n, expected) in [
+            (1, Hat::Up),
+            (2, Hat::Right),
+            (4, Hat::Down),
+            (8, Hat::Left),
+        ] {
+            r[9] = n;
+            assert_eq!(parse_hat(&r), expected);
+        }
     }
 }
