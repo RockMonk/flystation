@@ -222,3 +222,67 @@ impl VirtualPad for LinuxPad {
         Ok(result)
     }
 }
+
+/// Прямой hidraw-бэкенд с exclusive grab — скрывает физическое устройство от SDL/Steam,
+/// пока демон работает. При Drop захват снимается (пад снова виден системе).
+pub struct HidRaw {
+    file: std::fs::File,
+    grabbed: bool,
+}
+
+const HIDIOCGRAB: libc::c_ulong = 0x4004_4801;
+
+impl HidRaw {
+    pub fn open(path: &str) -> std::io::Result<Self> {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)?;
+        // Grab — best-effort: в новых ядрах (7.x) HIDIOCGRAB удалён, скрытие
+        // физического устройства от SDL/Steam тогда через environment.d.
+        let arg: libc::c_int = 1;
+        let rc = unsafe { libc::ioctl(file.as_raw_fd(), HIDIOCGRAB, &arg) };
+        let grabbed = rc >= 0;
+        if grabbed {
+            tracing::info!(path, "hidraw захвачен (exclusive grab)");
+        } else {
+            tracing::warn!(
+                path,
+                "HIDIOCGRAB недоступен — работаем без grab; скрытие через environment.d"
+            );
+        }
+        Ok(Self { file, grabbed })
+    }
+
+    /// Чтение с таймаутом через poll. 0 = нет данных за таймаут.
+    pub fn read_timeout(&mut self, buf: &mut [u8], timeout_ms: u16) -> std::io::Result<usize> {
+        use nix::poll::{poll, PollFd, PollFlags};
+        use std::os::fd::AsFd;
+        let mut fds = [PollFd::new(self.file.as_fd(), PollFlags::POLLIN)];
+        let n = poll(&mut fds, timeout_ms).map_err(|e| std::io::Error::other(e.to_string()))?;
+        if n == 0 {
+            return Ok(0);
+        }
+        use std::io::Read;
+        self.file.read(buf)
+    }
+
+    pub fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        use std::io::Write;
+        self.file.write(data)
+    }
+}
+
+impl Drop for HidRaw {
+    fn drop(&mut self) {
+        if self.grabbed {
+            use std::os::fd::AsRawFd;
+            let arg: libc::c_int = 0;
+            unsafe {
+                libc::ioctl(self.file.as_raw_fd(), HIDIOCGRAB, &arg);
+            }
+            tracing::info!("hidraw освобождён (ungrab)");
+        }
+    }
+}

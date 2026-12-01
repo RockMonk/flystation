@@ -1,0 +1,23 @@
+# FlyStation daemon — systemd user service.
+#
+# Установка (после сборки/установки бинарника):
+#   install -Dm755 target/release/flystationd ~/.local/bin/flystationd
+#   mkdir -p ~/.config/systemd/user
+#   cp contrib/systemd/flystationd.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now flystationd
+#
+# Скрытие физического устройства от SDL/Steam — через environment.d
+# (contrib/environment.d/flystation.conf), требует перелогина.
+
+[Unit]
+Description=FlyStation daemon (Flydigi Vader 4 Pro)
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/flystationd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
