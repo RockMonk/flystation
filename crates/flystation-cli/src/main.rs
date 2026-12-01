@@ -2,6 +2,7 @@
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 #[derive(Parser)]
 #[command(name = "flystation", version, about = "FlyStation CLI (каркас)")]
@@ -40,6 +41,9 @@ enum Command {
         left: u8,
         #[arg(default_value_t = 128)]
         right: u8,
+        /// Длительность, секунд
+        #[arg(short, long, default_value_t = 2)]
+        secs: u64,
     },
     /// Управление подсветкой
     Led { mode: String },
@@ -73,6 +77,7 @@ fn main() -> anyhow::Result<()> {
                     d.path
                 );
             }
+            query_device_info();
         }
         Command::Dump { raw, count, path } => {
             let dev = open_device(path)?;
@@ -130,9 +135,57 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
+        Command::Rumble { left, right, secs } => {
+            let dev = open_device(None)?;
+            dev.write(&flydigi_proto::v1::rumble_packet(left, right, left, right))?;
+            println!("вибрация {secs}с (left={left} right={right}, триггеры тоже)");
+            std::thread::sleep(Duration::from_secs(secs));
+            dev.write(&flydigi_proto::v1::rumble_packet(0, 0, 0, 0))?;
+        }
         cmd => tracing::info!(?cmd, "команда ещё не реализована (каркас)"),
     }
     Ok(())
+}
+
+/// Запрашивает device info (0xEC) и печатает ответ.
+fn query_device_info() {
+    let dev = match open_device(None) {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!(error = %e, "vendor-интерфейс недоступен");
+            return;
+        }
+    };
+    if let Err(e) = dev.write(&flydigi_proto::v1::device_info_request()) {
+        tracing::warn!(error = %e, "не удалось отправить запрос info");
+        return;
+    }
+    let mut buf = [0u8; 64];
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        match dev.read_timeout(&mut buf, 200) {
+            Ok(n) if n >= 16 && flydigi_proto::v1::is_info_response(&buf[..n]) => {
+                let i = flydigi_proto::v1::parse_device_info(&buf[..n]);
+                println!(
+                    "DeviceType={} fw={:04x} battery={} cpu={} connection={} sensor={} mac={:02x?}",
+                    i.device_type,
+                    i.firmware,
+                    i.battery,
+                    i.cpu,
+                    if i.connection == 0 { "dongle" } else { "wired" },
+                    i.sensor,
+                    i.mac
+                );
+                return;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "ошибка чтения");
+                return;
+            }
+        }
+    }
+    println!("device info: нет ответа за 2с");
 }
 
 /// Открывает указанный hidraw или vendor-интерфейс (iface 2) первого Flydigi V1.

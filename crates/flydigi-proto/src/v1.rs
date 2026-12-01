@@ -105,6 +105,52 @@ pub fn decode_yaw(report: &[u8]) -> i16 {
     i16::from_le_bytes([report[OFF_GYRO_YAW_LO], report[OFF_GYRO_YAW_HI]])
 }
 
+/// Запрос device info (V1): 12 байт `[05 EC 00…]`.
+pub fn device_info_request() -> [u8; 12] {
+    let mut p = [0u8; 12];
+    p[0] = REPORT_ID_COMMAND;
+    p[1] = CMD_DEVICE_INFO;
+    p
+}
+
+/// Пакет вибрации (V1): `[05 0F left right lt rt]` (0..255).
+pub fn rumble_packet(left: u8, right: u8, lt: u8, rt: u8) -> [u8; 6] {
+    [REPORT_ID_COMMAND, CMD_RUMBLE, left, right, lt, rt]
+}
+
+/// Ответ на device info (поля измерены на Apex 4; для V4P сверяется в Фазе 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceInfo {
+    /// 85/91/105 = Vader 4 Pro.
+    pub device_type: u8,
+    pub mac: [u8; 4],
+    pub firmware: u16,
+    /// Уровень 0..5, 6 = зарядка (НЕ проценты).
+    pub battery: u8,
+    pub cpu: u8,
+    /// 0 = донгл, 1 = провод.
+    pub connection: u8,
+    pub sensor: u8,
+}
+
+/// Репорт является ответом на device info (эхо `0xEC` в байте 15).
+pub fn is_info_response(report: &[u8]) -> bool {
+    report.len() >= 16 && report[0] == REPORT_ID_INPUT && report[15] == CMD_DEVICE_INFO
+}
+
+/// Разбирает ответ device info. Preconditions: [`is_info_response`].
+pub fn parse_device_info(report: &[u8]) -> DeviceInfo {
+    DeviceInfo {
+        device_type: report[3],
+        mac: [report[5], report[6], report[7], report[8]],
+        firmware: u16::from_le_bytes([report[9], report[10]]),
+        battery: report[11],
+        cpu: report[12],
+        connection: report[13],
+        sensor: report[14],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +206,29 @@ mod tests {
             r[9] = n;
             assert_eq!(parse_hat(&r), expected);
         }
+    }
+
+    #[test]
+    fn device_info_parse() {
+        let mut r = [0u8; 32];
+        r[0] = REPORT_ID_INPUT;
+        r[15] = CMD_DEVICE_INFO;
+        r[3] = 85;
+        r[9] = 0x34;
+        r[10] = 0x12;
+        r[11] = 3;
+        r[13] = 0;
+        assert!(is_info_response(&r));
+        let info = parse_device_info(&r);
+        assert_eq!(info.device_type, 85);
+        assert_eq!(info.firmware, 0x1234);
+        assert_eq!(info.battery, 3);
+        assert_eq!(info.connection, 0);
+    }
+
+    #[test]
+    fn packets() {
+        assert_eq!(device_info_request()[0..2], [0x05, 0xEC]);
+        assert_eq!(rumble_packet(1, 2, 3, 4), [0x05, 0x0F, 1, 2, 3, 4]);
     }
 }
