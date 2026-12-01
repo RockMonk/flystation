@@ -1,15 +1,18 @@
 //! Linux-бэкенд PAL: виртуальный геймпад через uinput (evdev crate).
 //!
 //! Раскладка Xbox-типа + доп. кнопки M1–M4/C/Z (BTN_TRIGGER_HAPPY1..6).
-//! FF-passthrough и uhid (DS4/Switch) — следующие итерации Фазы 2.
+//! FF_RUMBLE: upload/erase/play опрашиваются неблокирующе в общем цикле.
+//! uhid (DS4/Switch) — следующая итерация Фазы 2.
 
 use crate::{OutputBackend, PlatformError, VirtualPad};
 use evdev::uinput::VirtualDevice;
 use evdev::{
-    AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, EventType, InputEvent, InputId, KeyCode,
-    UinputAbsSetup,
+    AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, EventSummary, EventType, FFEffectCode,
+    FFEffectKind, InputEvent, InputId, KeyCode, UInputCode, UinputAbsSetup,
 };
 use flydigi_proto::{Buttons, DeviceState, Hat};
+use std::collections::HashMap;
+use std::os::fd::AsRawFd;
 
 pub struct LinuxOutput;
 
@@ -60,6 +63,7 @@ fn hat_xy(h: Hat) -> (i32, i32) {
 pub struct LinuxPad {
     dev: VirtualDevice,
     last: Buttons,
+    ff_effects: HashMap<i16, (u16, u16)>,
 }
 
 impl LinuxPad {
@@ -69,10 +73,15 @@ impl LinuxPad {
             keys.insert(code);
         }
 
+        let mut ff = AttributeSet::<FFEffectCode>::new();
+        ff.insert(FFEffectCode::FF_RUMBLE);
+
         let mut builder = VirtualDevice::builder()?
             .name("FlyStation Virtual Pad")
             .input_id(InputId::new(BusType::BUS_VIRTUAL, 0xfeed, 0x0001, 1))
-            .with_keys(&keys)?;
+            .with_keys(&keys)?
+            .with_ff(&ff)?
+            .with_ff_effects_max(8);
 
         let stick = AbsInfo::new(0, -32768, 32767, 0, 0, 0);
         for axis in [
@@ -93,10 +102,17 @@ impl LinuxPad {
         }
 
         let dev = builder.build()?;
-        tracing::info!("виртуальный пад создан (uinput)");
+        // Неблокирующий режим: FF-события опрашиваются в общем цикле без блокировки.
+        nix::fcntl::fcntl(
+            dev.as_raw_fd(),
+            nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::O_NONBLOCK),
+        )
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+        tracing::info!("виртуальный пад создан (uinput, FF_RUMBLE)");
         Ok(Self {
             dev,
             last: Buttons::empty(),
+            ff_effects: HashMap::new(),
         })
     }
 }
@@ -143,5 +159,66 @@ impl VirtualPad for LinuxPad {
             .emit(&ev)
             .map_err(|e| PlatformError::Other(e.to_string()))?;
         Ok(())
+    }
+
+    fn poll_ff(&mut self) -> Result<Option<(u16, u16)>, PlatformError> {
+        let mut result = None;
+        loop {
+            let events: Vec<InputEvent> = match self.dev.fetch_events() {
+                Ok(it) => it.collect(),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(PlatformError::Other(e.to_string())),
+            };
+            if events.is_empty() {
+                break;
+            }
+            for ev in events {
+                match ev.event_type() {
+                    EventType::UINPUT => {
+                        if let EventSummary::UInput(u, code, _) = ev.destructure() {
+                            match code {
+                                UInputCode::UI_FF_UPLOAD => {
+                                    let mut up = self
+                                        .dev
+                                        .process_ff_upload(u)
+                                        .map_err(|e| PlatformError::Other(e.to_string()))?;
+                                    if let FFEffectKind::Rumble {
+                                        strong_magnitude,
+                                        weak_magnitude,
+                                    } = up.effect().kind
+                                    {
+                                        self.ff_effects.insert(
+                                            up.effect_id(),
+                                            (strong_magnitude, weak_magnitude),
+                                        );
+                                    }
+                                    up.set_retval(0);
+                                }
+                                UInputCode::UI_FF_ERASE => {
+                                    let er = self
+                                        .dev
+                                        .process_ff_erase(u)
+                                        .map_err(|e| PlatformError::Other(e.to_string()))?;
+                                    self.ff_effects.remove(&(er.effect_id() as i16));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    EventType::FORCEFEEDBACK => {
+                        let id = ev.code() as i16;
+                        if ev.value() > 0 {
+                            if let Some(&(s, w)) = self.ff_effects.get(&id) {
+                                result = Some((s, w));
+                            }
+                        } else {
+                            result = Some((0, 0));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(result)
     }
 }

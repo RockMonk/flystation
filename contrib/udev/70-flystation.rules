@@ -1,0 +1,12 @@
+# FlyStation udev-правила.
+# ВАЖНО: номер < 73, иначе TAG+="uaccess" не применится (урок из PROTOCOL.md).
+#
+# Установка:
+#   sudo cp contrib/udev/70-flystation.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload && sudo udevadm trigger
+#
+# Доступ к hidraw для Flydigi (VID 04b4 и 37d7) — залогиненному пользователю (uaccess).
+KERNEL=="hidraw*", ATTRS{idVendor}=="04b4", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="37d7", TAG+="uaccess"
+# Доступ к uinput (обычно уже есть через uaccess; правило на всякий случай).
+KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"

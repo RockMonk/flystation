@@ -251,10 +251,16 @@ fn main() -> anyhow::Result<()> {
             let deadline = Instant::now() + Duration::from_secs(secs);
             let mut frames = 0u64;
             while Instant::now() < deadline {
-                let n = dev.read_timeout(&mut buf, 200)?;
+                let n = dev.read_timeout(&mut buf, 5)?;
                 if let Some(s) = flydigi_proto::v1::parse_input(&buf[..n]) {
                     pad.send(&s)?;
                     frames += 1;
+                }
+                // FF-passthrough: вибрация из игры → физический пад (0x0F).
+                if let Some((strong, weak)) = pad.poll_ff()? {
+                    let l = (strong >> 8) as u8;
+                    let r = (weak >> 8) as u8;
+                    dev.write(&flydigi_proto::v1::rumble_packet(l, r, l, r))?;
                 }
             }
             println!("passthrough завершён: {frames} кадров");

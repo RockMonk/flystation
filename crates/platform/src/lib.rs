@@ -21,6 +21,12 @@ pub trait HidDevice: Send {
 /// Виртуальный геймпад вывода.
 pub trait VirtualPad: Send {
     fn send(&mut self, state: &flydigi_proto::DeviceState) -> Result<(), PlatformError>;
+
+    /// Неблокирующий опрос FF-событий. Возвращает последнюю команду вибрации
+    /// (strong, weak), (0,0) = стоп, None = событий нет. По умолчанию FF нет.
+    fn poll_ff(&mut self) -> Result<Option<(u16, u16)>, PlatformError> {
+        Ok(None)
+    }
 }
 
 /// Фабрика виртуальных устройств вывода.
