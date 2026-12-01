@@ -25,9 +25,8 @@ impl DeviceDriver for V1Driver {
         crate::discovery::is_flydigi_v1(vid, pid)
     }
 
-    fn parse_input(&self, _report: &[u8]) -> Option<DeviceState> {
-        // TODO(Фаза 1): парсер по проверенной карте (docs/PROTOCOL-V4P.md).
-        todo!("V1 input parser — Фаза 1")
+    fn parse_input(&self, report: &[u8]) -> Option<DeviceState> {
+        crate::v1::parse_input(report)
     }
 }
 

@@ -20,6 +20,9 @@ enum Command {
         /// Печатать сырые байты
         #[arg(short, long)]
         raw: bool,
+        /// Декодировать полное состояние (кнопки/стики/триггеры/gyro)
+        #[arg(short, long)]
+        decoded: bool,
         /// Число репортов
         #[arg(short, long, default_value_t = 20)]
         count: usize,
@@ -88,7 +91,12 @@ fn main() -> anyhow::Result<()> {
             }
             query_device_info();
         }
-        Command::Dump { raw, count, path } => {
+        Command::Dump {
+            raw,
+            decoded,
+            count,
+            path,
+        } => {
             let dev = open_device(path)?;
             tracing::info!(count, "reading reports");
 
@@ -99,7 +107,25 @@ fn main() -> anyhow::Result<()> {
                     println!("[{i}] timeout");
                     continue;
                 }
-                if raw {
+                if decoded {
+                    match flydigi_proto::v1::parse_input(&buf[..n]) {
+                        Some(s) => println!(
+                            "hat={:?} stick=({},{})/({},{}) trig={}/{} gyro=[{:.1},{:.1},{:.1}] [{}]",
+                            s.hat,
+                            s.lx,
+                            s.ly,
+                            s.rx,
+                            s.ry,
+                            s.lt,
+                            s.rt,
+                            s.gyro[0],
+                            s.gyro[1],
+                            s.gyro[2],
+                            buttons_names(s.buttons).join(", ")
+                        ),
+                        None => println!("[{i}] не входной репорт"),
+                    }
+                } else if raw {
                     for (j, b) in buf[..n].iter().enumerate() {
                         if j > 0 {
                             print!(" ");
@@ -268,7 +294,39 @@ fn open_device(path: Option<String>) -> anyhow::Result<hidapi::HidDevice> {
     Ok(api.open_path(&cpath)?)
 }
 
-/// Декодирование имён кнопок по гипотезе SDL (верифицируется в Фазе 0).
+/// Имена нажатых кнопок из флагов DeviceState.
+fn buttons_names(b: flydigi_proto::Buttons) -> Vec<&'static str> {
+    use flydigi_proto::Buttons as B;
+    let mut v = Vec::new();
+    for (flag, name) in [
+        (B::A, "A"),
+        (B::B, "B"),
+        (B::X, "X"),
+        (B::Y, "Y"),
+        (B::LB, "LB"),
+        (B::RB, "RB"),
+        (B::LS, "LS"),
+        (B::RS, "RS"),
+        (B::START, "Start"),
+        (B::BACK, "Back"),
+        (B::GUIDE, "Home"),
+        (B::M1, "M1"),
+        (B::M2, "M2"),
+        (B::M3, "M3"),
+        (B::M4, "M4"),
+        (B::C, "C"),
+        (B::Z, "Z"),
+        (B::LT_DIGITAL, "LT"),
+        (B::RT_DIGITAL, "RT"),
+    ] {
+        if b.contains(flag) {
+            v.push(name);
+        }
+    }
+    v
+}
+
+/// Декодирование имён кнопок по сырым байтам (карта SDL, подтверждена).
 fn decode_buttons(b: [u8; 4]) -> Vec<&'static str> {
     let mut v = Vec::new();
     let mut add = |byte: u8, mask: u8, name: &'static str| {
