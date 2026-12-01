@@ -55,7 +55,7 @@ pub const BIT_RT: u8 = 0x20;
 pub const BIT_LS: u8 = 0x40;
 pub const BIT_RS: u8 = 0x80;
 
-use crate::state::{Buttons, Hat};
+use crate::state::{remap_stick, Buttons, DeviceState, Hat};
 
 /// Разбирает кнопки из 32-байтового репорта (карта подтверждена на железе).
 ///
@@ -153,6 +153,31 @@ pub fn parse_accel(report: &[u8]) -> [f32; 3] {
         y as f32 * ACCEL_SCALE,
         z as f32 * ACCEL_SCALE,
     ]
+}
+
+/// Полный разбор входного репорта V1 в [`DeviceState`].
+///
+/// `None`, если репорт не входной (длина < 32, id != 0x04 или маркер != 0xFE).
+/// Батарея приходит в ответе `0xEC`, не во входном репорте — здесь `None`.
+/// `timestamp_ms` проставляет вызывающий (демон).
+pub fn parse_input(report: &[u8]) -> Option<DeviceState> {
+    if report.len() < 32 || report[0] != REPORT_ID_INPUT || report[1] != INPUT_MARKER {
+        return None;
+    }
+    Some(DeviceState {
+        buttons: parse_buttons(report),
+        hat: parse_hat(report),
+        lx: remap_stick(report[OFF_LX]),
+        ly: remap_stick(report[OFF_LY]),
+        rx: remap_stick(report[OFF_RX]),
+        ry: remap_stick(report[OFF_RY]),
+        lt: report[OFF_LT],
+        rt: report[OFF_RT],
+        gyro: parse_gyro(report),
+        accel: parse_accel(report),
+        battery: None,
+        timestamp_ms: 0,
+    })
 }
 
 /// Запрос device info (V1): 12 байт `[05 EC 00…]`.
@@ -299,5 +324,39 @@ mod tests {
         r[16] = 0x01; // Z raw = 256
         let a = parse_accel(&r);
         assert!((a[2] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parse_input_idle_fixture() {
+        let data = include_str!("../tests/fixtures/vader4pro_idle.txt");
+        let line = data.lines().next().unwrap();
+        let bytes: Vec<u8> = line
+            .split_whitespace()
+            .map(|h| u8::from_str_radix(h, 16).unwrap())
+            .collect();
+        let s = parse_input(&bytes).unwrap();
+        assert!(s.buttons.is_empty());
+        assert_eq!(s.hat, Hat::Center);
+        assert_eq!(s.lx, -129);
+        assert_eq!(s.lt, 0);
+        assert!((s.accel[2] - 1.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn parse_input_rejects_non_input() {
+        assert!(parse_input(&[0u8; 32]).is_none());
+        assert!(parse_input(&[0x04, 0xFE]).is_none());
+    }
+
+    #[test]
+    fn parse_input_button_and_stick() {
+        let mut r = [0u8; 32];
+        r[0] = REPORT_ID_INPUT;
+        r[1] = INPUT_MARKER;
+        r[7] = BIT_M1;
+        r[OFF_LX] = 0xFF;
+        let s = parse_input(&r).unwrap();
+        assert_eq!(s.buttons, Buttons::M1);
+        assert_eq!(s.lx, 32767);
     }
 }
