@@ -105,6 +105,14 @@ pub fn decode_yaw(report: &[u8]) -> i16 {
     i16::from_le_bytes([report[OFF_GYRO_YAW_LO], report[OFF_GYRO_YAW_HI]])
 }
 
+/// Сырые значения gyro (pitch, yaw, roll), i16 — для измерения масштаба (Фаза 0).
+pub fn gyro_raw(report: &[u8]) -> [i16; 3] {
+    let pitch = i16::from_le_bytes([report[OFF_GYRO_PITCH], report[OFF_GYRO_PITCH + 1]]);
+    let yaw = decode_yaw(report);
+    let roll = i16::from_le_bytes([report[OFF_GYRO_ROLL], report[OFF_GYRO_ROLL + 1]]);
+    [pitch, yaw, roll]
+}
+
 /// Запрос device info (V1): 12 байт `[05 EC 00…]`.
 pub fn device_info_request() -> [u8; 12] {
     let mut p = [0u8; 12];

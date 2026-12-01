@@ -33,6 +33,15 @@ enum Command {
         #[arg(short, long, default_value_t = 30)]
         secs: u64,
     },
+    /// Захват gyro с интеграцией для измерения масштаба (Фаза 0)
+    Gyro {
+        /// Окно захвата, секунд
+        #[arg(short, long, default_value_t = 12)]
+        secs: u64,
+        /// Известный угол поворота, градусы
+        #[arg(short, long, default_value_t = 360.0)]
+        angle: f64,
+    },
     /// Применить профиль
     Apply { profile: PathBuf },
     /// Тест вибрации
@@ -141,6 +150,59 @@ fn main() -> anyhow::Result<()> {
             println!("вибрация {secs}с (left={left} right={right}, триггеры тоже)");
             std::thread::sleep(Duration::from_secs(secs));
             dev.write(&flydigi_proto::v1::rumble_packet(0, 0, 0, 0))?;
+        }
+        Command::Gyro { secs, angle } => {
+            let dev = open_device(None)?;
+            let mut buf = [0u8; 64];
+            let start = Instant::now();
+            let deadline = start + Duration::from_secs(secs);
+            let mut prev: Option<Instant> = None;
+            let mut sum = [0f64; 3];
+            let mut peak = [0i32; 3];
+            let mut count = 0u64;
+            eprintln!("Захват gyro {secs}с: неподвижно → поворот на {angle}° → неподвижно.");
+            while Instant::now() < deadline {
+                let n = dev.read_timeout(&mut buf, 200)?;
+                if n < 31 {
+                    continue;
+                }
+                let now = Instant::now();
+                let g = flydigi_proto::v1::gyro_raw(&buf[..n]);
+                for k in 0..3 {
+                    peak[k] = peak[k].max(g[k].abs() as i32);
+                }
+                if let Some(p) = prev {
+                    let dt = now.duration_since(p).as_secs_f64();
+                    if dt > 0.0 && dt < 0.1 {
+                        for k in 0..3 {
+                            sum[k] += g[k] as f64 * dt;
+                        }
+                    }
+                }
+                prev = Some(now);
+                count += 1;
+            }
+            let elapsed = start.elapsed().as_secs_f64();
+            println!(
+                "репортов={count} за {elapsed:.2}с (~{:.0} Гц)",
+                count as f64 / elapsed
+            );
+            let names = ["pitch(26:27)", "yaw(18+20)", "roll(29:30)"];
+            for k in 0..3 {
+                let scale = if sum[k].abs() > 1.0 {
+                    angle / sum[k]
+                } else {
+                    0.0
+                };
+                println!(
+                    "{:14} integral={:10.2} LSB·s  peak={:6}  scale={:.5} °/с/LSB  full-scale={:.0} °/с",
+                    names[k],
+                    sum[k],
+                    peak[k],
+                    scale,
+                    scale.abs() * 32768.0
+                );
+            }
         }
         cmd => tracing::info!(?cmd, "команда ещё не реализована (каркас)"),
     }
