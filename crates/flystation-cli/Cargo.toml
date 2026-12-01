@@ -9,5 +9,7 @@ anyhow.workspace = true
 clap.workspace = true
 flydigi-proto.workspace = true
 hidapi.workspace = true
+platform.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+vdev.workspace = true
