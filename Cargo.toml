@@ -17,6 +17,7 @@ anyhow = "1"
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
+evdev = "0.13"
 hidapi = "2"
 iced = { version = "0.13", features = ["tokio", "canvas"] }
 interprocess = "2"

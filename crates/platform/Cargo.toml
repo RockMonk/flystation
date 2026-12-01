@@ -9,3 +9,6 @@ flydigi-proto.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 vdev.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+evdev.workspace = true

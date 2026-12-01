@@ -1,6 +1,7 @@
 //! FlyStation CLI (каркас). Команды реализуются по фазам.
 
 use clap::{Parser, Subcommand};
+use platform::OutputBackend;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -44,6 +45,12 @@ enum Command {
         /// Известный угол поворота, градусы
         #[arg(short, long, default_value_t = 360.0)]
         angle: f64,
+    },
+    /// Passthrough: физический пад → виртуальный (uinput), Фаза 2
+    Passthrough {
+        /// Длительность, секунд
+        #[arg(short, long, default_value_t = 60)]
+        secs: u64,
     },
     /// Применить профиль
     Apply { profile: PathBuf },
@@ -229,6 +236,28 @@ fn main() -> anyhow::Result<()> {
                     scale.abs() * 32768.0
                 );
             }
+        }
+        Command::Passthrough { secs } => {
+            #[cfg(target_os = "linux")]
+            let backend = platform::linux::LinuxOutput;
+            #[cfg(target_os = "windows")]
+            let backend = platform::windows::WindowsOutput;
+            let mut pad = backend.create_pad(vdev::PadModel::Xbox360)?;
+            let dev = open_device(None)?;
+            eprintln!(
+                "passthrough {secs}с: физический → виртуальный пад. Проверьте gamepad tester / jstest."
+            );
+            let mut buf = [0u8; 64];
+            let deadline = Instant::now() + Duration::from_secs(secs);
+            let mut frames = 0u64;
+            while Instant::now() < deadline {
+                let n = dev.read_timeout(&mut buf, 200)?;
+                if let Some(s) = flydigi_proto::v1::parse_input(&buf[..n]) {
+                    pad.send(&s)?;
+                    frames += 1;
+                }
+            }
+            println!("passthrough завершён: {frames} кадров");
         }
         cmd => tracing::info!(?cmd, "команда ещё не реализована (каркас)"),
     }

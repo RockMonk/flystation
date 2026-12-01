@@ -1,12 +1,147 @@
-//! Linux-бэкенд PAL: evdev/uinput/uhid/udev. Реализация — Фазы 2–4.
+//! Linux-бэкенд PAL: виртуальный геймпад через uinput (evdev crate).
+//!
+//! Раскладка Xbox-типа + доп. кнопки M1–M4/C/Z (BTN_TRIGGER_HAPPY1..6).
+//! FF-passthrough и uhid (DS4/Switch) — следующие итерации Фазы 2.
 
 use crate::{OutputBackend, PlatformError, VirtualPad};
+use evdev::uinput::VirtualDevice;
+use evdev::{
+    AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, EventType, InputEvent, InputId, KeyCode,
+    UinputAbsSetup,
+};
+use flydigi_proto::{Buttons, DeviceState, Hat};
 
 pub struct LinuxOutput;
 
 impl OutputBackend for LinuxOutput {
     fn create_pad(&self, _model: vdev::PadModel) -> Result<Box<dyn VirtualPad>, PlatformError> {
-        // TODO(Фаза 2): uinput (evdev crate) / uhid (DS4/Switch).
-        todo!("Linux virtual pad — Фаза 2")
+        let pad = LinuxPad::new().map_err(|e| PlatformError::Other(e.to_string()))?;
+        Ok(Box::new(pad))
+    }
+}
+
+/// Соответствие флагов DeviceState кнопкам evdev (раскладка SDL/Xbox).
+const BUTTON_MAP: [(Buttons, KeyCode); 19] = [
+    (Buttons::A, KeyCode::BTN_SOUTH),
+    (Buttons::B, KeyCode::BTN_EAST),
+    (Buttons::X, KeyCode::BTN_WEST),
+    (Buttons::Y, KeyCode::BTN_NORTH),
+    (Buttons::LB, KeyCode::BTN_TL),
+    (Buttons::RB, KeyCode::BTN_TR),
+    (Buttons::LT_DIGITAL, KeyCode::BTN_TL2),
+    (Buttons::RT_DIGITAL, KeyCode::BTN_TR2),
+    (Buttons::LS, KeyCode::BTN_THUMBL),
+    (Buttons::RS, KeyCode::BTN_THUMBR),
+    (Buttons::START, KeyCode::BTN_START),
+    (Buttons::BACK, KeyCode::BTN_SELECT),
+    (Buttons::GUIDE, KeyCode::BTN_MODE),
+    (Buttons::M1, KeyCode::BTN_TRIGGER_HAPPY1),
+    (Buttons::M2, KeyCode::BTN_TRIGGER_HAPPY2),
+    (Buttons::M3, KeyCode::BTN_TRIGGER_HAPPY3),
+    (Buttons::M4, KeyCode::BTN_TRIGGER_HAPPY4),
+    (Buttons::C, KeyCode::BTN_TRIGGER_HAPPY5),
+    (Buttons::Z, KeyCode::BTN_TRIGGER_HAPPY6),
+];
+
+fn hat_xy(h: Hat) -> (i32, i32) {
+    match h {
+        Hat::Up => (0, -1),
+        Hat::UpRight => (1, -1),
+        Hat::Right => (1, 0),
+        Hat::DownRight => (1, 1),
+        Hat::Down => (0, 1),
+        Hat::DownLeft => (-1, 1),
+        Hat::Left => (-1, 0),
+        Hat::UpLeft => (-1, -1),
+        Hat::Center => (0, 0),
+    }
+}
+
+pub struct LinuxPad {
+    dev: VirtualDevice,
+    last: Buttons,
+}
+
+impl LinuxPad {
+    pub fn new() -> std::io::Result<Self> {
+        let mut keys = AttributeSet::<KeyCode>::new();
+        for (_, code) in BUTTON_MAP {
+            keys.insert(code);
+        }
+
+        let mut builder = VirtualDevice::builder()?
+            .name("FlyStation Virtual Pad")
+            .input_id(InputId::new(BusType::BUS_VIRTUAL, 0xfeed, 0x0001, 1))
+            .with_keys(&keys)?;
+
+        let stick = AbsInfo::new(0, -32768, 32767, 0, 0, 0);
+        for axis in [
+            AbsoluteAxisCode::ABS_X,
+            AbsoluteAxisCode::ABS_Y,
+            AbsoluteAxisCode::ABS_RX,
+            AbsoluteAxisCode::ABS_RY,
+        ] {
+            builder = builder.with_absolute_axis(&UinputAbsSetup::new(axis, stick))?;
+        }
+        let trigger = AbsInfo::new(0, 0, 255, 0, 0, 0);
+        for axis in [AbsoluteAxisCode::ABS_Z, AbsoluteAxisCode::ABS_RZ] {
+            builder = builder.with_absolute_axis(&UinputAbsSetup::new(axis, trigger))?;
+        }
+        let hat = AbsInfo::new(0, -1, 1, 0, 0, 0);
+        for axis in [AbsoluteAxisCode::ABS_HAT0X, AbsoluteAxisCode::ABS_HAT0Y] {
+            builder = builder.with_absolute_axis(&UinputAbsSetup::new(axis, hat))?;
+        }
+
+        let dev = builder.build()?;
+        tracing::info!("виртуальный пад создан (uinput)");
+        Ok(Self {
+            dev,
+            last: Buttons::empty(),
+        })
+    }
+}
+
+impl VirtualPad for LinuxPad {
+    fn send(&mut self, s: &DeviceState) -> Result<(), PlatformError> {
+        let mut ev = Vec::with_capacity(27);
+
+        // Кнопки — только изменения.
+        let changed = s.buttons ^ self.last;
+        for (flag, code) in BUTTON_MAP {
+            if changed.contains(flag) {
+                let value = i32::from(s.buttons.contains(flag));
+                ev.push(InputEvent::new(EventType::KEY.0, code.0, value));
+            }
+        }
+        self.last = s.buttons;
+
+        // Оси.
+        let axes = [
+            (AbsoluteAxisCode::ABS_X, s.lx as i32),
+            (AbsoluteAxisCode::ABS_Y, s.ly as i32),
+            (AbsoluteAxisCode::ABS_RX, s.rx as i32),
+            (AbsoluteAxisCode::ABS_RY, s.ry as i32),
+            (AbsoluteAxisCode::ABS_Z, s.lt as i32),
+            (AbsoluteAxisCode::ABS_RZ, s.rt as i32),
+        ];
+        for (axis, value) in axes {
+            ev.push(InputEvent::new(EventType::ABSOLUTE.0, axis.0, value));
+        }
+        let (hx, hy) = hat_xy(s.hat);
+        ev.push(InputEvent::new(
+            EventType::ABSOLUTE.0,
+            AbsoluteAxisCode::ABS_HAT0X.0,
+            hx,
+        ));
+        ev.push(InputEvent::new(
+            EventType::ABSOLUTE.0,
+            AbsoluteAxisCode::ABS_HAT0Y.0,
+            hy,
+        ));
+
+        self.dev
+            .emit(&ev)
+            .map_err(|e| PlatformError::Other(e.to_string()))?;
+        Ok(())
     }
 }
