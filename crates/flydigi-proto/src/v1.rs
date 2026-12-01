@@ -113,6 +113,48 @@ pub fn gyro_raw(report: &[u8]) -> [i16; 3] {
     [pitch, yaw, roll]
 }
 
+/// Масштабы gyro (°/с за LSB). Заводские значения SDL, подтверждены на железе
+/// (Фаза 0: yaw ~71231, pitch ~67000, roll ~1144 full-scale — в пределах погрешности
+/// ручных поворотов). Знаки инвертированы как в SDL.
+pub const GYRO_SCALE_PITCH_YAW: f32 = 72000.0 / 32768.0;
+pub const GYRO_SCALE_ROLL: f32 = 1200.0 / 32768.0;
+/// Масштаб accel (g за LSB): ~256 LSB/g, подтверждён на железе (idle Z≈254≈1g).
+pub const ACCEL_SCALE: f32 = 1.0 / 256.0;
+
+// Смещения accel.
+pub const OFF_ACCEL_X: usize = 11;
+pub const OFF_ACCEL_Y: usize = 13;
+pub const OFF_ACCEL_Z: usize = 15;
+
+/// Gyro в °/с: [pitch, yaw, roll]. Знаки — как в SDL (инвертированы).
+pub fn parse_gyro(report: &[u8]) -> [f32; 3] {
+    let [p, y, r] = gyro_raw(report);
+    [
+        -(p as f32) * GYRO_SCALE_PITCH_YAW,
+        -(y as f32) * GYRO_SCALE_PITCH_YAW,
+        -(r as f32) * GYRO_SCALE_ROLL,
+    ]
+}
+
+/// Сырой accel (X, Y, Z), i16.
+pub fn accel_raw(report: &[u8]) -> [i16; 3] {
+    [
+        i16::from_le_bytes([report[OFF_ACCEL_X], report[OFF_ACCEL_X + 1]]),
+        i16::from_le_bytes([report[OFF_ACCEL_Y], report[OFF_ACCEL_Y + 1]]),
+        i16::from_le_bytes([report[OFF_ACCEL_Z], report[OFF_ACCEL_Z + 1]]),
+    ]
+}
+
+/// Accel в g: [X, Y, Z].
+pub fn parse_accel(report: &[u8]) -> [f32; 3] {
+    let [x, y, z] = accel_raw(report);
+    [
+        x as f32 * ACCEL_SCALE,
+        y as f32 * ACCEL_SCALE,
+        z as f32 * ACCEL_SCALE,
+    ]
+}
+
 /// Запрос device info (V1): 12 байт `[05 EC 00…]`.
 pub fn device_info_request() -> [u8; 12] {
     let mut p = [0u8; 12];
@@ -238,5 +280,24 @@ mod tests {
     fn packets() {
         assert_eq!(device_info_request()[0..2], [0x05, 0xEC]);
         assert_eq!(rumble_packet(1, 2, 3, 4), [0x05, 0x0F, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn gyro_scale() {
+        let mut r = [0u8; 32];
+        r[26] = 0xE8;
+        r[27] = 0x03; // pitch raw = 1000
+        let g = parse_gyro(&r);
+        assert!((g[0] + 1000.0 * GYRO_SCALE_PITCH_YAW).abs() < 0.01);
+        assert_eq!(g[1], 0.0);
+    }
+
+    #[test]
+    fn accel_scale() {
+        let mut r = [0u8; 32];
+        r[15] = 0x00;
+        r[16] = 0x01; // Z raw = 256
+        let a = parse_accel(&r);
+        assert!((a[2] - 1.0).abs() < 1e-6);
     }
 }
