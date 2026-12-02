@@ -209,8 +209,15 @@ pub struct DeviceInfo {
 }
 
 /// Репорт является ответом на device info (эхо `0xEC` в байте 15).
+///
+/// Обычный входной репорт отличается маркером `0xFE` в байте 1, а в ответах
+/// на команды его нет — без этой проверки входной репорт, у которого младший
+/// байт accel Z (байт 15) случайно равен `0xEC`, принимался за ответ info.
 pub fn is_info_response(report: &[u8]) -> bool {
-    report.len() >= 16 && report[0] == REPORT_ID_INPUT && report[15] == CMD_DEVICE_INFO
+    report.len() >= 16
+        && report[0] == REPORT_ID_INPUT
+        && report[1] != INPUT_MARKER
+        && report[15] == CMD_DEVICE_INFO
 }
 
 /// Разбирает ответ device info. Preconditions: [`is_info_response`].
@@ -299,6 +306,20 @@ mod tests {
         assert_eq!(info.firmware, 0x1234);
         assert_eq!(info.battery, 3);
         assert_eq!(info.connection, 0);
+    }
+
+    #[test]
+    fn info_response_rejects_input_report() {
+        // Входной репорт: маркер 0xFE в байте 1, а байт 15 (младший байт accel Z)
+        // случайно равен 0xEC — это НЕ ответ на device info.
+        let mut r = [0u8; 32];
+        r[0] = REPORT_ID_INPUT;
+        r[1] = INPUT_MARKER;
+        r[15] = CMD_DEVICE_INFO;
+        assert!(!is_info_response(&r));
+        // Тот же репорт без маркера 0xFE — настоящий ответ info.
+        r[1] = 0x00;
+        assert!(is_info_response(&r));
     }
 
     #[test]

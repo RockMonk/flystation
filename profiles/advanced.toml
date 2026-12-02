@@ -1,0 +1,137 @@
+# Продвинутый профиль Фазы 4: активатор Double, Shift-слой, комбо,
+# зоны стика/триггера, gyro-aim, flick stick, stick->mouse, слоты.
+name = "advanced"
+device = "vader4pro"
+
+[analog.left_stick]
+deadzone = 0.08
+
+[[analog.left_stick.zones]]
+name = "walk"
+min = 0.25
+max = 0.75
+mappings = ["key:KEY_W"]
+
+[[analog.left_stick.zones]]
+name = "sprint"
+min = 0.75
+max = 1.0
+mappings = ["key:KEY_LEFTSHIFT", "key:KEY_W"]
+
+[analog.right_stick]
+deadzone = 0.05
+
+[analog.left_trigger]
+deadzone = 0.02
+
+[[analog.left_trigger.zones]]
+name = "full-pull"
+min = 0.9
+max = 1.0
+mappings = ["button:B"]
+
+[analog.right_trigger]
+deadzone = 0.02
+
+[[layers]]
+name = "base"
+
+[layers.map.M1]
+type = "combo"
+name = "ult"
+
+[layers.map.M2]
+type = "key"
+code = "KEY_R"
+
+[layers.activators.M2]
+kind = "double"
+window_ms = 300
+long_ms = 500
+
+[layers.map.C]
+type = "shift"
+layer = "aim"
+
+[[layers]]
+name = "aim"
+
+[layers.map.M3]
+type = "mouse_button"
+button = "BTN_LEFT"
+
+[layers.map.M4]
+type = "mouse_button"
+button = "BTN_RIGHT"
+
+[[shortcuts]]
+buttons = ["LB", "RB"]
+action = "slot:2"
+
+[[slot_hotkeys]]
+slot = 1
+buttons = ["BACK", "START"]
+
+[[slot_hotkeys]]
+slot = 2
+buttons = ["BACK", "RB"]
+
+[[combos]]
+name = "ult"
+repeat = 1
+
+[[combos.steps]]
+type = "rumble"
+left = 200
+right = 120
+left_trigger = 0
+right_trigger = 0
+duration_ms = 120
+
+[[combos.steps]]
+type = "press_key"
+code = "KEY_R"
+
+[[combos.steps]]
+type = "pause"
+ms = 80
+
+[[combos.steps]]
+type = "release_key"
+code = "KEY_R"
+
+[gyro]
+enabled = true
+target = "mouse"
+sensitivity_x = 6.0
+sensitivity_y = 6.0
+deadzone_dps = 3.0
+smoothing = 0.35
+invert_x = true
+invert_y = true
+activation_button = "LT"
+
+[gyro.flick]
+enabled = true
+threshold_dps = 300.0
+duration_ms = 120
+cooldown_ms = 250
+magnitude = 1.0
+
+[gyro.virtual_gyro]
+enabled = false
+source = "right_stick"
+scale_dps = 400.0
+
+[stick_to_mouse]
+enabled = true
+source = "right"
+sensitivity_x = 1000.0
+sensitivity_y = 1000.0
+deadzone = 0.15
+
+[mouse_to_stick]
+enabled = true
+target = "left"
+sensitivity = 0.005
+decay_ms = 300

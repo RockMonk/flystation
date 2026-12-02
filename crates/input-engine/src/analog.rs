@@ -1,2 +1,440 @@
 //! Аналоговые преобразования: deadzones, кривые отклика, зоны стиков/триггеров.
-//! Реализация — Фазы 3–4. Property-тесты (proptest).
+//!
+//! Чистая логика без ОС и I/O. Все функции работают с нормализованными
+//! значениями: стики -1.0..=1.0 (радиально), триггеры 0.0..=1.0.
+//! Горячий путь (1000 Гц): без аллокаций, только арифметика.
+
+use serde::{Deserialize, Serialize};
+
+/// Кривая отклика. Применяется к величине после deadzone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Curve {
+    /// Линейная: выход равен входу.
+    #[default]
+    Linear,
+    /// Степенная: `|x|^exponent` с сохранением знака.
+    /// exponent > 1 — менее чувствительно у центра, exponent < 1 — наоборот.
+    Exponential { exponent: f32 },
+    /// Кусочно-линейная по точкам (вход, выход), обе координаты 0.0..=1.0.
+    /// Точки должны быть отсортированы по входу; первая — (0, 0), последняя — (1, 1).
+    Custom { points: Vec<(f32, f32)> },
+}
+
+impl Curve {
+    /// Применить к беззнаковому значению 0.0..=1.0. Результат в 0.0..=1.0.
+    pub fn apply_unsigned(&self, x: f32) -> f32 {
+        let x = x.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => x,
+            Self::Exponential { exponent } => {
+                let e = exponent.clamp(0.1, 5.0);
+                x.powf(e)
+            }
+            Self::Custom { points } => {
+                if points.is_empty() {
+                    return x;
+                }
+                if x <= points[0].0 {
+                    return points[0].1.clamp(0.0, 1.0);
+                }
+                for w in points.windows(2) {
+                    let (x0, y0) = w[0];
+                    let (x1, y1) = w[1];
+                    if x <= x1 {
+                        if x1 <= x0 {
+                            return y1.clamp(0.0, 1.0);
+                        }
+                        let t = (x - x0) / (x1 - x0);
+                        return (y0 + t * (y1 - y0)).clamp(0.0, 1.0);
+                    }
+                }
+                points[points.len() - 1].1.clamp(0.0, 1.0)
+            }
+        }
+    }
+
+    /// Применить к знаковому значению -1.0..=1.0 с сохранением знака.
+    pub fn apply_signed(&self, x: f32) -> f32 {
+        let x = x.clamp(-1.0, 1.0);
+        self.apply_unsigned(x.abs()) * x.signum()
+    }
+
+    /// Проверка точек кастомной кривой: отсортированы, в диапазоне, от (0,0) до (1,1).
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Linear => true,
+            Self::Exponential { exponent } => exponent.is_finite() && *exponent > 0.0,
+            Self::Custom { points } => {
+                if points.len() < 2 {
+                    return false;
+                }
+                let mut prev = -1.0f32;
+                for (x, y) in points {
+                    if !x.is_finite() || !y.is_finite() {
+                        return false;
+                    }
+                    if !(0.0..=1.0).contains(x) || !(0.0..=1.0).contains(y) {
+                        return false;
+                    }
+                    if *x < prev {
+                        return false;
+                    }
+                    prev = *x;
+                }
+                points[0].0 == 0.0
+                    && points[0].1 == 0.0
+                    && points[points.len() - 1].0 == 1.0
+                    && points[points.len() - 1].1 == 1.0
+            }
+        }
+    }
+}
+
+/// Deadzone для знакового значения -1.0..=1.0: значения внутри зоны — 0,
+/// остаток линейно растягивается на 0.0..=1.0.
+pub fn apply_deadzone(value: f32, deadzone: f32) -> f32 {
+    let dz = deadzone.clamp(0.0, 0.9);
+    let a = value.abs();
+    if a <= dz {
+        0.0
+    } else {
+        ((a - dz) / (1.0 - dz)).clamp(0.0, 1.0) * value.signum()
+    }
+}
+
+/// Максимум маппингов на одну зону (Фаза 4, reWASD Advanced).
+pub const MAX_ZONE_MAPPINGS: usize = 3;
+
+/// Зона стика/триггера: диапазон величины 0.0..=1.0 и её маппинги.
+/// Маппинг — строка вида `key:KEY_W`, `button:A` или `mouse:BTN_LEFT`;
+/// движок разбирает её при применении зоны.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnalogZone {
+    pub name: String,
+    pub min: f32,
+    pub max: f32,
+    #[serde(default)]
+    pub mappings: Vec<String>,
+}
+
+impl AnalogZone {
+    pub fn contains(&self, magnitude: f32) -> bool {
+        (magnitude >= self.min && magnitude < self.max)
+            || (self.max >= 1.0 && magnitude >= self.min && magnitude <= 1.0)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("пустое имя зоны".into());
+        }
+        if !(0.0..=1.0).contains(&self.min)
+            || !(0.0..=1.0).contains(&self.max)
+            || self.min >= self.max
+        {
+            return Err(format!(
+                "неверный диапазон зоны {}: {}..{}",
+                self.name, self.min, self.max
+            ));
+        }
+        if self.mappings.len() > MAX_ZONE_MAPPINGS {
+            return Err(format!(
+                "зона {}: больше {} маппингов",
+                self.name, MAX_ZONE_MAPPINGS
+            ));
+        }
+        for m in &self.mappings {
+            if !(m.starts_with("key:KEY_")
+                || m.starts_with("button:")
+                || m.starts_with("mouse:BTN_"))
+            {
+                return Err(format!("неверный маппинг зоны {}: {m}", self.name));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn validate_zones(zones: &[AnalogZone]) -> Result<(), String> {
+    let mut names = std::collections::HashSet::new();
+    for z in zones {
+        z.validate()?;
+        if !names.insert(z.name.as_str()) {
+            return Err(format!("зона повторяется: {}", z.name));
+        }
+    }
+    Ok(())
+}
+
+/// Настройки одного стика.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StickSettings {
+    /// Радиальная мёртвая зона, 0.0..=0.9. По умолчанию 0.08.
+    #[serde(default = "default_stick_deadzone")]
+    pub deadzone: f32,
+    #[serde(default)]
+    pub curve: Curve,
+    #[serde(default)]
+    pub invert_x: bool,
+    #[serde(default)]
+    pub invert_y: bool,
+    /// Зоны по радиальной величине стика (Фаза 4).
+    #[serde(default)]
+    pub zones: Vec<AnalogZone>,
+}
+
+fn default_stick_deadzone() -> f32 {
+    0.08
+}
+
+impl Default for StickSettings {
+    fn default() -> Self {
+        Self {
+            deadzone: default_stick_deadzone(),
+            curve: Curve::Linear,
+            invert_x: false,
+            invert_y: false,
+            zones: Vec::new(),
+        }
+    }
+}
+
+impl StickSettings {
+    /// Обработать пару осей стика (i16). Радиальная deadzone + кривая
+    /// по величине, направление сохраняется. Инверсии применяются после.
+    pub fn process(&self, x: i16, y: i16) -> (i16, i16) {
+        process_stick(
+            x,
+            y,
+            self.deadzone,
+            &self.curve,
+            self.invert_x,
+            self.invert_y,
+        )
+    }
+}
+
+/// Настройки одного триггера.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TriggerSettings {
+    #[serde(default = "default_trigger_deadzone")]
+    pub deadzone: f32,
+    #[serde(default)]
+    pub curve: Curve,
+    /// Зоны по глубине нажатия триггера 0.0..=1.0 (Фаза 4).
+    #[serde(default)]
+    pub zones: Vec<AnalogZone>,
+}
+
+fn default_trigger_deadzone() -> f32 {
+    0.02
+}
+
+impl Default for TriggerSettings {
+    fn default() -> Self {
+        Self {
+            deadzone: default_trigger_deadzone(),
+            curve: Curve::Linear,
+            zones: Vec::new(),
+        }
+    }
+}
+
+impl TriggerSettings {
+    pub fn process(&self, value: u8) -> u8 {
+        process_trigger(value, self.deadzone, &self.curve)
+    }
+}
+
+/// Радиальная обработка стика: deadzone по величине, затем кривая.
+/// Вход/выход — i16 (-32768..=32767), направление сохраняется.
+pub fn process_stick(
+    x: i16,
+    y: i16,
+    deadzone: f32,
+    curve: &Curve,
+    invert_x: bool,
+    invert_y: bool,
+) -> (i16, i16) {
+    let fx = x as f32 / 32768.0;
+    let fy = y as f32 / 32768.0;
+    let mag = (fx * fx + fy * fy).sqrt();
+    if mag <= 1e-6 {
+        return (0, 0);
+    }
+    let dz = deadzone.clamp(0.0, 0.9);
+    if mag <= dz {
+        return (0, 0);
+    }
+    let scaled = (mag - dz) / (1.0 - dz);
+    let curved = curve.apply_unsigned(scaled);
+    let scale = curved / mag;
+    let mut ox = fx * scale;
+    let mut oy = fy * scale;
+    if invert_x {
+        ox = -ox;
+    }
+    if invert_y {
+        oy = -oy;
+    }
+    // Масштаб 32768 сохраняет полное отклонение по одной оси (32767 -> 32767),
+    // но диагональ тогда даёт величину ~32768 — ограничиваем радиус 32767.
+    let mut ox_i = (ox * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+    let mut oy_i = (oy * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+    let mag_i = (ox_i as f32).hypot(oy_i as f32);
+    if mag_i > 32767.0 {
+        let k = 32767.0 / mag_i;
+        ox_i = (ox_i as f32 * k).round() as i16;
+        oy_i = (oy_i as f32 * k).round() as i16;
+    }
+    (ox_i, oy_i)
+}
+
+/// Обработка триггера: deadzone + кривая. Вход/выход — u8 (0..=255).
+pub fn process_trigger(value: u8, deadzone: f32, curve: &Curve) -> u8 {
+    let v = value as f32 / 255.0;
+    let after_dz = apply_deadzone(v, deadzone);
+    // apply_deadzone для 0..=1 даёт 0..=1 без знака, кривая — беззнаковая.
+    let curved = curve.apply_unsigned(after_dz);
+    (curved * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn deadzone_rescales_remainder() {
+        assert_eq!(apply_deadzone(0.1, 0.2), 0.0);
+        assert_eq!(apply_deadzone(-0.1, 0.2), 0.0);
+        assert_eq!(apply_deadzone(0.2, 0.2), 0.0);
+        assert!((apply_deadzone(0.6, 0.2) - 0.5).abs() < 1e-6);
+        assert!((apply_deadzone(-0.6, 0.2) + 0.5).abs() < 1e-6);
+        assert_eq!(apply_deadzone(1.0, 0.2), 1.0);
+        assert_eq!(apply_deadzone(0.5, 0.0), 0.5);
+    }
+
+    #[test]
+    fn zone_contains_and_validation() {
+        let z = AnalogZone {
+            name: "walk".into(),
+            min: 0.3,
+            max: 0.8,
+            mappings: vec!["key:KEY_W".into()],
+        };
+        assert!(z.validate().is_ok());
+        assert!(z.contains(0.3));
+        assert!(z.contains(0.79));
+        assert!(!z.contains(0.8));
+        assert!(!z.contains(0.2));
+        let full = AnalogZone {
+            name: "full".into(),
+            min: 0.8,
+            max: 1.0,
+            mappings: vec![],
+        };
+        assert!(full.contains(1.0));
+        let mut bad = z.clone();
+        bad.mappings = vec!["key:KEY_W".into(); 4];
+        assert!(bad.validate().is_err());
+        let mut bad2 = z.clone();
+        bad2.mappings = vec!["nope".into()];
+        assert!(bad2.validate().is_err());
+        let mut bad3 = z.clone();
+        bad3.min = 0.9;
+        assert!(bad3.validate().is_err());
+    }
+
+    #[test]
+    fn curve_linear_and_exponential() {
+        assert_eq!(Curve::Linear.apply_signed(0.5), 0.5);
+        assert_eq!(Curve::Linear.apply_signed(-0.5), -0.5);
+        let exp = Curve::Exponential { exponent: 2.0 };
+        assert!((exp.apply_signed(0.5) - 0.25).abs() < 1e-6);
+        assert!((exp.apply_signed(-0.5) + 0.25).abs() < 1e-6);
+        assert_eq!(exp.apply_signed(1.0), 1.0);
+        assert_eq!(exp.apply_signed(0.0), 0.0);
+    }
+
+    #[test]
+    fn curve_custom_interpolates() {
+        let c = Curve::Custom {
+            points: vec![(0.0, 0.0), (0.5, 0.25), (1.0, 1.0)],
+        };
+        assert!(c.is_valid());
+        assert!((c.apply_unsigned(0.25) - 0.125).abs() < 1e-6);
+        assert!((c.apply_unsigned(0.75) - 0.625).abs() < 1e-6);
+        assert!(!Curve::Custom {
+            points: vec![(0.0, 0.0)]
+        }
+        .is_valid());
+        assert!(!Curve::Custom {
+            points: vec![(0.0, 0.0), (0.4, 0.5), (0.3, 0.6), (1.0, 1.0)]
+        }
+        .is_valid());
+    }
+
+    #[test]
+    fn stick_deadzone_and_direction() {
+        assert_eq!(
+            process_stick(1000, 0, 0.2, &Curve::Linear, false, false),
+            (0, 0)
+        );
+        let (x, y) = process_stick(32767, 0, 0.0, &Curve::Linear, false, false);
+        assert_eq!((x, y), (32767, 0));
+        let (x, y) = process_stick(0, 32767, 0.0, &Curve::Linear, false, true);
+        assert_eq!((x, y), (0, -32767));
+        // Диагональ сохраняет направление: |x| == |y|.
+        let (x, y) = process_stick(20000, 20000, 0.0, &Curve::Linear, false, false);
+        assert_eq!(x, y);
+        assert!(x > 0);
+    }
+
+    #[test]
+    fn trigger_deadzone_and_curve() {
+        assert_eq!(process_trigger(10, 0.1, &Curve::Linear), 0);
+        assert_eq!(process_trigger(255, 0.0, &Curve::Linear), 255);
+        assert_eq!(process_trigger(0, 0.0, &Curve::Linear), 0);
+        let exp = Curve::Exponential { exponent: 2.0 };
+        // 128/255 ~ 0.5 -> 0.25 -> ~64.
+        assert_eq!(process_trigger(128, 0.0, &exp), 64);
+    }
+
+    proptest! {
+        #[test]
+        fn deadzone_output_in_range(v in -1.0f32..=1.0, dz in 0.0f32..=0.9) {
+            let out = apply_deadzone(v, dz);
+            prop_assert!((-1.0..=1.0).contains(&out));
+            if v.abs() <= dz {
+                prop_assert_eq!(out, 0.0);
+            }
+            // Знак сохраняется.
+            if out != 0.0 {
+                prop_assert_eq!(out.signum(), v.signum());
+            }
+        }
+
+        #[test]
+        fn curve_output_in_range_signed(v in -1.0f32..=1.0, e in 0.5f32..=3.0) {
+            let c = Curve::Exponential { exponent: e };
+            let out = c.apply_signed(v);
+            prop_assert!((-1.0..=1.0).contains(&out));
+            prop_assert_eq!(out.signum(), v.signum());
+            prop_assert!(out.abs() <= v.abs() + 1e-6 || e < 1.0);
+        }
+
+        #[test]
+        fn stick_magnitude_never_exceeds_max(x in -32768i16..=32767, y in -32768i16..=32767) {
+            let (ox, oy) = process_stick(x, y, 0.08, &Curve::Linear, false, false);
+            let mag = ((ox as f32).hypot(oy as f32)) as i32;
+            prop_assert!(mag <= 32767);
+        }
+
+        #[test]
+        fn trigger_output_in_range(v in 0u8..=255) {
+            let out = process_trigger(v, 0.02, &Curve::Linear);
+            prop_assert!(out <= v);
+        }
+    }
+}

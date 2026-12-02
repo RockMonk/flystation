@@ -4,16 +4,24 @@
 //! пересылает ввод и вибрацию. При переподключении устройства — автоматически
 //! переоткрывает. Остановка — Ctrl-C / SIGTERM (systemd).
 
+mod ipc;
 mod logging;
 
-use platform::OutputBackend;
+use crate::ipc::{IpcServer, SharedState};
+use input_engine::engine::Engine;
+use input_engine::profile::Profile;
+use platform::{HotplugMonitor, OutputBackend, PhysicalMouse, VirtualKeyboard, VirtualMouse};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 fn main() -> anyhow::Result<()> {
     let _guard = logging::init()?;
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "flystationd starting");
+
+    let _instance = flystation_ipc::SingleInstance::acquire()?;
+    let shared_state = Arc::new(Mutex::new(SharedState::default()));
+    IpcServer::bind(shared_state.clone())?.spawn();
 
     let shutdown = Arc::new(AtomicBool::new(false));
     {
@@ -23,7 +31,24 @@ fn main() -> anyhow::Result<()> {
         })?;
     }
 
+    // udev-hotplug поверх polling: события видны сразу и пишутся в лог;
+    // если монитор недоступен — демон продолжает работать на опросе.
+    #[cfg(target_os = "linux")]
+    let mut hotplug = match platform::linux::UdevHotplug::new() {
+        Ok(m) => Some(m),
+        Err(e) => {
+            tracing::warn!(error = %e, "udev-hotplug недоступен, остаёмся на polling discovery");
+            None
+        }
+    };
+
     while !shutdown.load(Ordering::SeqCst) {
+        #[cfg(target_os = "linux")]
+        if let Some(m) = hotplug.as_mut() {
+            while let Some(ev) = m.next_event() {
+                tracing::info!(?ev, "hotplug-событие (udev)");
+            }
+        }
         let path = match find_vendor_path() {
             Some(p) => p,
             None => {
@@ -32,7 +57,7 @@ fn main() -> anyhow::Result<()> {
                 continue;
             }
         };
-        if let Err(e) = run_session(&path, &shutdown) {
+        if let Err(e) = run_session(&path, &shutdown, &shared_state) {
             tracing::warn!(error = %e, "сессия завершена, переподключение...");
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -42,47 +67,306 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Путь к vendor-интерфейсу (iface 2) первого Flydigi V1.
+/// Путь к vendor-интерфейсу первого Flydigi V1: выбор по usage page
+/// 0xFFA0 (см. `flydigi_proto::discovery::vendor_device`), а не по номеру
+/// интерфейса.
 fn find_vendor_path() -> Option<String> {
-    let api = hidapi::HidApi::new().ok()?;
-    let found = api
-        .device_list()
-        .find(|d| {
-            flydigi_proto::discovery::is_flydigi_v1(d.vendor_id(), d.product_id())
-                && d.interface_number() == 2
-        })
-        .map(|d| d.path().to_string_lossy().into_owned());
-    found
+    let devices = flydigi_proto::discovery::list().ok()?;
+    flydigi_proto::discovery::vendor_path(&devices)
 }
 
 #[cfg(target_os = "linux")]
-fn run_session(path: &str, shutdown: &AtomicBool) -> anyhow::Result<()> {
+fn run_session(
+    path: &str,
+    shutdown: &AtomicBool,
+    shared_state: &Arc<Mutex<SharedState>>,
+) -> anyhow::Result<()> {
+    let result = run_session_inner(path, shutdown, shared_state);
+    // Как бы сессия ни завершилась, IPC не должен показывать устаревшее
+    // «устройство подключено» и отдавать чужие device info / rumble.
+    if let Ok(mut s) = shared_state.lock() {
+        s.device_connected = false;
+        s.device_path = None;
+        s.device_info = None;
+        s.pending_rumble = None;
+        s.frames_hz = 0;
+        s.latency_p50_us = 0;
+        s.latency_p95_us = 0;
+        s.latency_max_us = 0;
+    }
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn run_session_inner(
+    path: &str,
+    shutdown: &AtomicBool,
+    shared_state: &Arc<Mutex<SharedState>>,
+) -> anyhow::Result<()> {
     let mut hid = platform::linux::HidRaw::open(path)
         .map_err(|e| anyhow::anyhow!("open/grab {path}: {e}"))?;
     let backend = platform::linux::LinuxOutput;
     let mut pad = backend
         .create_pad(vdev::PadModel::Xbox360)
         .map_err(|e| anyhow::anyhow!("create_pad: {e}"))?;
-    tracing::info!("passthrough активен (grab + виртуальный пад)");
+    let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
+        Ok(k) => Some(k),
+        Err(e) => {
+            tracing::warn!(error = %e, "виртуальная клавиатура недоступна: Key-действия профиля будут пропущены");
+            None
+        }
+    };
+    let mut mouse: Option<Box<dyn VirtualMouse>> = match backend.create_mouse() {
+        Ok(m) => Some(m),
+        Err(e) => {
+            tracing::warn!(error = %e, "виртуальная мышь недоступна: MouseButton-действия профиля будут пропущены");
+            None
+        }
+    };
+    // Физическая мышь нужна только для mouse->stick; если её нет или
+    // нет прав на /dev/input/event*, демон продолжает работать без неё.
+    let mut physical_mouse: Option<Box<dyn PhysicalMouse>> = match backend.create_physical_mouse() {
+        Ok(m) => Some(m),
+        Err(e) => {
+            tracing::warn!(error = %e, "физическая мышь недоступна: mouse->stick будет пропущен");
+            None
+        }
+    };
+    let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
+    tracing::info!(profile = %engine.profile().name, "passthrough активен (grab + виртуальный пад)");
+    if let Ok(mut s) = shared_state.lock() {
+        s.device_connected = true;
+        s.device_path = Some(path.to_string());
+    }
+    // Device info для IPC-клиентов: ответ 0xEC поймает основной цикл ниже.
+    hid.write(&flydigi_proto::v1::device_info_request())?;
 
+    // Детект зависания потока: vendor-интерфейс стримит безусловно
+    // (~1000 Гц донгл / ~500 Гц провод), поэтому молчание дольше порога —
+    // не норма, а зависший поток или отключение. Сессия завершается,
+    // внешний цикл переоткроет устройство.
+    const STALL_TIMEOUT: Duration = Duration::from_secs(3);
+    // Метрики латентности: report ts (hidraw read) → pad.send выполнен.
+    // Раз в секунду: p50/p95/max, частота, максимальный размер батча.
+    const METRICS_INTERVAL: Duration = Duration::from_secs(1);
+    let mut metrics = platform::linux::LatencyMetrics::new();
+    let mut last_input = Instant::now();
+    let mut last_metrics = Instant::now();
+    let mut ipc_rumble_active = false;
+    let mut ipc_rumble_until: Option<Instant> = None;
+    let mut combo_rumble_active = false;
+    let mut combo_rumble_until: Option<Instant> = None;
     let mut buf = [0u8; 64];
     while !shutdown.load(Ordering::SeqCst) {
+        apply_pending_profile(&mut engine, &mut applied_profile_toml, shared_state);
         let n = hid.read_timeout(&mut buf, 5)?;
         if n > 0 {
-            if let Some(s) = flydigi_proto::v1::parse_input(&buf[..n]) {
-                pad.send(&s)?;
+            last_input = Instant::now();
+            if let Some(mut s) = flydigi_proto::v1::parse_input(&buf[..n]) {
+                s.timestamp_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                if let Some(pm) = physical_mouse.as_mut() {
+                    match pm.poll_delta() {
+                        Ok((dx, dy)) if (dx, dy) != (0, 0) => {
+                            engine.feed_mouse_delta(dx, dy);
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::warn!(error = %e, "не удалось прочитать физическую мышь, отключаю mouse->stick до следующей сессии");
+                            physical_mouse = None;
+                        }
+                    }
+                }
+                let out = engine.process(&s, s.timestamp_ms);
+                pad.send(&out.pad)?;
+                if let Some(slot) = out.slot_request {
+                    match crate::ipc::load_slot_profile(slot) {
+                        Some(p) => {
+                            tracing::info!(slot, profile = %p.name, "слот профиля запрошен движком");
+                            if let Ok(mut shared) = shared_state.lock() {
+                                shared.pending_profile = Some(p);
+                            }
+                        }
+                        None => {
+                            tracing::warn!(slot, "слот профиля не задан или профиль невалиден");
+                        }
+                    }
+                }
+                for ev in &out.rumble_events {
+                    hid.write(&flydigi_proto::v1::rumble_packet(
+                        ev.left,
+                        ev.right,
+                        ev.left_trigger,
+                        ev.right_trigger,
+                    ))?;
+                    combo_rumble_active = true;
+                    combo_rumble_until =
+                        Some(Instant::now() + Duration::from_millis(ev.duration_ms));
+                }
+                if let Some(kb) = keyboard.as_mut() {
+                    for ev in &out.key_events {
+                        if let Err(e) = kb.send_key(&ev.code, ev.pressed) {
+                            tracing::warn!(error = %e, code = %ev.code, "не удалось отправить клавишу");
+                        }
+                    }
+                }
+                if let Some(mouse) = mouse.as_mut() {
+                    for ev in &out.mouse_events {
+                        if let Err(e) = mouse.send_button(&ev.button, ev.pressed) {
+                            tracing::warn!(error = %e, button = %ev.button, "не удалось отправить кнопку мыши");
+                        }
+                    }
+                    if out.mouse_move != (0, 0) {
+                        if let Err(e) = mouse.move_by(out.mouse_move.0, out.mouse_move.1) {
+                            tracing::warn!(error = %e, "не удалось двигать виртуальную мышь");
+                        }
+                    }
+                }
+                metrics.observe(last_input.elapsed());
+            } else if flydigi_proto::v1::is_info_response(&buf[..n]) {
+                let i = flydigi_proto::v1::parse_device_info(&buf[..n]);
+                if let Ok(mut shared) = shared_state.lock() {
+                    shared.device_info = Some(flystation_ipc::DeviceInfo {
+                        device_type: i.device_type as u16,
+                        firmware: i.firmware as u16,
+                        battery: i.battery as u8,
+                        cpu: i.cpu as u8,
+                        connection: i.connection as u8,
+                        sensor: i.sensor as u8,
+                        mac: i.mac,
+                    });
+                }
+            }
+        } else if last_input.elapsed() > STALL_TIMEOUT {
+            anyhow::bail!("поток ввода завис: нет входных репортов дольше {STALL_TIMEOUT:?}");
+        }
+        // IPC-rumble от CLI/UI: применяем один раз, останавливаем по истечении срока.
+        let pending_rumble = shared_state
+            .lock()
+            .ok()
+            .and_then(|s| s.pending_rumble.clone());
+        if let Some(req) = pending_rumble {
+            if Instant::now() >= req.until {
+                if ipc_rumble_active {
+                    hid.write(&flydigi_proto::v1::rumble_packet(0, 0, 0, 0))?;
+                    ipc_rumble_active = false;
+                    ipc_rumble_until = None;
+                }
+                if let Ok(mut s) = shared_state.lock() {
+                    if s.pending_rumble.as_ref().map(|r| r.until) == Some(req.until) {
+                        s.pending_rumble = None;
+                    }
+                }
+            } else if !ipc_rumble_active || ipc_rumble_until != Some(req.until) {
+                hid.write(&flydigi_proto::v1::rumble_packet(
+                    req.left,
+                    req.right,
+                    req.left_trigger,
+                    req.right_trigger,
+                ))?;
+                ipc_rumble_active = true;
+                ipc_rumble_until = Some(req.until);
             }
         }
-        if let Some((strong, weak)) = pad.poll_ff()? {
-            let l = (strong >> 8) as u8;
-            let r = (weak >> 8) as u8;
-            hid.write(&flydigi_proto::v1::rumble_packet(l, r, l, r))?;
+        // Rumble от комбо (p4-3/p4-7): стоп по истечении длительности шага.
+        if combo_rumble_active {
+            if let Some(until) = combo_rumble_until {
+                if Instant::now() >= until {
+                    hid.write(&flydigi_proto::v1::rumble_packet(0, 0, 0, 0))?;
+                    combo_rumble_active = false;
+                    combo_rumble_until = None;
+                }
+            }
+        }
+        if let Some(cmd) = pad.poll_ff()? {
+            // Каналы раздельные: триггеры — не копия основных моторов.
+            let l = (cmd.left >> 8) as u8;
+            let r = (cmd.right >> 8) as u8;
+            let lt = (cmd.left_trigger >> 8) as u8;
+            let rt = (cmd.right_trigger >> 8) as u8;
+            hid.write(&flydigi_proto::v1::rumble_packet(l, r, lt, rt))?;
+        }
+        if last_metrics.elapsed() >= METRICS_INTERVAL {
+            last_metrics = Instant::now();
+            let (hz, p50, p95, max) = metrics.snapshot_and_reset();
+            tracing::info!(
+                frames_hz = hz,
+                p50_us = p50,
+                p95_us = p95,
+                max_us = max,
+                "латентность: read→send"
+            );
+            if let Ok(mut s) = shared_state.lock() {
+                s.frames_hz = hz;
+                s.latency_p50_us = p50;
+                s.latency_p95_us = p95;
+                s.latency_max_us = max;
+            }
         }
     }
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn engine_from_shared(shared_state: &Arc<Mutex<SharedState>>) -> (Engine, Option<String>) {
+    let pending = shared_state
+        .lock()
+        .ok()
+        .and_then(|s| s.pending_profile.clone());
+    if let Some(p) = pending {
+        match Profile::from_toml(&p.toml) {
+            Ok(profile) if profile.validate().is_ok() => {
+                if let Ok(mut s) = shared_state.lock() {
+                    s.active_profile_name = Some(profile.name.clone());
+                }
+                return (Engine::new(profile), Some(p.toml));
+            }
+            _ => {
+                tracing::warn!(profile = %p.name, "pending-профиль невалиден, использую default");
+            }
+        }
+    }
+    (Engine::new(Profile::default()), None)
+}
+
+#[cfg(target_os = "linux")]
+fn apply_pending_profile(
+    engine: &mut Engine,
+    applied_toml: &mut Option<String>,
+    shared_state: &Arc<Mutex<SharedState>>,
+) {
+    let pending = shared_state
+        .lock()
+        .ok()
+        .and_then(|s| s.pending_profile.clone());
+    let Some(p) = pending else {
+        return;
+    };
+    if applied_toml.as_deref() == Some(p.toml.as_str()) {
+        return;
+    }
+    match Profile::from_toml(&p.toml) {
+        Ok(profile) if profile.validate().is_ok() => {
+            tracing::info!(profile = %profile.name, "горячая замена профиля в сессии");
+            if let Ok(mut s) = shared_state.lock() {
+                s.active_profile_name = Some(profile.name.clone());
+            }
+            engine.set_profile(profile);
+            *applied_toml = Some(p.toml);
+        }
+        _ => {
+            tracing::warn!(profile = %p.name, "pending-профиль отклонён при горячей замене");
+        }
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
-fn run_session(_path: &str, _shutdown: &AtomicBool) -> anyhow::Result<()> {
+fn run_session(
+    _path: &str,
+    _shutdown: &AtomicBool,
+    _shared_state: &Arc<Mutex<SharedState>>,
+) -> anyhow::Result<()> {
     anyhow::bail!("демон пока реализован только для Linux")
 }

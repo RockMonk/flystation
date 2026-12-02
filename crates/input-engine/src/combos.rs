@@ -1,1 +1,341 @@
 //! Комбо/макросы: press/release/pause/rumble/break, циклы. Реализация — Фаза 4.
+//!
+//! Чистый плеер без I/O: движок запускает комбо по нажатию кнопки,
+//! на каждый кадр вызывает `update(now_ms)` и применяет вернувшиеся
+//! события к виртуальным паду, клавиатуре, мыши и вибрации.
+//! Время передаётся явно — тесты детерминированы на VirtualClock.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ComboStep {
+    PressButton {
+        code: String,
+    },
+    ReleaseButton {
+        code: String,
+    },
+    PressKey {
+        code: String,
+    },
+    ReleaseKey {
+        code: String,
+    },
+    PressMouse {
+        button: String,
+    },
+    ReleaseMouse {
+        button: String,
+    },
+    Pause {
+        ms: u64,
+    },
+    Rumble {
+        left: u8,
+        right: u8,
+        #[serde(default)]
+        left_trigger: u8,
+        #[serde(default)]
+        right_trigger: u8,
+        duration_ms: u64,
+    },
+    Break,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComboEvent {
+    PressButton {
+        code: String,
+    },
+    ReleaseButton {
+        code: String,
+    },
+    PressKey {
+        code: String,
+    },
+    ReleaseKey {
+        code: String,
+    },
+    PressMouse {
+        button: String,
+    },
+    ReleaseMouse {
+        button: String,
+    },
+    Rumble {
+        left: u8,
+        right: u8,
+        left_trigger: u8,
+        right_trigger: u8,
+        duration_ms: u64,
+    },
+}
+
+fn default_repeat() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Combo {
+    pub name: String,
+    pub steps: Vec<ComboStep>,
+    /// Сколько раз пройти шаги: 1 — один раз, 0 — бесконечно (до Break/стоп).
+    #[serde(default = "default_repeat")]
+    pub repeat: u32,
+}
+
+impl Combo {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("пустое имя комбо".into());
+        }
+        if self.steps.is_empty() {
+            return Err(format!("комбо {} без шагов", self.name));
+        }
+        if self.repeat > 1000 {
+            return Err("repeat комбо должен быть 0..=1000".into());
+        }
+        for step in &self.steps {
+            match step {
+                ComboStep::PressButton { code } | ComboStep::ReleaseButton { code } => {
+                    if crate::engine::parse_button(code).is_none() {
+                        return Err(format!("неизвестная кнопка в комбо: {code}"));
+                    }
+                }
+                ComboStep::PressKey { code } | ComboStep::ReleaseKey { code } => {
+                    if !code.starts_with("KEY_") {
+                        return Err(format!(
+                            "код клавиши в комбо должен начинаться с KEY_: {code}"
+                        ));
+                    }
+                }
+                ComboStep::PressMouse { button } | ComboStep::ReleaseMouse { button } => {
+                    if !button.starts_with("BTN_") {
+                        return Err(format!(
+                            "кнопка мыши в комбо должна начинаться с BTN_: {button}"
+                        ));
+                    }
+                }
+                ComboStep::Pause { ms } => {
+                    if *ms > 60_000 {
+                        return Err("пауза в комбо не больше 60000 мс".into());
+                    }
+                }
+                ComboStep::Rumble { duration_ms, .. } => {
+                    if *duration_ms > 10_000 {
+                        return Err("rumble в комбо не дольше 10000 мс".into());
+                    }
+                }
+                ComboStep::Break => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ComboPlayer {
+    combo: Combo,
+    index: usize,
+    completed_loops: u32,
+    wait_until: Option<u64>,
+    running: bool,
+}
+
+impl ComboPlayer {
+    pub fn new(combo: Combo) -> Self {
+        Self {
+            combo,
+            index: 0,
+            completed_loops: 0,
+            wait_until: None,
+            running: false,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.combo.name
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    pub fn start(&mut self, _now_ms: u64) {
+        self.index = 0;
+        self.completed_loops = 0;
+        self.wait_until = None;
+        self.running = true;
+    }
+
+    pub fn stop(&mut self) {
+        self.running = false;
+        self.wait_until = None;
+    }
+
+    /// Обработать кадр: вернуть все события, чей момент наступил.
+    /// Pause и Rumble с длительностью приостанавливают следующие шаги.
+    pub fn update(&mut self, now_ms: u64) -> Vec<ComboEvent> {
+        let mut events = Vec::new();
+        if !self.running {
+            return events;
+        }
+        if let Some(until) = self.wait_until {
+            if now_ms < until {
+                return events;
+            }
+            self.wait_until = None;
+        }
+        while self.running {
+            if self.index >= self.combo.steps.len() {
+                self.completed_loops += 1;
+                if self.combo.repeat != 0 && self.completed_loops >= self.combo.repeat {
+                    self.running = false;
+                    break;
+                }
+                self.index = 0;
+                if self.combo.steps.is_empty() {
+                    self.running = false;
+                    break;
+                }
+            }
+            let step = self.combo.steps[self.index].clone();
+            self.index += 1;
+            match step {
+                ComboStep::PressButton { code } => events.push(ComboEvent::PressButton { code }),
+                ComboStep::ReleaseButton { code } => {
+                    events.push(ComboEvent::ReleaseButton { code })
+                }
+                ComboStep::PressKey { code } => events.push(ComboEvent::PressKey { code }),
+                ComboStep::ReleaseKey { code } => events.push(ComboEvent::ReleaseKey { code }),
+                ComboStep::PressMouse { button } => events.push(ComboEvent::PressMouse { button }),
+                ComboStep::ReleaseMouse { button } => {
+                    events.push(ComboEvent::ReleaseMouse { button })
+                }
+                ComboStep::Pause { ms } => {
+                    if ms > 0 {
+                        self.wait_until = Some(now_ms + ms);
+                        break;
+                    }
+                }
+                ComboStep::Rumble {
+                    left,
+                    right,
+                    left_trigger,
+                    right_trigger,
+                    duration_ms,
+                } => {
+                    events.push(ComboEvent::Rumble {
+                        left,
+                        right,
+                        left_trigger,
+                        right_trigger,
+                        duration_ms,
+                    });
+                    if duration_ms > 0 {
+                        self.wait_until = Some(now_ms + duration_ms);
+                        break;
+                    }
+                }
+                ComboStep::Break => {
+                    self.running = false;
+                }
+            }
+        }
+        events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::{Clock, VirtualClock};
+
+    fn combo(steps: Vec<ComboStep>, repeat: u32) -> Combo {
+        Combo {
+            name: "test".into(),
+            steps,
+            repeat,
+        }
+    }
+
+    #[test]
+    fn press_pause_release_sequence() {
+        let clock = VirtualClock::new();
+        let mut p = ComboPlayer::new(combo(
+            vec![
+                ComboStep::PressKey {
+                    code: "KEY_R".into(),
+                },
+                ComboStep::Pause { ms: 100 },
+                ComboStep::ReleaseKey {
+                    code: "KEY_R".into(),
+                },
+            ],
+            1,
+        ));
+        p.start(clock.now_ms());
+        assert_eq!(p.update(clock.now_ms()).len(), 1);
+        clock.advance(99);
+        assert!(p.update(clock.now_ms()).is_empty());
+        clock.advance(1);
+        assert_eq!(p.update(clock.now_ms()).len(), 1);
+        assert!(!p.is_running());
+    }
+
+    #[test]
+    fn break_stops_and_repeat_loops() {
+        let clock = VirtualClock::new();
+        let mut p = ComboPlayer::new(combo(
+            vec![
+                ComboStep::PressButton { code: "A".into() },
+                ComboStep::Break,
+                ComboStep::ReleaseButton { code: "A".into() },
+            ],
+            0,
+        ));
+        p.start(clock.now_ms());
+        assert_eq!(p.update(clock.now_ms()).len(), 1);
+        assert!(!p.is_running());
+        let mut p = ComboPlayer::new(combo(vec![ComboStep::PressButton { code: "A".into() }], 2));
+        p.start(clock.now_ms());
+        assert_eq!(p.update(clock.now_ms()).len(), 2);
+        assert!(!p.is_running());
+    }
+
+    #[test]
+    fn rumble_waits_for_duration() {
+        let clock = VirtualClock::new();
+        let mut p = ComboPlayer::new(combo(
+            vec![
+                ComboStep::Rumble {
+                    left: 255,
+                    right: 128,
+                    left_trigger: 0,
+                    right_trigger: 0,
+                    duration_ms: 200,
+                },
+                ComboStep::PressButton { code: "A".into() },
+            ],
+            1,
+        ));
+        p.start(clock.now_ms());
+        assert_eq!(p.update(clock.now_ms()).len(), 1);
+        clock.advance(199);
+        assert!(p.update(clock.now_ms()).is_empty());
+        clock.advance(1);
+        assert_eq!(p.update(clock.now_ms()).len(), 1);
+    }
+
+    #[test]
+    fn validation_rejects_bad_steps() {
+        assert!(combo(vec![ComboStep::Pause { ms: 60_001 }], 1)
+            .validate()
+            .is_err());
+        assert!(combo(vec![ComboStep::PressKey { code: "R".into() }], 1)
+            .validate()
+            .is_err());
+        assert!(combo(vec![], 1).validate().is_err());
+    }
+}

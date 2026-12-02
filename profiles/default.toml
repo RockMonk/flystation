@@ -1,0 +1,35 @@
+# Профиль по умолчанию: почти сквозной passthrough + пара удобных назначений.
+name = "default"
+device = "vader4pro"
+
+[analog.left_stick]
+deadzone = 0.08
+
+[analog.right_stick]
+deadzone = 0.08
+
+[analog.left_trigger]
+deadzone = 0.02
+
+[analog.right_trigger]
+deadzone = 0.02
+
+[[layers]]
+name = "base"
+
+[layers.map.M1]
+type = "key"
+code = "KEY_LEFTSHIFT"
+
+[layers.map.M2]
+type = "turbo"
+code = "BTN_SOUTH"
+rate_hz = 10
+
+[layers.map.M3]
+type = "mouse_button"
+button = "BTN_LEFT"
+
+[layers.map.M4]
+type = "mouse_button"
+button = "BTN_RIGHT"

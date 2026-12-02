@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+flydigi-proto.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true
