@@ -8,5 +8,15 @@
 # Доступ к hidraw для Flydigi (VID 04b4 и 37d7) — залогиненному пользователю (uaccess).
 KERNEL=="hidraw*", ATTRS{idVendor}=="04b4", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="37d7", TAG+="uaccess"
+#
+# Скрытие физического пада на ядре 7.x (HIDIOCGRAB удалён):
+# udev от root отвязывает от hid-generic только игровой HID-интерфейс
+# (HID_PHYS .../input0, iface 0 — js0/event3). Vendor-интерфейс (.../input2,
+# iface 2, hidraw6), через который демон читает репорты, не трогается,
+# мышь (.../input1) — тоже. Применяется при следующем подключении донгла;
+# вернуть пад: переподключить донгл без правила или
+# echo 0003:04B4:2412.XXXX | sudo tee /sys/bus/hid/drivers/hid-generic/bind
+SUBSYSTEM=="hid", ACTION=="add", KERNEL=="0003:04B4:2412.*", ENV{HID_PHYS}=="*/input0", RUN+="/bin/sh -c 'echo %k > /sys%p/driver/unbind'"
+SUBSYSTEM=="hid", ACTION=="add", KERNEL=="0003:37D7:*", ENV{HID_PHYS}=="*/input0", RUN+="/bin/sh -c 'echo %k > /sys%p/driver/unbind'"
 # Доступ к uinput (обычно уже есть через uaccess; правило на всякий случай).
 KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"

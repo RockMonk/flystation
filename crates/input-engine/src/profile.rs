@@ -1,7 +1,25 @@
 //! Модель профиля (serde/TOML). Черновой формат, расширяется в Фазах 3–4.
 
+use crate::activators::ActivatorConfig;
+use crate::analog::{validate_zones, StickSettings, TriggerSettings};
+use crate::combos::Combo;
+use crate::gyro::GyroSettings;
+use crate::layers::{Shortcut, SlotHotkey, MAX_LAYERS};
+use crate::stick_mouse::{MouseToStickSettings, StickToMouseSettings};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AnalogSettings {
+    #[serde(default)]
+    pub left_stick: StickSettings,
+    #[serde(default)]
+    pub right_stick: StickSettings,
+    #[serde(default)]
+    pub left_trigger: TriggerSettings,
+    #[serde(default)]
+    pub right_trigger: TriggerSettings,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
@@ -9,6 +27,26 @@ pub struct Profile {
     pub device: String,
     #[serde(default)]
     pub layers: Vec<Layer>,
+    #[serde(default)]
+    pub analog: AnalogSettings,
+    /// Шорткаты 2–4 кнопки (Фаза 4), например `slot:2`.
+    #[serde(default)]
+    pub shortcuts: Vec<Shortcut>,
+    /// Хоткеи слотов профилей 1..=4 (Фаза 4).
+    #[serde(default)]
+    pub slot_hotkeys: Vec<SlotHotkey>,
+    /// Комбо/макросы по имени (Фаза 4); Action::Combo ссылается на них.
+    #[serde(default)]
+    pub combos: Vec<Combo>,
+    /// Gyro→mouse/stick, flick stick и виртуальный gyro (Фаза 4).
+    #[serde(default)]
+    pub gyro: GyroSettings,
+    /// Stick→mouse: отклонение стика двигает курсор (Фаза 4).
+    #[serde(default)]
+    pub stick_to_mouse: StickToMouseSettings,
+    /// Mouse→stick: дельты физической мыши двигают виртуальный стик (Фаза 4).
+    #[serde(default)]
+    pub mouse_to_stick: MouseToStickSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -16,6 +54,10 @@ pub struct Layer {
     pub name: String,
     #[serde(default)]
     pub map: BTreeMap<String, Action>,
+    /// Активаторы по имени кнопки-источника (Фаза 4). Отсутствующая
+    /// запись = обычный Start (действие пока кнопка зажата).
+    #[serde(default)]
+    pub activators: BTreeMap<String, ActivatorConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,6 +69,7 @@ pub enum Action {
     Combo { name: String },
     Turbo { code: String, rate_hz: u32 },
     Toggle { code: String },
+    MouseButton { button: String },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -44,6 +87,136 @@ impl Profile {
 
     pub fn to_toml(&self) -> Result<String, ProfileError> {
         Ok(toml::to_string(self)?)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("пустое имя профиля".into());
+        }
+        if self.device.trim().is_empty() {
+            return Err("пустое поле device".into());
+        }
+        if self.layers.is_empty() {
+            return Err("профиль без слоёв".into());
+        }
+        if self.layers.len() > MAX_LAYERS {
+            return Err(format!("слоёв не больше {MAX_LAYERS}"));
+        }
+        {
+            let mut names = std::collections::HashSet::new();
+            for layer in &self.layers {
+                if !names.insert(layer.name.as_str()) {
+                    return Err(format!("слой повторяется: {}", layer.name));
+                }
+            }
+        }
+        for shortcut in &self.shortcuts {
+            shortcut.validate()?;
+        }
+        for hotkey in &self.slot_hotkeys {
+            hotkey.validate()?;
+        }
+        {
+            let mut combo_names = std::collections::HashSet::new();
+            for combo in &self.combos {
+                combo.validate()?;
+                if !combo_names.insert(combo.name.as_str()) {
+                    return Err(format!("комбо повторяется: {}", combo.name));
+                }
+            }
+        }
+        if !self.gyro.is_valid() {
+            return Err("невалидные настройки gyro".into());
+        }
+        if !self.stick_to_mouse.is_valid() {
+            return Err("невалидные настройки stick_to_mouse".into());
+        }
+        if !self.mouse_to_stick.is_valid() {
+            return Err("невалидные настройки mouse_to_stick".into());
+        }
+        for s in [&self.analog.left_stick, &self.analog.right_stick] {
+            if !(0.0..=0.9).contains(&s.deadzone) {
+                return Err("deadzone стика вне 0.0..=0.9".into());
+            }
+            if !s.curve.is_valid() {
+                return Err("невалидная кривая стика".into());
+            }
+            validate_zones(&s.zones)?;
+        }
+        for t in [&self.analog.left_trigger, &self.analog.right_trigger] {
+            if !(0.0..=0.9).contains(&t.deadzone) {
+                return Err("deadzone триггера вне 0.0..=0.9".into());
+            }
+            if !t.curve.is_valid() {
+                return Err("невалидная кривая триггера".into());
+            }
+            validate_zones(&t.zones)?;
+        }
+        for layer in &self.layers {
+            for (src, cfg) in &layer.activators {
+                if crate::engine::parse_button(src).is_none() {
+                    return Err(format!("активатор на неизвестной кнопке: {src}"));
+                }
+                if !layer.map.contains_key(src) {
+                    return Err(format!("активатор без действия: {src}"));
+                }
+                if !cfg.is_valid() {
+                    return Err(format!(
+                        "невалидный активатор для {src}: window_ms 1..=5000, long_ms 1..=10000"
+                    ));
+                }
+            }
+            for (src, action) in &layer.map {
+                if crate::engine::parse_button(src).is_none() {
+                    return Err(format!("неизвестная кнопка-источник: {src}"));
+                }
+                match action {
+                    Action::Button { code } => {
+                        if !code.eq_ignore_ascii_case("none")
+                            && crate::engine::parse_button(code).is_none()
+                        {
+                            return Err(format!("неизвестная кнопка-цель: {code}"));
+                        }
+                    }
+                    Action::Key { code } => {
+                        if !code.starts_with("KEY_") {
+                            return Err(format!("код клавиши должен начинаться с KEY_: {code}"));
+                        }
+                    }
+                    Action::MouseButton { button } => {
+                        if !button.starts_with("BTN_") {
+                            return Err(format!("кнопка мыши должна начинаться с BTN_: {button}"));
+                        }
+                    }
+                    Action::Turbo { code, rate_hz } => {
+                        if *rate_hz == 0 || *rate_hz > 50 {
+                            return Err("Turbo rate_hz должен быть 1..=50".into());
+                        }
+                        if crate::engine::parse_button(code).is_none() && !code.starts_with("KEY_")
+                        {
+                            return Err(format!("неизвестная цель Turbo: {code}"));
+                        }
+                    }
+                    Action::Toggle { code } => {
+                        if crate::engine::parse_button(code).is_none() && !code.starts_with("KEY_")
+                        {
+                            return Err(format!("неизвестная цель Toggle: {code}"));
+                        }
+                    }
+                    Action::Shift { layer: target } => {
+                        if !self.layers.iter().any(|l| &l.name == target) {
+                            return Err(format!("Shift на несуществующий слой: {target}"));
+                        }
+                    }
+                    Action::Combo { name } => {
+                        if !self.combos.iter().any(|c| &c.name == name) {
+                            return Err(format!("Combo на несуществующее комбо: {name}"));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -70,13 +243,34 @@ mod tests {
         let p = Profile {
             name: "test".into(),
             device: "vader4pro".into(),
+            analog: AnalogSettings::default(),
             layers: vec![Layer {
                 name: "base".into(),
                 map,
+                activators: Default::default(),
             }],
+            shortcuts: Default::default(),
+            slot_hotkeys: Default::default(),
+            combos: Default::default(),
+            gyro: Default::default(),
+            stick_to_mouse: Default::default(),
+            mouse_to_stick: Default::default(),
         };
         let s = p.to_toml().unwrap();
         let p2 = Profile::from_toml(&s).unwrap();
         assert_eq!(p, p2);
+    }
+
+    #[test]
+    fn example_profiles_parse_and_validate() {
+        for text in [
+            include_str!("../../../profiles/default.toml"),
+            include_str!("../../../profiles/fps.toml"),
+            include_str!("../../../profiles/advanced.toml"),
+        ] {
+            let p = Profile::from_toml(text).unwrap();
+            p.validate().unwrap();
+            assert!(!p.layers.is_empty());
+        }
     }
 }

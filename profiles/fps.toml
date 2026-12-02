@@ -1,0 +1,47 @@
+# FPS-профиль: M1 — перезарядка (R), M2 — быстрая стрельба, M3/M4 — кнопки мыши.
+name = "fps"
+device = "vader4pro"
+
+[analog.left_stick]
+deadzone = 0.05
+
+[analog.right_stick]
+deadzone = 0.05
+
+[analog.right_stick.curve]
+type = "exponential"
+exponent = 1.5
+
+[analog.left_trigger]
+deadzone = 0.02
+
+[analog.right_trigger]
+deadzone = 0.02
+
+[[layers]]
+name = "base"
+
+[layers.map.M1]
+type = "key"
+code = "KEY_R"
+
+[layers.map.M2]
+type = "turbo"
+code = "BTN_SOUTH"
+rate_hz = 12
+
+[layers.map.M3]
+type = "mouse_button"
+button = "BTN_LEFT"
+
+[layers.map.M4]
+type = "mouse_button"
+button = "BTN_RIGHT"
+
+[layers.map.C]
+type = "button"
+code = "none"
+
+[layers.map.Z]
+type = "button"
+code = "none"

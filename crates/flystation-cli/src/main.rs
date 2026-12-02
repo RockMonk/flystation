@@ -1,6 +1,7 @@
 //! FlyStation CLI (каркас). Команды реализуются по фазам.
 
 use clap::{Parser, Subcommand};
+use flystation_ipc::Request;
 use platform::OutputBackend;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -16,6 +17,8 @@ struct Cli {
 enum Command {
     /// Показать подключённые устройства Flydigi
     Info,
+    /// Статус демона через IPC (pid, uptime, устройство, метрики латентности)
+    Status,
     /// Дамп HID-репортов (sniffer, Фаза 0)
     Dump {
         /// Печатать сырые байты
@@ -56,6 +59,10 @@ enum Command {
     Fftest,
     /// Применить профиль
     Apply { profile: PathBuf },
+    /// Список профилей, известных демону
+    Profiles,
+    /// Имя активного профиля демона
+    CurrentProfile,
     /// Тест вибрации
     Rumble {
         #[arg(default_value_t = 128)]
@@ -65,6 +72,12 @@ enum Command {
         /// Длительность, секунд
         #[arg(short, long, default_value_t = 2)]
         secs: u64,
+        /// Сила левого триггера (по умолчанию = left)
+        #[arg(long)]
+        left_trigger: Option<u8>,
+        /// Сила правого триггера (по умолчанию = right)
+        #[arg(long)]
+        right_trigger: Option<u8>,
     },
     /// Управление подсветкой
     Led { mode: String },
@@ -83,6 +96,34 @@ fn main() -> anyhow::Result<()> {
 
     let cli = Cli::parse();
     match cli.command {
+        Command::Status => {
+            match flystation_ipc::request(&Request::Status, Duration::from_secs(2)) {
+                Ok(resp) if resp.ok => {
+                    let s = resp.status.expect("status при ok");
+                    println!(
+                        "демон pid={} uptime={}мс устройство={} [{}]",
+                        s.pid,
+                        s.uptime_ms,
+                        if s.device_connected {
+                            "подключено"
+                        } else {
+                            "нет"
+                        },
+                        s.device_path.as_deref().unwrap_or("-")
+                    );
+                    println!(
+                        "кадры={} Гц латентность p50={}мкс p95={}мкс max={}мкс",
+                        s.frames_hz, s.latency_p50_us, s.latency_p95_us, s.latency_max_us
+                    );
+                }
+                Ok(resp) => {
+                    println!("демон ответил ошибкой: {}", resp.error.unwrap_or_default());
+                }
+                Err(e) => {
+                    println!("демон недоступен ({e}); запустите flystationd");
+                }
+            }
+        }
         Command::Info => {
             let devices = flydigi_proto::discovery::list()?;
             if devices.is_empty() {
@@ -179,12 +220,27 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        Command::Rumble { left, right, secs } => {
-            let dev = open_device(None)?;
-            dev.write(&flydigi_proto::v1::rumble_packet(left, right, left, right))?;
-            println!("вибрация {secs}с (left={left} right={right}, триггеры тоже)");
-            std::thread::sleep(Duration::from_secs(secs));
-            dev.write(&flydigi_proto::v1::rumble_packet(0, 0, 0, 0))?;
+        Command::Rumble {
+            left,
+            right,
+            left_trigger,
+            right_trigger,
+            secs,
+        } => {
+            let lt = left_trigger.unwrap_or(left);
+            let rt = right_trigger.unwrap_or(right);
+            if try_ipc_rumble(left, right, lt, rt, secs) {
+                println!(
+                    "вибрация {secs}с через демон (left={left} right={right} lt={lt} rt={rt})"
+                );
+                std::thread::sleep(Duration::from_secs(secs));
+            } else {
+                let dev = open_device(None)?;
+                dev.write(&flydigi_proto::v1::rumble_packet(left, right, lt, rt))?;
+                println!("вибрация {secs}с напрямую (left={left} right={right} lt={lt} rt={rt})");
+                std::thread::sleep(Duration::from_secs(secs));
+                dev.write(&flydigi_proto::v1::rumble_packet(0, 0, 0, 0))?;
+            }
         }
         Command::Gyro { secs, angle } => {
             let dev = open_device(None)?;
@@ -259,10 +315,12 @@ fn main() -> anyhow::Result<()> {
                     frames += 1;
                 }
                 // FF-passthrough: вибрация из игры → физический пад (0x0F).
-                if let Some((strong, weak)) = pad.poll_ff()? {
-                    let l = (strong >> 8) as u8;
-                    let r = (weak >> 8) as u8;
-                    dev.write(&flydigi_proto::v1::rumble_packet(l, r, l, r))?;
+                if let Some(cmd) = pad.poll_ff()? {
+                    let l = (cmd.left >> 8) as u8;
+                    let r = (cmd.right >> 8) as u8;
+                    let lt = (cmd.left_trigger >> 8) as u8;
+                    let rt = (cmd.right_trigger >> 8) as u8;
+                    dev.write(&flydigi_proto::v1::rumble_packet(l, r, lt, rt))?;
                 }
             }
             println!("passthrough завершён: {frames} кадров");
@@ -303,13 +361,102 @@ fn main() -> anyhow::Result<()> {
             #[cfg(not(target_os = "linux"))]
             println!("fftest доступен только на Linux");
         }
+        Command::Apply { profile } => {
+            let text = std::fs::read_to_string(&profile)?;
+            let parsed = input_engine::profile::Profile::from_toml(&text)?;
+            parsed.validate().map_err(anyhow::Error::msg)?;
+            match flystation_ipc::request(
+                &Request::ApplyProfile { toml: text },
+                Duration::from_secs(2),
+            ) {
+                Ok(resp) if resp.ok => println!(
+                    "профиль применён: {}",
+                    resp.profile_name.unwrap_or_else(|| parsed.name.clone())
+                ),
+                Ok(resp) => {
+                    anyhow::bail!("демон отклонил профиль: {}", resp.error.unwrap_or_default())
+                }
+                Err(e) => anyhow::bail!("демон недоступен ({e}); запустите flystationd"),
+            }
+        }
+        Command::Profiles => {
+            match flystation_ipc::request(&Request::ListProfiles, Duration::from_secs(2)) {
+                Ok(resp) if resp.ok => {
+                    let profiles = resp.profiles.unwrap_or_default();
+                    if profiles.is_empty() {
+                        println!("профили не найдены (~/.config/flystation/profiles)");
+                    }
+                    for name in profiles {
+                        println!("{name}");
+                    }
+                }
+                Ok(resp) => {
+                    println!("демон ответил ошибкой: {}", resp.error.unwrap_or_default());
+                }
+                Err(e) => println!("демон недоступен ({e}); запустите flystationd"),
+            }
+        }
+        Command::CurrentProfile => {
+            match flystation_ipc::request(&Request::CurrentProfile, Duration::from_secs(2)) {
+                Ok(resp) if resp.ok => println!(
+                    "активный профиль: {}",
+                    resp.profile_name.unwrap_or_default()
+                ),
+                Ok(resp) => {
+                    println!("{}", resp.error.unwrap_or_default());
+                }
+                Err(e) => println!("демон недоступен ({e}); запустите flystationd"),
+            }
+        }
         cmd => tracing::info!(?cmd, "команда ещё не реализована (каркас)"),
     }
     Ok(())
 }
 
+/// Rumble через демона, если он запущен. Возвращает true при успехе IPC.
+fn try_ipc_rumble(left: u8, right: u8, left_trigger: u8, right_trigger: u8, secs: u64) -> bool {
+    let req = Request::Rumble {
+        left,
+        right,
+        left_trigger,
+        right_trigger,
+        duration_ms: secs.saturating_mul(1000),
+    };
+    match flystation_ipc::request(&req, Duration::from_secs(2)) {
+        Ok(resp) if resp.ok => true,
+        Ok(resp) => {
+            tracing::warn!(error = ?resp.error, "демон отклонил rumble, пробую напрямую");
+            false
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, "IPC недоступен, rumble напрямую");
+            false
+        }
+    }
+}
+
 /// Запрашивает device info (0xEC) и печатает ответ.
+/// Сначала пробует IPC к демону, при его отсутствии — напрямую по hidraw.
 fn query_device_info() {
+    if let Ok(resp) = flystation_ipc::request(&Request::DeviceInfo, Duration::from_secs(2)) {
+        if resp.ok {
+            if let Some(i) = resp.device_info {
+                println!(
+                    "DeviceType={} fw={:04x} battery={} cpu={} connection={} sensor={} mac={:02x?} (через демон)",
+                    i.device_type,
+                    i.firmware,
+                    i.battery,
+                    i.cpu,
+                    if i.connection == 0 { "dongle" } else { "wired" },
+                    i.sensor,
+                    i.mac
+                );
+                return;
+            }
+        } else if let Some(err) = resp.error {
+            tracing::warn!(error = %err, "IPC device info недоступна, пробую напрямую");
+        }
+    }
     let dev = match open_device(None) {
         Ok(d) => d,
         Err(e) => {
@@ -354,14 +501,8 @@ fn open_device(path: Option<String>) -> anyhow::Result<hidapi::HidDevice> {
     let api = hidapi::HidApi::new()?;
     let target = match path {
         Some(p) => p,
-        None => api
-            .device_list()
-            .find(|d| {
-                flydigi_proto::discovery::is_flydigi_v1(d.vendor_id(), d.product_id())
-                    && d.interface_number() == 2
-            })
-            .map(|d| d.path().to_string_lossy().into_owned())
-            .ok_or_else(|| anyhow::anyhow!("vendor-интерфейс (iface 2) не найден"))?,
+        None => flydigi_proto::discovery::vendor_path(&flydigi_proto::discovery::list()?)
+            .ok_or_else(|| anyhow::anyhow!("vendor-интерфейс (usage page 0xFFA0) не найден"))?,
     };
     let cpath = std::ffi::CString::new(target)?;
     Ok(api.open_path(&cpath)?)

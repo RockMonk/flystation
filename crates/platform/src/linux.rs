@@ -4,15 +4,19 @@
 //! FF_RUMBLE: upload/erase/play опрашиваются неблокирующе в общем цикле.
 //! uhid (DS4/Switch) — следующая итерация Фазы 2.
 
-use crate::{OutputBackend, PlatformError, VirtualPad};
+use crate::{
+    HotplugEvent, HotplugMonitor, OutputBackend, PhysicalMouse, PlatformError, RumbleCommand,
+    VirtualKeyboard, VirtualMouse, VirtualPad,
+};
 use evdev::uinput::VirtualDevice;
 use evdev::{
     AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, EventSummary, EventType, FFEffectCode,
-    FFEffectKind, InputEvent, InputId, KeyCode, UInputCode, UinputAbsSetup,
+    FFEffectKind, InputEvent, InputId, KeyCode, RelativeAxisCode, UInputCode, UinputAbsSetup,
 };
 use flydigi_proto::{Buttons, DeviceState, Hat};
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
+use std::time::{Duration, Instant};
 
 pub struct LinuxOutput;
 
@@ -20,6 +24,407 @@ impl OutputBackend for LinuxOutput {
     fn create_pad(&self, _model: vdev::PadModel) -> Result<Box<dyn VirtualPad>, PlatformError> {
         let pad = LinuxPad::new().map_err(|e| PlatformError::Other(e.to_string()))?;
         Ok(Box::new(pad))
+    }
+
+    fn create_keyboard(&self) -> Result<Box<dyn VirtualKeyboard>, PlatformError> {
+        let kb = LinuxKeyboard::new().map_err(|e| PlatformError::Other(e.to_string()))?;
+        Ok(Box::new(kb))
+    }
+
+    fn create_mouse(&self) -> Result<Box<dyn VirtualMouse>, PlatformError> {
+        let mouse = LinuxMouse::new().map_err(|e| PlatformError::Other(e.to_string()))?;
+        Ok(Box::new(mouse))
+    }
+
+    fn create_physical_mouse(&self) -> Result<Box<dyn PhysicalMouse>, PlatformError> {
+        let mouse = LinuxPhysicalMouse::new().map_err(|e| PlatformError::Other(e.to_string()))?;
+        Ok(Box::new(mouse))
+    }
+}
+
+/// Строковый код клавиши движка ("KEY_*") -> evdev KeyCode.
+/// Поддерживаются буквы, цифры, F1-F12, модификаторы, стрелки и служебные клавиши.
+pub fn parse_key_code(name: &str) -> Option<KeyCode> {
+    Some(match name {
+        "KEY_ESC" => KeyCode::KEY_ESC,
+        "KEY_1" => KeyCode::KEY_1,
+        "KEY_2" => KeyCode::KEY_2,
+        "KEY_3" => KeyCode::KEY_3,
+        "KEY_4" => KeyCode::KEY_4,
+        "KEY_5" => KeyCode::KEY_5,
+        "KEY_6" => KeyCode::KEY_6,
+        "KEY_7" => KeyCode::KEY_7,
+        "KEY_8" => KeyCode::KEY_8,
+        "KEY_9" => KeyCode::KEY_9,
+        "KEY_0" => KeyCode::KEY_0,
+        "KEY_MINUS" => KeyCode::KEY_MINUS,
+        "KEY_EQUAL" => KeyCode::KEY_EQUAL,
+        "KEY_BACKSPACE" => KeyCode::KEY_BACKSPACE,
+        "KEY_TAB" => KeyCode::KEY_TAB,
+        "KEY_Q" => KeyCode::KEY_Q,
+        "KEY_W" => KeyCode::KEY_W,
+        "KEY_E" => KeyCode::KEY_E,
+        "KEY_R" => KeyCode::KEY_R,
+        "KEY_T" => KeyCode::KEY_T,
+        "KEY_Y" => KeyCode::KEY_Y,
+        "KEY_U" => KeyCode::KEY_U,
+        "KEY_I" => KeyCode::KEY_I,
+        "KEY_O" => KeyCode::KEY_O,
+        "KEY_P" => KeyCode::KEY_P,
+        "KEY_LEFTBRACE" => KeyCode::KEY_LEFTBRACE,
+        "KEY_RIGHTBRACE" => KeyCode::KEY_RIGHTBRACE,
+        "KEY_ENTER" => KeyCode::KEY_ENTER,
+        "KEY_LEFTCTRL" => KeyCode::KEY_LEFTCTRL,
+        "KEY_A" => KeyCode::KEY_A,
+        "KEY_S" => KeyCode::KEY_S,
+        "KEY_D" => KeyCode::KEY_D,
+        "KEY_F" => KeyCode::KEY_F,
+        "KEY_G" => KeyCode::KEY_G,
+        "KEY_H" => KeyCode::KEY_H,
+        "KEY_J" => KeyCode::KEY_J,
+        "KEY_K" => KeyCode::KEY_K,
+        "KEY_L" => KeyCode::KEY_L,
+        "KEY_SEMICOLON" => KeyCode::KEY_SEMICOLON,
+        "KEY_APOSTROPHE" => KeyCode::KEY_APOSTROPHE,
+        "KEY_GRAVE" => KeyCode::KEY_GRAVE,
+        "KEY_LEFTSHIFT" => KeyCode::KEY_LEFTSHIFT,
+        "KEY_BACKSLASH" => KeyCode::KEY_BACKSLASH,
+        "KEY_Z" => KeyCode::KEY_Z,
+        "KEY_X" => KeyCode::KEY_X,
+        "KEY_C" => KeyCode::KEY_C,
+        "KEY_V" => KeyCode::KEY_V,
+        "KEY_B" => KeyCode::KEY_B,
+        "KEY_N" => KeyCode::KEY_N,
+        "KEY_M" => KeyCode::KEY_M,
+        "KEY_COMMA" => KeyCode::KEY_COMMA,
+        "KEY_DOT" => KeyCode::KEY_DOT,
+        "KEY_SLASH" => KeyCode::KEY_SLASH,
+        "KEY_RIGHTSHIFT" => KeyCode::KEY_RIGHTSHIFT,
+        "KEY_LEFTALT" => KeyCode::KEY_LEFTALT,
+        "KEY_SPACE" => KeyCode::KEY_SPACE,
+        "KEY_CAPSLOCK" => KeyCode::KEY_CAPSLOCK,
+        "KEY_F1" => KeyCode::KEY_F1,
+        "KEY_F2" => KeyCode::KEY_F2,
+        "KEY_F3" => KeyCode::KEY_F3,
+        "KEY_F4" => KeyCode::KEY_F4,
+        "KEY_F5" => KeyCode::KEY_F5,
+        "KEY_F6" => KeyCode::KEY_F6,
+        "KEY_F7" => KeyCode::KEY_F7,
+        "KEY_F8" => KeyCode::KEY_F8,
+        "KEY_F9" => KeyCode::KEY_F9,
+        "KEY_F10" => KeyCode::KEY_F10,
+        "KEY_F11" => KeyCode::KEY_F11,
+        "KEY_F12" => KeyCode::KEY_F12,
+        "KEY_RIGHTCTRL" => KeyCode::KEY_RIGHTCTRL,
+        "KEY_RIGHTALT" => KeyCode::KEY_RIGHTALT,
+        "KEY_HOME" => KeyCode::KEY_HOME,
+        "KEY_UP" => KeyCode::KEY_UP,
+        "KEY_PAGEUP" => KeyCode::KEY_PAGEUP,
+        "KEY_LEFT" => KeyCode::KEY_LEFT,
+        "KEY_RIGHT" => KeyCode::KEY_RIGHT,
+        "KEY_END" => KeyCode::KEY_END,
+        "KEY_DOWN" => KeyCode::KEY_DOWN,
+        "KEY_PAGEDOWN" => KeyCode::KEY_PAGEDOWN,
+        "KEY_INSERT" => KeyCode::KEY_INSERT,
+        "KEY_DELETE" => KeyCode::KEY_DELETE,
+        "KEY_LEFTMETA" => KeyCode::KEY_LEFTMETA,
+        "KEY_RIGHTMETA" => KeyCode::KEY_RIGHTMETA,
+        _ => return None,
+    })
+}
+
+/// Все коды, которые виртуальная клавиатура объявляет ядру.
+fn keyboard_codes() -> Vec<KeyCode> {
+    const NAMES: &[&str] = &[
+        "KEY_ESC",
+        "KEY_1",
+        "KEY_2",
+        "KEY_3",
+        "KEY_4",
+        "KEY_5",
+        "KEY_6",
+        "KEY_7",
+        "KEY_8",
+        "KEY_9",
+        "KEY_0",
+        "KEY_MINUS",
+        "KEY_EQUAL",
+        "KEY_BACKSPACE",
+        "KEY_TAB",
+        "KEY_Q",
+        "KEY_W",
+        "KEY_E",
+        "KEY_R",
+        "KEY_T",
+        "KEY_Y",
+        "KEY_U",
+        "KEY_I",
+        "KEY_O",
+        "KEY_P",
+        "KEY_LEFTBRACE",
+        "KEY_RIGHTBRACE",
+        "KEY_ENTER",
+        "KEY_LEFTCTRL",
+        "KEY_A",
+        "KEY_S",
+        "KEY_D",
+        "KEY_F",
+        "KEY_G",
+        "KEY_H",
+        "KEY_J",
+        "KEY_K",
+        "KEY_L",
+        "KEY_SEMICOLON",
+        "KEY_APOSTROPHE",
+        "KEY_GRAVE",
+        "KEY_LEFTSHIFT",
+        "KEY_BACKSLASH",
+        "KEY_Z",
+        "KEY_X",
+        "KEY_C",
+        "KEY_V",
+        "KEY_B",
+        "KEY_N",
+        "KEY_M",
+        "KEY_COMMA",
+        "KEY_DOT",
+        "KEY_SLASH",
+        "KEY_RIGHTSHIFT",
+        "KEY_LEFTALT",
+        "KEY_SPACE",
+        "KEY_CAPSLOCK",
+        "KEY_F1",
+        "KEY_F2",
+        "KEY_F3",
+        "KEY_F4",
+        "KEY_F5",
+        "KEY_F6",
+        "KEY_F7",
+        "KEY_F8",
+        "KEY_F9",
+        "KEY_F10",
+        "KEY_F11",
+        "KEY_F12",
+        "KEY_RIGHTCTRL",
+        "KEY_RIGHTALT",
+        "KEY_HOME",
+        "KEY_UP",
+        "KEY_PAGEUP",
+        "KEY_LEFT",
+        "KEY_RIGHT",
+        "KEY_END",
+        "KEY_DOWN",
+        "KEY_PAGEDOWN",
+        "KEY_INSERT",
+        "KEY_DELETE",
+        "KEY_LEFTMETA",
+        "KEY_RIGHTMETA",
+    ];
+    NAMES.iter().filter_map(|n| parse_key_code(n)).collect()
+}
+
+/// Строковый код кнопки мыши движка ("BTN_*") -> evdev KeyCode.
+pub fn parse_mouse_button(name: &str) -> Option<KeyCode> {
+    Some(match name {
+        "BTN_LEFT" => KeyCode::BTN_LEFT,
+        "BTN_RIGHT" => KeyCode::BTN_RIGHT,
+        "BTN_MIDDLE" => KeyCode::BTN_MIDDLE,
+        "BTN_SIDE" => KeyCode::BTN_SIDE,
+        "BTN_EXTRA" => KeyCode::BTN_EXTRA,
+        _ => return None,
+    })
+}
+
+pub struct LinuxKeyboard {
+    dev: VirtualDevice,
+}
+
+impl LinuxKeyboard {
+    pub fn new() -> std::io::Result<Self> {
+        let mut keys = AttributeSet::<KeyCode>::new();
+        for code in keyboard_codes() {
+            keys.insert(code);
+        }
+        let dev = VirtualDevice::builder()?
+            .name("FlyStation Virtual Keyboard")
+            .input_id(InputId::new(BusType::BUS_VIRTUAL, 0xfeed, 0x0002, 1))
+            .with_keys(&keys)?
+            .build()?;
+        tracing::info!("виртуальная клавиатура создана (uinput)");
+        Ok(Self { dev })
+    }
+}
+
+impl VirtualKeyboard for LinuxKeyboard {
+    fn send_key(&mut self, code: &str, pressed: bool) -> Result<(), PlatformError> {
+        let key = parse_key_code(code)
+            .ok_or_else(|| PlatformError::Other(format!("неизвестный код клавиши: {code}")))?;
+        self.dev
+            .emit(&[InputEvent::new(EventType::KEY.0, key.0, i32::from(pressed))])
+            .map_err(|e| PlatformError::Other(e.to_string()))
+    }
+}
+
+pub struct LinuxMouse {
+    dev: VirtualDevice,
+}
+
+impl LinuxMouse {
+    pub fn new() -> std::io::Result<Self> {
+        let mut keys = AttributeSet::<KeyCode>::new();
+        for name in [
+            "BTN_LEFT",
+            "BTN_RIGHT",
+            "BTN_MIDDLE",
+            "BTN_SIDE",
+            "BTN_EXTRA",
+        ] {
+            if let Some(code) = parse_mouse_button(name) {
+                keys.insert(code);
+            }
+        }
+        let mut rel = AttributeSet::<RelativeAxisCode>::new();
+        rel.insert(RelativeAxisCode::REL_X);
+        rel.insert(RelativeAxisCode::REL_Y);
+        rel.insert(RelativeAxisCode::REL_WHEEL);
+        rel.insert(RelativeAxisCode::REL_HWHEEL);
+        let dev = VirtualDevice::builder()?
+            .name("FlyStation Virtual Mouse")
+            .input_id(InputId::new(BusType::BUS_VIRTUAL, 0xfeed, 0x0003, 1))
+            .with_keys(&keys)?
+            .with_relative_axes(&rel)?
+            .build()?;
+        tracing::info!("виртуальная мышь создана (uinput)");
+        Ok(Self { dev })
+    }
+}
+
+impl VirtualMouse for LinuxMouse {
+    fn send_button(&mut self, button: &str, pressed: bool) -> Result<(), PlatformError> {
+        let code = parse_mouse_button(button)
+            .ok_or_else(|| PlatformError::Other(format!("неизвестная кнопка мыши: {button}")))?;
+        self.dev
+            .emit(&[InputEvent::new(
+                EventType::KEY.0,
+                code.0,
+                i32::from(pressed),
+            )])
+            .map_err(|e| PlatformError::Other(e.to_string()))
+    }
+
+    fn move_by(&mut self, dx: i32, dy: i32) -> Result<(), PlatformError> {
+        if dx == 0 && dy == 0 {
+            return Ok(());
+        }
+        let mut ev = [InputEvent::new(EventType::RELATIVE.0, 0, 0); 2];
+        let mut n = 0usize;
+        if dx != 0 {
+            ev[n] = InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_X.0, dx);
+            n += 1;
+        }
+        if dy != 0 {
+            ev[n] = InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_Y.0, dy);
+            n += 1;
+        }
+        self.dev
+            .emit(&ev[..n])
+            .map_err(|e| PlatformError::Other(e.to_string()))
+    }
+
+    fn wheel(&mut self, delta: i32) -> Result<(), PlatformError> {
+        if delta == 0 {
+            return Ok(());
+        }
+        self.dev
+            .emit(&[InputEvent::new(
+                EventType::RELATIVE.0,
+                RelativeAxisCode::REL_WHEEL.0,
+                delta,
+            )])
+            .map_err(|e| PlatformError::Other(e.to_string()))
+    }
+}
+
+/// Имена, которые не могут быть источником mouse→stick: наша виртуальная
+/// мышь и любые интерфейсы самого пада (у Vader 4 Pro есть собственный
+/// мышиный интерфейс `Flydigi Flydigi VADER4`, иначе он выбирался первым
+/// вместо настоящей мыши).
+fn is_excluded_mouse_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("flystation") || lower.contains("flydigi")
+}
+
+/// Физическая мышь для mouse→stick: первое evdev-устройство с REL_X/REL_Y
+/// и BTN_LEFT, кроме нашей виртуальной мыши и интерфейсов пада. Открывается
+/// без grab: чтение из evdev не отбирает события у других читателей.
+pub struct LinuxPhysicalMouse {
+    dev: evdev::Device,
+}
+
+impl LinuxPhysicalMouse {
+    pub fn new() -> std::io::Result<Self> {
+        for (_, dev) in evdev::enumerate() {
+            let name = dev.name().unwrap_or("").to_string();
+            if is_excluded_mouse_name(&name) {
+                continue;
+            }
+            let has_rel = dev
+                .supported_relative_axes()
+                .map(|axes| {
+                    axes.contains(RelativeAxisCode::REL_X) && axes.contains(RelativeAxisCode::REL_Y)
+                })
+                .unwrap_or(false);
+            let has_btn = dev
+                .supported_keys()
+                .map(|keys| keys.contains(KeyCode::BTN_LEFT))
+                .unwrap_or(false);
+            if has_rel && has_btn {
+                dev.set_nonblocking(true)?;
+                tracing::info!(name = %name, "физическая мышь открыта для mouse->stick");
+                return Ok(Self { dev });
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "физическая мышь не найдена",
+        ))
+    }
+}
+
+/// Сумма REL_X/REL_Y из пачки событий — чистая функция для тестов.
+fn sum_relative_deltas(events: &[InputEvent]) -> (i32, i32) {
+    let mut dx = 0i32;
+    let mut dy = 0i32;
+    for ev in events {
+        if ev.event_type() != EventType::RELATIVE {
+            continue;
+        }
+        if ev.code() == RelativeAxisCode::REL_X.0 {
+            dx = dx.saturating_add(ev.value());
+        } else if ev.code() == RelativeAxisCode::REL_Y.0 {
+            dy = dy.saturating_add(ev.value());
+        }
+    }
+    (dx, dy)
+}
+
+impl PhysicalMouse for LinuxPhysicalMouse {
+    fn poll_delta(&mut self) -> Result<(i32, i32), PlatformError> {
+        let mut total = (0i32, 0i32);
+        loop {
+            let events: Vec<InputEvent> = match self.dev.fetch_events() {
+                Ok(it) => it.collect(),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(PlatformError::Other(e.to_string())),
+            };
+            if events.is_empty() {
+                break;
+            }
+            let (dx, dy) = sum_relative_deltas(&events);
+            total.0 = total.0.saturating_add(dx);
+            total.1 = total.1.saturating_add(dy);
+        }
+        Ok(total)
     }
 }
 
@@ -60,10 +465,151 @@ fn hat_xy(h: Hat) -> (i32, i32) {
     }
 }
 
+/// Watchdog вибрации: физический пад вибрирует, пока не получит пакет с
+/// нулями, поэтому играющий эффект обязан остановиться сам, даже если
+/// игра/ядро не прислали stop или erase. Дедлайн — длительность эффекта
+/// (replay.length); для бесконечных эффектов (length == 0) — DEFAULT,
+/// и в любом случае не дольше MAX.
+pub const FF_WATCHDOG_DEFAULT_MS: u64 = 3_000;
+pub const FF_WATCHDOG_MAX_MS: u64 = 10_000;
+
+#[derive(Debug, Clone, Copy)]
+struct EffectInfo {
+    strong: u16,
+    weak: u16,
+    length_ms: u16,
+}
+
+/// Чистое состояние FF (без uinput) — тестируется без железа.
+#[derive(Debug, Default)]
+pub struct FfTracker {
+    effects: HashMap<i16, EffectInfo>,
+    playing: HashMap<i16, Instant>,
+}
+
+impl FfTracker {
+    fn current(&self) -> RumbleCommand {
+        let mut cmd = RumbleCommand::STOP;
+        for id in self.playing.keys() {
+            if let Some(e) = self.effects.get(id) {
+                cmd.left = cmd.left.max(e.strong);
+                cmd.right = cmd.right.max(e.weak);
+            }
+        }
+        cmd
+    }
+
+    pub fn upload(&mut self, id: i16, strong: u16, weak: u16, length_ms: u16) {
+        self.effects.insert(
+            id,
+            EffectInfo {
+                strong,
+                weak,
+                length_ms,
+            },
+        );
+    }
+
+    /// Erase играющего эффекта: если играющих не осталось — обязательный
+    /// STOP на физический пад, иначе — пересчитанная текущая команда.
+    pub fn erase(&mut self, id: i16) -> Option<RumbleCommand> {
+        self.effects.remove(&id);
+        self.playing.remove(&id)?;
+        if self.playing.is_empty() {
+            Some(RumbleCommand::STOP)
+        } else {
+            Some(self.current())
+        }
+    }
+
+    pub fn play(&mut self, id: i16, now: Instant) -> Option<RumbleCommand> {
+        let info = self.effects.get(&id)?;
+        let ms = if info.length_ms == 0 {
+            FF_WATCHDOG_DEFAULT_MS
+        } else {
+            (info.length_ms as u64).min(FF_WATCHDOG_MAX_MS)
+        };
+        self.playing.insert(id, now + Duration::from_millis(ms));
+        Some(self.current())
+    }
+
+    pub fn stop_playing(&mut self, id: i16) -> Option<RumbleCommand> {
+        self.playing.remove(&id)?;
+        if self.playing.is_empty() {
+            Some(RumbleCommand::STOP)
+        } else {
+            Some(self.current())
+        }
+    }
+
+    /// Срабатывает, когда дедлайн хотя бы одного играющего эффекта истёк:
+    /// все эффекты считаются остановленными, наружу — один STOP.
+    pub fn poll_watchdog(&mut self, now: Instant) -> Option<RumbleCommand> {
+        if self.playing.values().any(|deadline| *deadline <= now) {
+            self.playing.clear();
+            Some(RumbleCommand::STOP)
+        } else {
+            None
+        }
+    }
+}
+
+/// Метрики латентности горячего пути (read → send) без аллокаций:
+/// фиксированный буфер сэмплов, сортировка — только при снапшоте
+/// (раз в секунду), после чего буфер сбрасывается.
+#[derive(Debug)]
+pub struct LatencyMetrics {
+    samples: [u64; 2048],
+    count: usize,
+    frames: u64,
+}
+
+impl Default for LatencyMetrics {
+    fn default() -> Self {
+        Self {
+            samples: [0; 2048],
+            count: 0,
+            frames: 0,
+        }
+    }
+}
+
+impl LatencyMetrics {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn observe(&mut self, d: Duration) {
+        self.frames += 1;
+        if self.count < self.samples.len() {
+            self.samples[self.count] = d.as_micros() as u64;
+            self.count += 1;
+        }
+    }
+
+    /// Возвращает (кадров за интервал, p50 мкс, p95 мкс, max мкс)
+    /// и сбрасывает счётчики.
+    pub fn snapshot_and_reset(&mut self) -> (u64, u64, u64, u64) {
+        let hz = self.frames;
+        let (mut p50, mut p95, mut max) = (0, 0, 0);
+        if self.count > 0 {
+            self.samples[..self.count].sort_unstable();
+            p50 = self.samples[self.count / 2];
+            p95 = self.samples[self.count * 95 / 100];
+            max = self.samples[self.count - 1];
+        }
+        self.count = 0;
+        self.frames = 0;
+        (hz, p50, p95, max)
+    }
+}
+
 pub struct LinuxPad {
     dev: VirtualDevice,
     last: Buttons,
-    ff_effects: HashMap<i16, (u16, u16)>,
+    /// Последние отправленные значения осей [X, Y, RX, RY, Z, RZ, HAT0X, HAT0Y].
+    last_axes: [i32; 8],
+    ff: FfTracker,
 }
 
 impl LinuxPad {
@@ -112,57 +658,63 @@ impl LinuxPad {
         Ok(Self {
             dev,
             last: Buttons::empty(),
-            ff_effects: HashMap::new(),
+            last_axes: [0; 8],
+            ff: FfTracker::default(),
         })
     }
 }
 
 impl VirtualPad for LinuxPad {
     fn send(&mut self, s: &DeviceState) -> Result<(), PlatformError> {
-        let mut ev = Vec::with_capacity(27);
+        // Горячий путь (до 1000 Гц): фиксированный буфер на стеке, без аллокаций;
+        // события шлём только для того, что изменилось с прошлого кадра.
+        let mut ev = [InputEvent::new(EventType::KEY.0, 0, 0); 27];
+        let mut n = 0usize;
 
         // Кнопки — только изменения.
         let changed = s.buttons ^ self.last;
         for (flag, code) in BUTTON_MAP {
             if changed.contains(flag) {
                 let value = i32::from(s.buttons.contains(flag));
-                ev.push(InputEvent::new(EventType::KEY.0, code.0, value));
+                ev[n] = InputEvent::new(EventType::KEY.0, code.0, value);
+                n += 1;
             }
         }
         self.last = s.buttons;
 
-        // Оси.
-        let axes = [
-            (AbsoluteAxisCode::ABS_X, s.lx as i32),
-            (AbsoluteAxisCode::ABS_Y, s.ly as i32),
-            (AbsoluteAxisCode::ABS_RX, s.rx as i32),
-            (AbsoluteAxisCode::ABS_RY, s.ry as i32),
-            (AbsoluteAxisCode::ABS_Z, s.lt as i32),
-            (AbsoluteAxisCode::ABS_RZ, s.rt as i32),
-        ];
-        for (axis, value) in axes {
-            ev.push(InputEvent::new(EventType::ABSOLUTE.0, axis.0, value));
-        }
+        // Оси — только изменения.
         let (hx, hy) = hat_xy(s.hat);
-        ev.push(InputEvent::new(
-            EventType::ABSOLUTE.0,
-            AbsoluteAxisCode::ABS_HAT0X.0,
-            hx,
-        ));
-        ev.push(InputEvent::new(
-            EventType::ABSOLUTE.0,
-            AbsoluteAxisCode::ABS_HAT0Y.0,
-            hy,
-        ));
+        let axes = [
+            (AbsoluteAxisCode::ABS_X, s.lx as i32, 0usize),
+            (AbsoluteAxisCode::ABS_Y, s.ly as i32, 1usize),
+            (AbsoluteAxisCode::ABS_RX, s.rx as i32, 2usize),
+            (AbsoluteAxisCode::ABS_RY, s.ry as i32, 3usize),
+            (AbsoluteAxisCode::ABS_Z, s.lt as i32, 4usize),
+            (AbsoluteAxisCode::ABS_RZ, s.rt as i32, 5usize),
+            (AbsoluteAxisCode::ABS_HAT0X, hx, 6usize),
+            (AbsoluteAxisCode::ABS_HAT0Y, hy, 7usize),
+        ];
+        for (axis, value, slot) in axes {
+            if self.last_axes[slot] != value {
+                self.last_axes[slot] = value;
+                ev[n] = InputEvent::new(EventType::ABSOLUTE.0, axis.0, value);
+                n += 1;
+            }
+        }
 
+        if n == 0 {
+            return Ok(());
+        }
         self.dev
-            .emit(&ev)
+            .emit(&ev[..n])
             .map_err(|e| PlatformError::Other(e.to_string()))?;
         Ok(())
     }
 
-    fn poll_ff(&mut self) -> Result<Option<(u16, u16)>, PlatformError> {
-        let mut result = None;
+    fn poll_ff(&mut self) -> Result<Option<RumbleCommand>, PlatformError> {
+        // Watchdog проверяем до чтения событий: STOP должен уйти, даже
+        // если новых FF-событий нет.
+        let mut result = self.ff.poll_watchdog(Instant::now());
         loop {
             let events: Vec<InputEvent> = match self.dev.fetch_events() {
                 Ok(it) => it.collect(),
@@ -182,14 +734,17 @@ impl VirtualPad for LinuxPad {
                                         .dev
                                         .process_ff_upload(u)
                                         .map_err(|e| PlatformError::Other(e.to_string()))?;
+                                    let effect = up.effect();
                                     if let FFEffectKind::Rumble {
                                         strong_magnitude,
                                         weak_magnitude,
-                                    } = up.effect().kind
+                                    } = effect.kind
                                     {
-                                        self.ff_effects.insert(
+                                        self.ff.upload(
                                             up.effect_id(),
-                                            (strong_magnitude, weak_magnitude),
+                                            strong_magnitude,
+                                            weak_magnitude,
+                                            effect.replay.length,
                                         );
                                     }
                                     up.set_retval(0);
@@ -199,7 +754,12 @@ impl VirtualPad for LinuxPad {
                                         .dev
                                         .process_ff_erase(u)
                                         .map_err(|e| PlatformError::Other(e.to_string()))?;
-                                    self.ff_effects.remove(&(er.effect_id() as i16));
+                                    // Erase играющего эффекта = stop: раньше
+                                    // эффект просто удалялся из map, а физический
+                                    // пад продолжал вибрировать.
+                                    if let Some(cmd) = self.ff.erase(er.effect_id() as i16) {
+                                        result = Some(cmd);
+                                    }
                                 }
                                 _ => {}
                             }
@@ -208,11 +768,11 @@ impl VirtualPad for LinuxPad {
                     EventType::FORCEFEEDBACK => {
                         let id = ev.code() as i16;
                         if ev.value() > 0 {
-                            if let Some(&(s, w)) = self.ff_effects.get(&id) {
-                                result = Some((s, w));
+                            if let Some(cmd) = self.ff.play(id, Instant::now()) {
+                                result = Some(cmd);
                             }
-                        } else {
-                            result = Some((0, 0));
+                        } else if let Some(cmd) = self.ff.stop_playing(id) {
+                            result = Some(cmd);
                         }
                     }
                     _ => {}
@@ -264,6 +824,16 @@ impl HidRaw {
         if n == 0 {
             return Ok(0);
         }
+        // Отключение устройства: раньше POLLHUP никак не отличался от
+        // «нет данных», и цикл мог крутиться на мёртвом fd вечно.
+        if let Some(re) = fds[0].revents() {
+            if re.contains(PollFlags::POLLHUP) || re.contains(PollFlags::POLLERR) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "hidraw отключён (POLLHUP/POLLERR)",
+                ));
+            }
+        }
         use std::io::Read;
         self.file.read(buf)
     }
@@ -284,5 +854,304 @@ impl Drop for HidRaw {
             }
             tracing::info!("hidraw освобождён (ungrab)");
         }
+    }
+}
+
+/// Разбирает HID_ID вида `0003:000004B4:00002412` в (vid, pid).
+pub fn parse_hid_id(s: &str) -> Option<(u16, u16)> {
+    let mut it = s.split(':');
+    let _bus = it.next()?;
+    let vid = u16::from_str_radix(it.next()?, 16).ok()?;
+    let pid = u16::from_str_radix(it.next()?, 16).ok()?;
+    Some((vid, pid))
+}
+
+/// Достаёт (vid, pid) из сегмента syspath вида `0003:04B4:2412.001C`
+/// (fallback, если у udev-события hidraw нет свойства HID_ID).
+pub fn parse_syspath_ids(path: &std::path::Path) -> Option<(u16, u16)> {
+    for comp in path.components() {
+        let Some(seg) = comp.as_os_str().to_str() else {
+            continue;
+        };
+        let parts: Vec<&str> = seg.split(':').collect();
+        if parts.len() == 3 && parts[0].len() == 4 {
+            let pid_str = parts[2].split('.').next().unwrap_or(parts[2]);
+            if let (Ok(v), Ok(p)) = (
+                u16::from_str_radix(parts[1], 16),
+                u16::from_str_radix(pid_str, 16),
+            ) {
+                return Some((v, p));
+            }
+        }
+    }
+    None
+}
+
+fn classify_hotplug(connected: bool, vid: u16, pid: u16) -> Option<HotplugEvent> {
+    if !flydigi_proto::discovery::is_flydigi(vid, pid) {
+        return None;
+    }
+    Some(if connected {
+        HotplugEvent::Connected { vid, pid }
+    } else {
+        HotplugEvent::Disconnected { vid, pid }
+    })
+}
+
+/// Hotplug-монитор на udev: события hidraw (add/bind/remove/unbind).
+/// Дополняет polling discovery в демоне: переподключение видно сразу,
+/// а не на следующем секундном опросе.
+pub struct UdevHotplug {
+    socket: udev::MonitorSocket,
+}
+
+impl UdevHotplug {
+    pub fn new() -> std::io::Result<Self> {
+        let socket = udev::MonitorBuilder::new()?
+            .match_subsystem("hidraw")?
+            .listen()?;
+        tracing::info!("udev-hotplug: монитор hidraw запущен");
+        Ok(Self { socket })
+    }
+}
+
+impl HotplugMonitor for UdevHotplug {
+    fn next_event(&mut self) -> Option<HotplugEvent> {
+        for ev in self.socket.iter() {
+            tracing::debug!(
+                event = ?ev.event_type(),
+                syspath = %ev.syspath().display(),
+                "udev: сырое событие hidraw"
+            );
+            let connected = match ev.event_type() {
+                udev::EventType::Add | udev::EventType::Bind => true,
+                udev::EventType::Remove | udev::EventType::Unbind => false,
+                _ => continue,
+            };
+            let ids = ev
+                .property_value("HID_ID")
+                .and_then(|s| s.to_str())
+                .and_then(parse_hid_id)
+                .or_else(|| parse_syspath_ids(ev.syspath()));
+            if let Some((vid, pid)) = ids {
+                if let Some(e) = classify_hotplug(connected, vid, pid) {
+                    return Some(e);
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotplug_parse_hid_id() {
+        assert_eq!(
+            parse_hid_id("0003:000004B4:00002412"),
+            Some((0x04b4, 0x2412))
+        );
+        assert_eq!(parse_hid_id("junk"), None);
+        assert_eq!(parse_hid_id("0003:04B4"), None);
+    }
+
+    #[test]
+    fn hotplug_parse_syspath() {
+        let p = std::path::Path::new(
+            "/sys/devices/pci0000:00/usb5/5-1/5-1:1.2/0003:04B4:2412.001C/hidraw/hidraw6",
+        );
+        assert_eq!(parse_syspath_ids(p), Some((0x04b4, 0x2412)));
+        let other = std::path::Path::new("/sys/devices/virtual/input/input0");
+        assert_eq!(parse_syspath_ids(other), None);
+    }
+
+    #[test]
+    fn physical_mouse_excludes_virtual_and_pad_interfaces() {
+        // Наша виртуальная мышь и мышиный интерфейс пада — не источники.
+        assert!(is_excluded_mouse_name("FlyStation Virtual Mouse"));
+        assert!(is_excluded_mouse_name("Flydigi Flydigi VADER4"));
+        assert!(is_excluded_mouse_name("Flydigi Vader 4 Pro"));
+        // Реальная мышь проходит (регистр не важен).
+        assert!(!is_excluded_mouse_name("MCHOSE A7 V2 Ultra"));
+        assert!(!is_excluded_mouse_name("Logitech USB Optical Mouse"));
+    }
+
+    #[test]
+    fn hotplug_classify_filters_foreign_devices() {
+        assert!(matches!(
+            classify_hotplug(true, 0x04b4, 0x2412),
+            Some(HotplugEvent::Connected {
+                vid: 0x04b4,
+                pid: 0x2412
+            })
+        ));
+        assert!(matches!(
+            classify_hotplug(false, 0x04b4, 0x2412),
+            Some(HotplugEvent::Disconnected {
+                vid: 0x04b4,
+                pid: 0x2412
+            })
+        ));
+        // Sony DS4 и прочие чужие устройства монитор игнорирует.
+        assert_eq!(classify_hotplug(true, 0x054c, 0x05c4), None);
+    }
+
+    #[test]
+    fn uinput_evdev_loopback_button_and_axis() {
+        use std::thread;
+
+        // Запоминаем существующие устройства: при запущенном демоне в системе
+        // уже есть FlyStation Virtual Pad с тем же именем, и тест должен
+        // читать именно своё устройство, а не первое с этим именем.
+        let before: std::collections::HashSet<std::path::PathBuf> =
+            evdev::enumerate().map(|(p, _)| p).collect();
+        let mut pad = LinuxPad::new().expect("create uinput pad (test needs /dev/uinput)");
+        let mut dev = None;
+        // udev/sysfs exposure may lag the successful uinput create by a few ms.
+        for _ in 0..50 {
+            if let Some((_, d)) = evdev::enumerate()
+                .find(|(p, d)| d.name() == Some("FlyStation Virtual Pad") && !before.contains(p))
+            {
+                dev = Some(d);
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let mut dev = dev.expect("enumerate the newly created virtual pad");
+        dev.set_nonblocking(true).expect("set evdev nonblocking");
+
+        let state = DeviceState {
+            buttons: Buttons::A,
+            lx: 12345,
+            hat: Hat::Up,
+            ..DeviceState::default()
+        };
+        pad.send(&state).expect("emit state to uinput");
+
+        // Kernel dispatch from uinput to evdev is asynchronous.
+        let mut seen_button = false;
+        let mut seen_axis = false;
+        let mut seen_hat = false;
+        for _ in 0..50 {
+            match dev.fetch_events() {
+                Ok(events) => {
+                    for ev in events {
+                        if ev.event_type() == EventType::KEY
+                            && ev.code() == KeyCode::BTN_SOUTH.0
+                            && ev.value() == 1
+                        {
+                            seen_button = true;
+                        }
+                        if ev.event_type() == EventType::ABSOLUTE
+                            && ev.code() == AbsoluteAxisCode::ABS_X.0
+                            && ev.value() == 12345
+                        {
+                            seen_axis = true;
+                        }
+                        if ev.event_type() == EventType::ABSOLUTE
+                            && ev.code() == AbsoluteAxisCode::ABS_HAT0Y.0
+                            && ev.value() == -1
+                        {
+                            seen_hat = true;
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("read evdev loopback: {e}"),
+            }
+            if seen_button && seen_axis && seen_hat {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(seen_button, "BTN_SOUTH press returned through evdev");
+        assert!(seen_axis, "ABS_X value returned through evdev");
+        assert!(seen_hat, "ABS_HAT0Y value returned through evdev");
+    }
+
+    #[test]
+    fn latency_metrics_report_percentiles_and_reset() {
+        let mut m = LatencyMetrics::new();
+        for us in [10, 40, 20, 30, 50] {
+            m.observe(Duration::from_micros(us));
+        }
+        assert_eq!(m.snapshot_and_reset(), (5, 30, 50, 50));
+        assert_eq!(m.snapshot_and_reset(), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn ff_play_returns_command_without_mirroring_triggers() {
+        let mut t = FfTracker::default();
+        t.upload(1, 0x8000, 0x4000, 2000);
+        let cmd = t.play(1, Instant::now()).unwrap();
+        assert_eq!(
+            cmd,
+            RumbleCommand {
+                left: 0x8000,
+                right: 0x4000,
+                left_trigger: 0,
+                right_trigger: 0
+            }
+        );
+        assert_eq!(RumbleCommand::from_ff(0x8000, 0x4000), cmd);
+    }
+
+    #[test]
+    fn ff_watchdog_stops_after_deadline() {
+        let mut t = FfTracker::default();
+        let now = Instant::now();
+        t.upload(1, 0xFFFF, 0xFFFF, 100);
+        assert!(t.play(1, now).is_some());
+        assert_eq!(t.poll_watchdog(now + Duration::from_millis(50)), None);
+        assert_eq!(
+            t.poll_watchdog(now + Duration::from_millis(150)),
+            Some(RumbleCommand::STOP)
+        );
+        // Повторный опрос после срабатывания watchdog — тишина.
+        assert_eq!(t.poll_watchdog(now + Duration::from_millis(500)), None);
+    }
+
+    #[test]
+    fn ff_watchdog_uses_default_for_infinite_effect() {
+        let mut t = FfTracker::default();
+        let now = Instant::now();
+        t.upload(1, 0xFFFF, 0, 0);
+        assert!(t.play(1, now).is_some());
+        assert_eq!(
+            t.poll_watchdog(now + Duration::from_millis(FF_WATCHDOG_DEFAULT_MS - 1)),
+            None
+        );
+        assert_eq!(
+            t.poll_watchdog(now + Duration::from_millis(FF_WATCHDOG_DEFAULT_MS + 1)),
+            Some(RumbleCommand::STOP)
+        );
+    }
+
+    #[test]
+    fn ff_erase_playing_effect_stops() {
+        let mut t = FfTracker::default();
+        t.upload(1, 0xFFFF, 0xFFFF, 2000);
+        assert!(t.play(1, Instant::now()).is_some());
+        assert_eq!(t.erase(1), Some(RumbleCommand::STOP));
+        // Erase неиграющего/неизвестного эффекта — не событие.
+        assert_eq!(t.erase(1), None);
+        assert_eq!(t.erase(99), None);
+    }
+
+    #[test]
+    fn ff_stop_one_of_two_keeps_other_playing() {
+        let mut t = FfTracker::default();
+        let now = Instant::now();
+        t.upload(1, 0x1111, 0x2222, 2000);
+        t.upload(2, 0x3333, 0x4444, 2000);
+        assert!(t.play(1, now).is_some());
+        let both = t.play(2, now).unwrap();
+        assert_eq!((both.left, both.right), (0x3333, 0x4444));
+        let rest = t.stop_playing(2).unwrap();
+        assert_eq!((rest.left, rest.right), (0x1111, 0x2222));
+        assert_eq!(t.stop_playing(1), Some(RumbleCommand::STOP));
+        assert_eq!(t.stop_playing(1), None);
     }
 }

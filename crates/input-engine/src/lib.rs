@@ -3,6 +3,7 @@
 //! Тестируется детерминированно: время через [`clock::Clock`], вход — mock.
 
 pub mod clock;
+pub mod engine;
 pub mod profile;
 
 // Реализуются в Фазах 3–4:
@@ -11,3 +12,4 @@ pub mod analog;
 pub mod combos;
 pub mod gyro;
 pub mod layers;
+pub mod stick_mouse;
