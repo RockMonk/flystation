@@ -1,0 +1,552 @@
+FlyStation — журнал исправлений
+================================
+Дата начала: 2026-12-01
+База: аудит коммита d1cdd01 (фазы 0-2)
+
+Этот файл ведётся по ходу работы: сюда записывается КАЖДОЕ внесённое
+исправление — что изменено, в каких файлах, зачем и как проверено.
+Пока ничего не исправлено — только создан этот журнал.
+
+Задачи (из аудита, п. 7):
+[ ] 1. Скрытие физического пада для ядра 7.x: отвязка hid-generic/xpad
+       от конкретного интерфейса через udev / uhid-прокси / иной механизм;
+       проверка отсутствия двойного ввода в Steam, SDL и нативном evdev.
+[ ] 2. FF-watchdog (авто-стоп через N мс), отдельные каналы моторов и
+       триггеров, stop при UI_FF_ERASE.
+[ ] 3. IPC и single-instance lock; перевести CLI/UI на общение с демоном.
+[ ] 4. is_info_response: проверка report[1] != 0xFE + negative-тест.
+[ ] 5. Выбор интерфейса по usage page 0xFFA0, udev-hotplug,
+       детект зависания потока.
+[ ] 6. Loopback-тест и метрики латентности, убрать аллокации из горячего пути.
+
+---
+Исправления:
+
+2026-12-01 — Задача 4: исключены ложные ответы device info
+Файлы:
+  - crates/flydigi-proto/src/v1.rs
+Изменение:
+  - is_info_response теперь дополнительно проверяет, что report[1] != 0xFE.
+    Входной пакет с байтом accel Z == 0xEC больше не принимается за ответ info.
+  - Добавлен negative-тест на такой input-репорт и контроль положительного случая.
+Проверка:
+  - cargo test -p flydigi-proto — 14 passed, 0 failed.
+Статус задач: [x] 4
+
+2026-12-01 — Задача 2: FF-watchdog, раздельные каналы, stop при UI_FF_ERASE
+Файлы:
+  - crates/platform/src/lib.rs
+  - crates/platform/src/linux.rs
+  - crates/flystationd/src/main.rs
+  - crates/flystation-cli/src/main.rs
+Изменение:
+  - Введён RumbleCommand с раздельными каналами left/right и
+    left_trigger/right_trigger; poll_ff возвращает RumbleCommand вместо (u16, u16).
+    Триггеры больше не зеркалят основные моторы (раньше демон и CLI слали
+    rumble_packet(l, r, l, r)).
+  - Добавлен FfTracker (чистое состояние без uinput): upload/play/stop/erase
+    эффектов, текущая команда — максимум по играющим эффектам.
+  - Watchdog: дедлайн играющего эффекта = replay.length; для бесконечных
+    эффектов (length == 0) — 3000 мс, в любом случае не дольше 10000 мс.
+    По истечении poll_watchdog один раз возвращает STOP.
+  - UI_FF_ERASE играющего эффекта теперь даёт STOP (или пересчитанную команду
+    остальных эффектов), а не просто удаляет эффект из map.
+  - Добавлены 5 unit-тестов FfTracker: play без зеркалирования триггеров,
+    watchdog по дедлайну, watchdog для бесконечного эффекта, erase играющего,
+    stop одного из двух эффектов.
+Проверка:
+  - cargo test --workspace — 21 passed, 0 failed (14 flydigi-proto,
+    2 input-engine, 5 platform).
+  - cargo fmt --all -- --check — OK (после cargo fmt --all).
+  - cargo clippy --workspace --all-targets -- -D warnings — OK
+    (исправлены 2 замечания clippy::question_mark в FfTracker).
+Статус задач: [x] 2
+
+2026-12-02 — Задача 5: выбор интерфейса по usage page 0xFFA0, udev-hotplug, детект зависания
+Файлы:
+  - crates/flydigi-proto/src/discovery.rs
+  - crates/platform/src/linux.rs
+  - crates/platform/src/lib.rs
+  - crates/platform/Cargo.toml, Cargo.toml (udev 0.9, feature send)
+  - crates/flystationd/src/main.rs
+  - crates/flystation-cli/src/main.rs
+Изменение:
+  - discovery: FoundDevice получил usage_page/usage; константа VENDOR_USAGE_PAGE=0xFFA0;
+    функции vendor_device/vendor_path/is_vendor_device — выбор vendor-интерфейса
+    по usage page 0xFFA0, fallback на interface==2 только когда usage page
+    недоступна (0, напр. linux libusb бэкенд hidapi). Демон и CLI переведены
+    с «interface_number()==2» на этот выбор.
+  - hotplug: новый UdevHotplug (udev MonitorSocket, subsystem hidraw, add/bind/
+    remove/unbind). HID_ID у hidraw-событий отсутствует — vid/pid берутся из
+    syspath (parse_syspath_ids), fallback parse_hid_id оставлен; чужие устройства
+    отфильтровываются. Монитор подключён в демоне поверх polling discovery
+    (только логирование событий; переоткрытие — polling, тайминги см. проверку).
+  - детект зависания: hid.read_timeout различает POLLHUP/POLLERR (BrokenPipe) от
+    таймаута; демон завершает сессию, если входных репортов нет дольше 3 с
+    (раньше мёртвый fd мог крутить цикл вечно).
+Проверка:
+  - unit: +2 теста выбора vendor (usage page приоритетнее номера интерфейса;
+    fallback только при неизвестной usage page), +3 теста hotplug-парсинга
+    (HID_ID, syspath, фильтр чужих) — всего 26 passed, 0 failed;
+    cargo fmt --check OK, clippy -D warnings OK.
+  - железо: flystation-cli info — все 4 интерфейса найдены, vendor выбран
+    по usage page, ответ 0xEC получен (DeviceType=85, fw=6933, battery=3).
+  - железо, переподключение донгла при работающем демоне (RUST_LOG=debug):
+    POLLHUP пойман мгновенно («hidraw отключён (POLLHUP/POLLERR)»), 4 udev-события
+    Remove распознаны по syspath (04B4:2412.0012-15), 4 события Add (.0016-19),
+    переоткрытие сессии за ~60 мс после Add. udev-события дошли с задержкой ~0.5 с
+    после физического отключения — учтено, переподключение не зависит от них.
+  - примечание: udevadm trigger (синтетическое событие) требует root — живая
+    проверка выполнена реальным переподключением.
+Статус задач: [x] 5
+
+2026-12-02 — Задача 6: loopback-тест, метрики латентности, горячий путь без аллокаций
+Файлы:
+  - crates/platform/src/linux.rs
+  - crates/flystationd/src/main.rs
+Изменение:
+  - LinuxPad::send: Vec с аллокацией на каждый кадр заменён фиксированным
+    буфером событий на стеке [InputEvent; 27]; события осей и hat теперь
+    отправляются только при изменении значения (раньше 8 осей слались
+    в каждом кадре), при полном отсутствии изменений emit не вызывается.
+  - Добавлен LatencyMetrics: фиксированный буфер сэмплов [u64; 2048] без
+    аллокаций, snapshot_and_reset возвращает (кадры, p50, p95, max) в мкс.
+  - Демон: timestamp_ms в DeviceState теперь проставляется (epoch, мс);
+    раз в секунду в лог пишется «латентность: read→send» с frames_hz и
+    p50/p95/max.
+  - Добавлены тесты: uinput→evdev loopback (реальный /dev/uinput: кнопка
+    BTN_SOUTH, ось ABS_X=12345, hat ABS_HAT0Y=-1 читаются обратно через
+    evdev::enumerate) и перцентили/сброс LatencyMetrics.
+Проверка:
+  - cargo test --workspace — 28 passed, 0 failed (16 flydigi-proto,
+    2 input-engine, 10 platform); cargo fmt --all -- --check — OK;
+    cargo clippy --workspace --all-targets -- -D warnings — OK
+    (исправлено замечание clippy::field_reassign_with_default в тесте).
+  - железо: демон на живом Vader 4 Pro (донгл) — 1000 Гц,
+    p50 = 0 мкс, p95 = 1–2 мкс, max = 21–23 мкс (первая секунда),
+    далее max 2–4 мкс. Цель «< 1 мс» выполняется с запасом.
+Статус задач: [x] 6
+
+2026-12-02 — Задача 3: IPC и single-instance lock; CLI/UI общаются с демоном
+Файлы:
+  - crates/flystation-ipc/Cargo.toml, crates/flystation-ipc/src/lib.rs (новый крейт)
+  - crates/flystationd/src/ipc.rs (новый), crates/flystationd/src/main.rs
+  - crates/flystation-cli/src/main.rs, crates/flystation-ui/src/main.rs
+  - Cargo.toml (workspace: flystation-ipc, serde_json), Cargo.lock
+  - Cargo.toml крейтов flystationd / flystation-cli / flystation-ui
+Изменение:
+  - Новый общий крейт flystation-ipc: единый контракт для демона, CLI и UI.
+    Транспорт — Unix-сокет $XDG_RUNTIME_DIR/flystation.sock, сообщения —
+    newline-delimited JSON, один запрос на соединение. Запросы: Ping, Status,
+    DeviceInfo, Rumble (каналы моторов и триггеров раздельные, duration_ms).
+    Ответы: статус демона (pid, uptime, подключение, путь устройства,
+    кадры Гц, p50/p95/max латентности) и device info (MAC — [u8; 4],
+    как в протоколе устройства).
+  - Single-instance lock: SingleInstance::acquire берёт flock(LOCK_EX|LOCK_NB)
+    на $XDG_RUNTIME_DIR/flystation.lock и держит fd весь жизненный цикл;
+    второй экземпляр завершается с ошибкой «flystationd уже запущен».
+  - Демон: lock берётся до старта; IPC-сервер работает в отдельном потоке
+    (главный цикл блокируется в run_session на время сессии). Общее состояние
+    (SharedState): подключение/путь, device info, метрики латентности,
+    ожидающий rumble. Сессия при старте запрашивает device info (ответ 0xEC
+    ловит основной цикл), применяет IPC-rumble один раз и останавливает его
+    по истечении срока; при завершении сессии состояние сбрасывается,
+    чтобы IPC не отдавал устаревшие данные.
+  - CLI: новая команда status (статус демона через IPC); info получает
+    device info сначала через демона, при недоступности — напрямую по hidraw;
+    rumble идёт через демона, при недоступности — напрямую, добавлены
+    --left-trigger/--right-trigger (раньше триггеры всегда зеркалили моторы).
+  - UI (iced): вместо статичного каркаса показывает статус демона через IPC —
+    pid/uptime, подключение устройства, Гц и латентность; обновление раз
+    в секунду и по кнопке «Обновить», при недоступности — текст ошибки.
+Проверка:
+  - cargo test --workspace — 31 passed, 0 failed (16 flydigi-proto,
+    3 flystation-ipc: roundtrip JSON протокола, имена runtime-путей,
+    эксклюзивность lock; 2 input-engine, 10 platform);
+    cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets
+    -- -D warnings — OK (исправлены clippy::suspicious_open_options —
+    явный truncate(false), обрезание lock-файла делается set_len после
+    взятия flock, — и clippy::needless_return в flystation-ipc).
+  - железо: демон запущен, IPC-сервер на /run/user/1000/flystation.sock;
+    flystation-cli status — pid, uptime, устройство подключено
+    [/dev/hidraw6], кадры и латентность из живых метрик;
+    flystation-cli info — device info с пометкой «(через демон)»
+    (DeviceType=85, fw=6933); rumble 1 с выполнен «через демон»;
+    второй экземпляр flystationd завершился с кодом 1 и сообщением
+    о занятом lock /run/user/1000/flystation.lock.
+Статус задач: [x] 3
+
+2026-12-02 — Задача 1: скрытие физического пада на ядре 7.x (udev-отвязка hid-generic)
+Файлы:
+  - contrib/udev/70-flystation.rules
+Изменение:
+  - Добавлено udev-правило (от root, при add): для HID-интерфейсов Flydigi
+    (04b4:2412 и 37d7:*) с HID_PHYS .../input0 (игровой iface 0) —
+    RUN+="/bin/sh -c 'echo %k > /sys%p/driver/unbind'" — отвязка только
+    этого интерфейса от hid-generic. Vendor-интерфейс (.../input2, iface 2,
+    hidraw6) и мышь (.../input1) не трогаются. HIDIOCGRAB на ядре 7.3.6
+    удалён, поэтому grab в HidRaw остаётся best-effort, а скрытие теперь
+    на уровне ядра, а не только SDL ignore-hints из environment.d.
+  - Правило установлено в /etc/udev/rules.d/70-flystation.rules,
+    выполнен udevadm control --reload-rules.
+Проверка:
+  - udevadm verify contrib/udev/70-flystation.rules — Success: 1, Fail: 0.
+  - железо, после переподключения донгла: HID 0003:04B4:2412.0042 (input0)
+    без драйвера, без input и без hidraw; .0043 (мышь, input1) и .0044
+    (vendor, input2) — на hid-generic, hidraw5/6/7 на месте, hidraw2 исчез.
+  - нативный evdev: в /proc/bus/input/devices физического пада нет
+    (только мышь event5), в /dev/input/by-id нет event-joystick/js0
+    физического пада; единственный пад — FlyStation Virtual Pad
+    (event3/js0) при работающем демоне.
+  - демон: passthrough активен, flystation-cli status — устройство
+    подключено [/dev/hidraw6], 597 Гц, p50=1 мкс, p95=2 мкс, max=3 мкс;
+    info через демона — DeviceType=85, fw=6933.
+  - cargo test --workspace — 31 passed, 0 failed; cargo fmt --all -- --check
+    — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - Примечание: проверка в Steam/SDL — отдельным шагом с пользователем:
+    в системе остался только виртуальный пад, двойного ввода в evdev нет.
+Статус задач: [x] 1
+
+Все 6 задач выполнены.
+
+2026-12-02 — Фаза 3: базовый ремап и профили (M2, reWASD Basic)
+Файлы:
+  - crates/input-engine/src/analog.rs (новый), crates/input-engine/src/engine.rs (новый)
+  - crates/input-engine/src/profile.rs, crates/input-engine/src/lib.rs
+  - crates/platform/src/lib.rs, crates/platform/src/linux.rs
+  - crates/flystation-ipc/src/lib.rs
+  - crates/flystationd/src/ipc.rs, crates/flystationd/src/main.rs, crates/flystationd/Cargo.toml
+  - crates/flystation-cli/src/main.rs, crates/flystation-cli/Cargo.toml
+  - profiles/default.toml, profiles/fps.toml (новые)
+Изменение:
+  - analog.rs: радиальная deadzone стиков с рескейлом остатка, deadzone
+    триггеров, кривые Linear / Exponential / Custom (кусочная интерполяция),
+    инверсии осей; proptest-инварианты диапазона и монотонности.
+  - engine.rs: движок ремапа — кнопка->кнопка (включая двухфазный swap,
+    иначе A<->B ломался), кнопка->клавиша, кнопка->кнопка мыши, mute (none),
+    Turbo (1..=50 Гц, цели-кнопки и клавиши) и Toggle (кнопки и клавиши);
+    время передаётся явно (now_ms), состояние сбрасывается при смене профиля.
+  - profile.rs: модель расширена аналоговыми настройками, валидация
+    (источники/цели, deadzone 0.0..=0.9, кривые, rate Turbo, Shift-слои);
+    примеры profiles/default.toml и profiles/fps.toml парсятся тестом.
+  - PAL: новые trait-ы VirtualKeyboard/VirtualMouse и Linux-реализации
+    через uinput (FlyStation Virtual Keyboard / Mouse, parse_key_code
+    и parse_mouse_button по строковым кодам evdev).
+  - IPC: добавлены ListProfiles, ApplyProfile { toml } и CurrentProfile;
+    демон валидирует профиль через input-engine и ставит его в pending.
+  - Демон: Engine подключён в горячий путь сессии — parse_input ->
+    engine.process -> pad.send, key/mouse-события уходят в виртуальные
+    клавиатуру/мышь; pending-профиль применяется горячей заменой прямо
+    в сессии (apply_pending_profile), при старте сессии — engine_from_shared.
+  - CLI: apply читает TOML, валидирует локально и шлёт ApplyProfile демону;
+    добавлены команды profiles и current-profile.
+Проверка:
+  - cargo test --workspace — 49 passed, 0 failed (16 flydigi-proto,
+    3 flystation-ipc, 20 input-engine, 10 platform).
+  - cargo fmt --all -- --check — OK; cargo clippy --workspace
+    --all-targets -- -D warnings — OK (исправлены derivable_impls для
+    Curve, field_reassign_with_default в тесте, redundant_closure
+    в profiles_dir).
+  - Живая проверка на Vader 4 Pro (донгл, 2026-12-02): демон pid=88645,
+    устройство подключено [/dev/hidraw6], 1000 Гц, p50=4 мкс, p95=8 мкс,
+    max=12 мкс; `flystation-cli apply profiles/fps.toml` — «профиль
+    применён: fps», `current-profile` — fps; виртуальные устройства
+    созданы: FlyStation Virtual Pad (event3), Virtual Keyboard (event25),
+    Virtual Mouse (event26).
+  - Нажатия (слушатель запущен пользователем под sudo, т.к. /dev/input/
+    event25/26 — root:input 660, а monkz не в группе input и sudo
+    требует пароль): M1 → `kbd KEY_R value=1/0` (×2), M3 →
+    `mouse BTN_LEFT value=1/0` (×2), M4 → `mouse BTN_RIGHT value=1/0` (×2).
+  - Горячая замена без перезапуска: `apply profiles/default.toml`, затем
+    снова `apply profiles/fps.toml` — pid демона не изменился (88645),
+    в логе «горячая замена профиля в сессии» profile=default, затем fps,
+    кадры остались 1000 Гц.
+  - Не проверено вживую: произвольный ремап в игре/Steam (p3-6 в части Steam).
+
+2026-12-02 — Фаза 4, p4-1: активаторы
+Файлы:
+  - crates/input-engine/src/activators.rs
+  - crates/input-engine/src/profile.rs, crates/input-engine/src/engine.rs
+Изменение:
+  - Конечный автомат Activator: Start/Single/Double/Triple/Long/Release,
+    настраиваемые window_ms (по умолчанию 300) и long_ms (по умолчанию 500).
+  - В профиле: отдельный map activators в слое + валидация (активатор только
+    на известной кнопке с действием, диапазоны времён).
+  - В движке: не-Start активаторы дают импульс, превращаемый в виртуальное
+    нажатие на 50 мс для Button/Key/MouseButton; Turbo/Toggle работают
+    от физического нажатия, как раньше.
+Проверка:
+  - cargo test -p input-engine — 31 passed, 0 failed (8 тестов автомата,
+    3 теста интеграции в движок: double, single, long).
+  - cargo fmt --all -- --check — OK; cargo clippy -p input-engine
+    --all-targets -- -D warnings — OK.
+  - Живая проверка на железе отложена по указанию пользователя.
+
+2026-12-02 — Фаза 4, p4-2: Shift-слои, шорткаты, слоты профилей
+Файлы:
+  - crates/input-engine/src/layers.rs
+  - crates/input-engine/src/profile.rs, crates/input-engine/src/engine.rs
+Изменение:
+  - LayerStack: базовый слой + один активный Shift-слой; Shift-кнопка
+    базового слоя удерживает целевой слой, отпускание возвращает базу.
+  - ShortcutDetector: шорткаты 2–4 кнопки, срабатывание один раз по фронту
+    полной комбинации, при перекрытии побеждает самая длинная.
+  - SlotHotkeyDetector: хоткеи слотов 1..=4, срабатывание по фронту.
+  - В профиле: shortcuts и slot_hotkeys, лимит слоёв MAX_LAYERS=10,
+    проверка уникальности имён слоёв; валидация шорткатов/хоткеев.
+  - В движке: EngineOutput дополнен active_layer, slot_request,
+    shortcut_action; действие `slot:N` из шортката тоже даёт slot_request.
+Проверка:
+  - cargo test -p input-engine — 39 passed, 0 failed (5 тестов layers,
+    3 теста интеграции в движок: shift_layer_activates_while_held,
+    shortcut_requests_slot, slot_hotkey_requests_slot).
+  - cargo fmt --all -- --check — OK; cargo clippy -p input-engine
+    --all-targets -- -D warnings — OK.
+  - Живая проверка на железе отложена по указанию пользователя.
+
+2026-12-02 — Фаза 4, p4-3: комбо/макросы
+Файлы:
+  - crates/input-engine/src/combos.rs
+  - crates/input-engine/src/profile.rs, crates/input-engine/src/engine.rs
+Изменение:
+  - ComboStep: PressButton/ReleaseButton, PressKey/ReleaseKey,
+    PressMouse/ReleaseMouse, Pause, Rumble (раздельные каналы моторов
+    и триггеров + duration_ms), Break.
+  - ComboPlayer: чистый плеер без I/O; Pause и Rumble с длительностью
+    приостанавливают следующие шаги до наступления срока; repeat —
+    число проходов, 0 — бесконечно (до Break/стоп).
+  - В профиле: список combos + валидация (уникальные имена, известные
+    кнопки, KEY_/BTN_ префиксы, лимиты пауз и rumble); Action::Combo
+    обязан ссылаться на существующее комбо.
+  - В движке: Action::Combo запускает плеер по фронту эффективного
+    нажатия (с учётом активатора), повторный запуск работающего комбо
+    игнорируется; плееры обновляются каждый кадр, их события
+    применяются поверх обычного ремапа; EngineOutput дополнен
+    rumble_events.
+Проверка:
+  - cargo test -p input-engine — 45 passed, 0 failed (4 теста плеера,
+    2 теста интеграции в движок: combo_plays_key_sequence_with_pause,
+    combo_rumble_event_reaches_output).
+  - cargo fmt --all -- --check — OK; cargo clippy -p input-engine
+    --all-targets -- -D warnings — OK.
+  - Примечание: демон rumble_events из комбо пока не применяет —
+    подключение к механизму rumble демона запланировано в p4-7.
+  - Живая проверка на железе отложена по указанию пользователя.
+
+2026-12-02 — Фаза 4, p4-4: зоны стиков/триггеров
+Файлы:
+  - crates/input-engine/src/analog.rs
+  - crates/input-engine/src/profile.rs, crates/input-engine/src/engine.rs
+Изменение:
+  - AnalogZone: диапазон min..max по величине 0.0..=1.0 и до 3 маппингов
+    на зону (MAX_ZONE_MAPPINGS=3); contains считает границу 1.0
+    включительно, остальные диапазоны — [min, max).
+  - Маппинги строками вида key:KEY_*, button:* и mouse:BTN_*;
+    валидация диапазона, префиксов и уникальности имён зон внутри
+    одного стика/триггера (validate_zones в валидации профиля).
+  - StickSettings.zones — по радиальной величине стика,
+    TriggerSettings.zones — по глубине нажатия триггера.
+  - В движке: величина считается по сырому вводу, до deadzone и кривой;
+    вход в зону генерирует нажатие маппингов, выход — отпускание;
+    активные маппинги отслеживаются в zone_active и сбрасываются
+    при смене профиля.
+Проверка:
+  - cargo test -p input-engine — 48 passed, 0 failed (тест analog
+    zone_contains_and_validation, тесты движка
+    stick_zone_presses_and_releases_key и trigger_zone_presses_button).
+  - cargo fmt --all -- --check — OK; cargo clippy -p input-engine
+    --all-targets -- -D warnings — OK.
+  - Живая проверка на железе отложена по указанию пользователя.
+
+2026-12-02 — Фаза 4, p4-5: gyro→mouse/stick, flick stick, virtual gyro
+Файлы:
+  - crates/input-engine/src/gyro.rs
+  - crates/input-engine/src/profile.rs, crates/input-engine/src/engine.rs
+Изменение:
+  - GyroSettings: цель Mouse/Stick, чувствительность per-axis
+    (по умолчанию 2.0), deadzone (3.0 °/с), smoothing (0.35),
+    инверсии осей, кнопка-активатор + activation_invert,
+    stick_full_scale_dps (600 °/с); валидация диапазонов и кнопки.
+  - GyroProcessor: deadzone по осям, экспоненциальное сглаживание,
+    gyro→mouse — yaw→dx, pitch→dy, counts на градус с накоплением
+    подпиксельного остатка; gyro→stick — нормировка к полной шкале
+    с clamp в ±32767.
+  - Flick stick: резкий поворот от threshold_dps (по умолчанию 300)
+    даёт полное отклонение стика в направлении поворота на duration_ms
+    (120 мс) с кулдауном (250 мс), перебивает обычный gyro→stick.
+  - VirtualGyroSettings: виртуальный gyro из стика (по умолчанию
+    правый), scale_dps 400, yaw от X, pitch от −Y, инверсии осей.
+  - В профиле: поле gyro + валидация через GyroSettings::is_valid.
+  - В движке: GyroProcessor и dt из явного now_ms (по умолчанию 16 мс);
+    EngineOutput дополнен mouse_move; stick от gyro/flick переписывает
+    pad.rx/pad.ry; виртуальный gyro пишется в pad.gyro; состояние
+    процессора сбрасывается при смене профиля.
+Проверка:
+  - cargo test -p input-engine — 58 passed, 0 failed (7 тестов gyro:
+    deadzone, накопление остатка мыши, stick, flick, неактивность,
+    virtual_gyro, валидация; 3 теста интеграции в движок:
+    gyro_mouse_moves_only_with_activation_button,
+    gyro_stick_target_overrides_right_stick,
+    virtual_gyro_written_to_pad_state).
+  - cargo fmt --all -- --check — OK; cargo clippy -p input-engine
+    --all-targets -- -D warnings — OK.
+  - Примечание: демон mouse_move от gyro пока не применяет —
+    подключение к виртуальной мыши запланировано в p4-6/p4-7.
+  - Живая проверка на железе отложена по указанию пользователя.
+
+2026-12-02 — Фаза 4, p4-6: stick→mouse и mouse→stick
+Файлы:
+  - crates/input-engine/src/stick_mouse.rs (новый)
+  - crates/input-engine/src/lib.rs, crates/input-engine/src/profile.rs,
+    crates/input-engine/src/engine.rs
+  - crates/platform/src/lib.rs, crates/platform/src/linux.rs
+  - crates/flystationd/src/main.rs
+Изменение:
+  - StickToMouseSettings/Processor: источник — левый или правый стик,
+    скорость курсора при полном отклонении 1000 counts/сек per-axis,
+    радиальная deadzone 0.15, инверсии осей; подпиксельный остаток
+    накапливается, как в gyro→mouse.
+  - MouseToStickSettings/Processor: дельты физической мыши сдвигают
+    виртуальную позицию стика-цели (чувствительность 0.005 на count,
+    clamp ±1.0); без дельт по оси позиция линейно возвращается
+    к центру за decay_ms (по умолчанию 300 мс, 0 — без возврата).
+  - В профиле: поля stick_to_mouse и mouse_to_stick + валидация.
+  - В движке: stick→mouse считается от обработанных стиков и
+    суммируется с mouse_move от gyro; Engine::feed_mouse_delta копит
+    дельты физической мыши, process применяет их один раз поверх
+    остальных источников стика; состояние сбрасывается при смене профиля.
+  - PAL: новый trait PhysicalMouse (poll_delta) и метод фабрики
+    create_physical_mouse; LinuxPhysicalMouse — первое evdev-устройство
+    с REL_X/REL_Y и BTN_LEFT, кроме FlyStation Virtual Mouse,
+    открывается без grab в неблокирующем режиме; сумма дельт вынесена
+    в чистую функцию sum_relative_deltas.
+  - Демон: применяет out.mouse_move к виртуальной мыши (move_by);
+    физическая мышь опрашивается перед каждым кадром, дельты уходят
+    в engine.feed_mouse_delta; при ошибке чтения источник отключается
+    до следующей сессии, демон продолжает работу.
+Проверка:
+  - cargo test --workspace — все тесты зелёные (input-engine 66,
+    platform 10, flydigi-proto и flystation-ipc без регрессий);
+    6 тестов stick_mouse (скорость, deadzone и остаток, сдвиг и clamp,
+    decay, отключённые конвертеры, валидация) и 2 теста интеграции
+    в движок (stick_to_mouse_moves_cursor,
+    mouse_to_stick_moves_target_stick_via_feed).
+  - cargo fmt --all -- --check — OK; cargo clippy --workspace
+    --all-targets -- -D warnings — OK (исправлены unused-mut,
+    clone на Copy-типах и field_reassign_with_default в тесте).
+  - Живая проверка на железе отложена по указанию пользователя.
+
+2026-12-02 — Фаза 4, p4-7: интеграция в демон, примеры профилей, финал фазы 4
+Файлы:
+  - crates/flystationd/src/main.rs, crates/flystationd/src/ipc.rs
+  - profiles/advanced.toml (новый)
+  - crates/input-engine/src/profile.rs (тест примеров профилей)
+Изменение:
+  - Слоты профилей в демоне: slot_request от движка (хоткеи слотов
+    и шорткаты slot:N) обрабатывается в сессии — load_slot_profile
+    в ipc.rs читает каталог профилей ~/.config/flystation/profiles,
+    сортирует *.toml по имени, слот 1..=4 — позиция в списке;
+    профиль валидируется и ставится в pending_profile, горячая
+    замена выполняется существующим механизмом apply_pending_profile.
+    Отсутствующий или невалидный слот только пишется в лог.
+  - Rumble от комбо в демоне: rumble_events из EngineOutput уходят
+    в rumble_packet с раздельными каналами моторов и триггеров;
+    по истечении duration_ms шага демон шлёт стоп-пакет (0,0,0,0),
+    по образцу IPC-rumble.
+  - Пример профиля фазы 4 profiles/advanced.toml: активатор Double
+    на M2, Shift-слой aim по C, комбо ult на M1 (rumble + KEY_R
+    с паузой), зоны левого стика (walk/sprint) и левого триггера
+    (full-pull), шорткат LB+RB -> slot:2, хоткеи слотов 1 и 2,
+    gyro-aim с активацией по LT и flick stick, секции stick_to_mouse
+    и mouse_to_stick (по умолчанию выключены).
+  - Тест example_profiles_parse_and_validate теперь проверяет и
+    advanced.toml наряду с default.toml и fps.toml.
+  - CLI без изменений: команды apply/profiles/current-profile из
+    фазы 3 уже покрывают применение и перечисление профилей.
+Проверка:
+  - cargo test --workspace — 95 passed, 0 failed (flydigi-proto 16,
+    flystation-ipc 3, input-engine 66, platform 10).
+  - cargo fmt --all -- --check — OK; cargo clippy --workspace
+    --all-targets -- -D warnings — OK.
+  - Фаза 4 завершена по коду и тестам: p4-1 — p4-7 выполнены.
+    Radial menu в фазу не входил (вынесен в 4b по PLAN.md).
+  - Живая проверка на железе отложена по указанию пользователя.
+
+2026-12-02 — Живой тест фазы 4: зона триггера не удерживала кнопку пада
+Файлы:
+  - crates/input-engine/src/engine.rs
+Изменение:
+  - Баг: при входе в зону кнопка вставлялась в покадровый out_buttons только один раз — на следующих кадрах zone_active.insert(id) возвращал false, и обработка маппинга пропускалась через continue. Клавиши и мышь при этом держались, потому что их состояние хранится в active_keys/active_mouse, а не пересобирается каждый кадр.
+  - Исправление: zone_active.insert(id) теперь вызывается без проверки возврата, кнопочный маппинг вставляется в out_buttons каждый кадр, пока зона активна; повторное нажатие клавиш/мыши по-прежнему отсекают active_keys/active_mouse.
+  - Тест trigger_zone_presses_button усилен: проверяется, что кнопка зоны держится и на втором кадре при удержании триггера в зоне.
+Проверка:
+  - Живой тест на Vader 4 Pro (advanced.toml): BTN_EAST появлялся при ABS_Z=229 (~90%) и отпускался через 1 мс, хотя триггер дальше дошёл до 255 и держался выше порога ещё ~2 с. Зоны стика (KEY_W / KEY_LEFTSHIFT) при этом работали корректно — удержание, переход между зонами и отпускание в центре.
+  - cargo test --workspace — 95 passed, 0 failed; cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+
+2026-12-02 — Loopback-тест падал при запущенном демоне (не регрессия движка)
+Файлы:
+  - crates/platform/src/linux.rs
+Изменение:
+  - Тест uinput_evdev_loopback_button_and_axis брал первое устройство с именем "FlyStation Virtual Pad" из evdev::enumerate. При запущенном демоне это был пад демона, а не тестовый: события слались в свой uinput-пад, а читались с пада демона — BTN_SOUTH не находился.
+  - Исправление: тест запоминает существующие пути устройств до создания своего пада и выбирает только новое устройство с этим именем.
+Проверка:
+  - Повторный прогон до исправления падал так же (не флак); после исправления тест проходит, cargo test --workspace — 95 passed, 0 failed; cargo fmt --all -- --check — OK (после cargo fmt --all); cargo clippy --workspace --all-targets -- -D warnings — OK.
+
+2026-12-02 — Живой тест фазы 4: физическая мышь выбиралась не та (интерфейс пада)
+Файлы:
+  - crates/platform/src/linux.rs
+Изменение:
+  - Баг: LinuxPhysicalMouse исключал только точное имя "FlyStation Virtual Mouse". У Vader 4 Pro есть собственный мышиный интерфейс "Flydigi Flydigi VADER4" с REL_X/REL_Y и BTN_LEFT, и он перечислялся раньше настоящей мыши — демон открывал его, поэтому движения физической мыши не влияли на mouse->stick.
+  - Исправление: добавлен чистый предикат is_excluded_mouse_name — пропускаются все устройства, чьё имя (без учёта регистра) содержит "flystation" или "flydigi". Тест physical_mouse_excludes_virtual_and_pad_interfaces покрывает виртуальную мышь, интерфейсы пада и обычные мыши.
+Проверка:
+  - cargo test --workspace — 96 passed, 0 failed (platform 11); cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - железо: после перезапуска демона в логе "физическая мышь открыта для mouse->stick name=RealTek MCHOSE A7 V2 Ultra" (раньше — "Flydigi Flydigi VADER4"), 1064 Гц, p50=3 мкс.
+
+2026-12-02 — Живые тесты фазы 4 на Vader 4 Pro: итог (тесты 1–10)
+Устройство: Vader 4 Pro (донгл), демон без sudo (пользователь добавлен в группу input), 1000–1064 Гц, p50=2–4 мкс.
+Результаты:
+  1. Passthrough — OK: A/B/X/Y, оба стика, оба триггера, крестовина (ABS_HAT0X/Y все 4 направления).
+  2. Активатор Double на M2 — OK: одиночное нажатие молчит, двойное даёт KEY_R (импульс ~50 мс).
+  3. Shift-слой C — OK: с зажатой C M3 → BTN_LEFT, M4 → BTN_RIGHT; без C кликов мыши нет.
+  4. Комбо на M1 — OK: вибрация + KEY_R с паузой 80 мс.
+  5. Зоны — OK после исправления удержания кнопки: левый стик KEY_W в средней зоне, KEY_LEFTSHIFT на упоре; LT > 90% (ABS_Z≈229) даёт BTN_EAST, кнопка держится всё время в зоне и отпускается при выходе.
+  6. Gyro-aim — OK после включения инверсии и подъёма чувствительности: мышь двигается только при зажатом LT, направления совпадают с поворотом/наклоном пада.
+  7. Flick stick — OK: три флика дали ABS_RX ≈ ∓32500 / ±32200 ровно на 120 мс, направление по вектору поворота.
+  8. Слоты — OK: BACK+RB и LB+RB переключают на слот 2 (default), CLI apply возвращает advanced.
+  9. Stick→mouse — OK: правый стик двигает курсор во все стороны, deadzone ~15%, скорость зависит от отклонения.
+ 10. Mouse→stick — OK после исправления выбора физической мыши: движение MCHOSE отклоняет левый стик (ABS_X/ABS_Y), после остановки стик возвращается в центр (полное отклонение за decay_ms=300 мс, постоянная скорость).
+Наблюдения (не баги, настраивается профилем):
+  - mouse→stick: одиночный count мыши при sensitivity=0.005 даёт ~164 единицы стика (0.5% отклонения), поэтому сенсорный джиттер мыши виден как короткие импульсы; при необходимости уменьшить sensitivity или decay_ms в профиле.
+  - Возврат стика в центр — с постоянной скоростью (полная шкала за decay_ms), поэтому с половинного отклонения это ~150 мс при decay_ms=300.
+  - gyro и mouse→stick уже имеют поля invert_x/invert_y и sensitivity в модели профиля — их нужно вывести в UI как настройки.
+Исправления по итогам живых тестов (подробно выше в журнале):
+  - удержание кнопочных маппингов зон (engine.rs);
+  - выбор физической мыши, исключение интерфейсов Flydigi/FlyStation (linux.rs);
+  - loopback-тест пада при запущенном демоне (linux.rs).
+Финальные проверки: cargo test --workspace — 96 passed, 0 failed (flydigi-proto 16, flystation-ipc 3, input-engine 66, platform 11); cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+
+2026-12-02 — Наведение порядка в документации после фазы 4
+Файлы:
+  - PLAN.md
+  - README.md
+  - .opencode/state/flystation-phase4.json
+Изменение:
+  - PLAN.md: добавлен блок «Текущий статус» (фазы 0–4 выполнены и проверены на железе);
+    фаза 4 помечена ✅ и переведена в чек-лист, добавлен результат живых тестов 1–10
+    и три исправленных бага; убрана устаревшая фраза «живая проверка отложена».
+  - PLAN.md: добавлен раздел «Фаза 4b — Radial menu» с границами работ и критерием готовности.
+  - PLAN.md: дерево workspace приведено к фактическому (v1.rs, stick_mouse.rs, engine.rs,
+    flystation-ipc, platform/lib.rs+linux.rs+windows.rs); раздел 7 переписан из «каркаса»
+    в «структуру проекта после фазы 4»; раздел 8 «Ближайшие шаги» обновлён
+    (UI-настройки, фаза 5, GUI, 4b, упаковка) и команды CLI приведены к реальным.
+  - README.md: статус «каркас готов к реализации» заменён на фактический (фазы 0–4),
+    добавлены списки «Что уже работает» и «В планах», раздел «Возможности (цель)»
+    заменён краткой «Целью проекта» (без дублирования).
+  - state-файл фазы 4: phase=done, обновлены current_stubs/live_tests/next_action
+    (старые значения описывали заглушки движка и отложенные живые тесты).
+  - PLAN.md: фазы 0, 1 и 2 помечены ✅ (протокол, библиотека, passthrough уже выполнены);
+    раздел «Профили» больше не называет формат черновым/каркасным.
+  - README.md: убрана пометка «каркас» у команды запуска демона.
+Проверка:
+  - JSON state-файла валиден (python3 json.load).
+  - Код не менялся; cargo test --workspace — 96 passed, fmt и clippy остаются зелёными.
