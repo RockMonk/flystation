@@ -12,6 +12,12 @@
 - Тесты для всех критичных частей + широкое логирование (tracing) — с первой фазы.
 - Лицензия: GPL-3.0-or-later (предложена, не утверждена).
 
+**Текущий статус (2026-12-02):** фазы 0–4 выполнены и проверены на железе.
+Работают passthrough, виртуальный пад, ремап, профили с горячей заменой, активаторы,
+Shift-слои, слоты, комбо, зоны, gyro→mouse/stick, flick stick, stick→mouse и
+mouse→stick. Следующая крупная фаза — 5 (конфигурация устройства); radial menu
+вынесен в 4b, GUI — фаза 6.
+
 ---
 
 ## 1. Видение и границы
@@ -63,8 +69,7 @@ flystation/
 │   │   │   ├── state.rs         # DeviceState, Buttons (bitflags), Hat
 │   │   │   ├── driver.rs        # trait DeviceDriver, реестр драйверов
 │   │   │   ├── discovery.rs     # hidapi-энумерация, фильтр Flydigi VID/PID
-│   │   │   ├── v1/              # «старый диалект»: константы, парсер, команды, config-блобы
-│   │   │   └── v2/              # задел: 5A A5 framing (Фаза 8)
+│   │   │   └── v1.rs            # «старый диалект»: константы, парсер, команды info/rumble
 │   │   └── tests/fixtures/      # дампы реальных репортов (Фаза 0)
 │   ├── input-engine/        # движок маппинга — ЧИСТАЯ логика, без ОС и I/O
 │   │   ├── profile.rs           # serde/TOML модель профиля
@@ -73,20 +78,21 @@ flystation/
 │   │   ├── layers.rs            # Shift-слои, шорткаты, слоты
 │   │   ├── combos.rs            # макросы с паузами/вибро/breaks
 │   │   ├── analog.rs            # deadzones, кривые, зоны
-│   │   └── gyro.rs              # gyro→mouse/stick, flick stick, virtual gyro
+│   │   ├── gyro.rs              # gyro→mouse/stick, flick stick, virtual gyro
+│   │   ├── stick_mouse.rs       # stick→mouse, mouse→stick
+│   │   └── engine.rs            # сборка кадра: слои → активаторы → зоны → gyro → выход
 │   ├── vdev/                # кроссплатформенные модели виртуальных устройств
 │   │   └── (xbox/ds4/switch layouts, оси/кнопки, HID-дескрипторы)
 │   ├── platform/            # PAL: trait-ы + cfg-реализации
-│   │   ├── hid.rs               # HidDevice (grab/exclusive)
-│   │   ├── output.rs            # VirtualPad/Keyboard/Mouse backend
-│   │   ├── hotplug.rs           # HotplugMonitor
-│   │   ├── foreground.rs        # активное приложение (per-app профили)
-│   │   ├── linux/               # evdev/uinput/uhid/udev (cfg linux)
-│   │   └── windows/             # ViGEm/SendInput/HidHide/WM_DEVICECHANGE (cfg windows)
+│   │   ├── lib.rs               # trait-ы HidDevice/OutputBackend/HotplugMonitor/ForegroundApp
+│   │   ├── linux.rs             # hidraw/evdev/uinput/udev, физ. мышь, метрики (cfg linux)
+│   │   └── windows.rs           # ViGEm/SendInput/HidHide/WM_DEVICECHANGE (cfg windows, фаза 9)
 │   ├── flystationd/         # демон: hotplug, grab, скрытие физ. устройства,
-│   │   │                    # профиль-менеджер, IPC-сервер (interprocess), logging
+│   │   ├── main.rs              # сессия, горячий путь движка
+│   │   ├── ipc.rs               # IPC-сервер (Unix socket), SharedState, слоты
 │   │   └── logging.rs           # tracing init: stderr + rolling file + EnvFilter
-│   ├── flystation-cli/      # CLI (clap): info, dump, apply, rumble, led, logs
+│   ├── flystation-ipc/      # общие типы запросов/ответов демон ↔ CLI/UI
+│   ├── flystation-cli/      # CLI (clap): info, status, dump, apply, rumble, led, logs
 │   └── flystation-ui/       # GUI на iced: Elm (Message/Update/View), IPC-клиент,
 │                            # canvas-визуализатор, tray (tray-icon)
 ├── contrib/                 # udev-правила, systemd unit, environment.d (Linux);
@@ -155,7 +161,7 @@ pub trait DeviceDriver: Send + Sync {
 - Метрики: латентность (timestamp репорта → событие вывода), частота опроса, потери.
 - CLI `flystation logs`, позже — просмотр логов в UI.
 
-### Профили (TOML, черновой формат — реализован в каркасе)
+### Профили (TOML, формат реализован в фазах 3–4)
 
 ```toml
 name = "Shooter — gyro aim"
@@ -183,7 +189,7 @@ name = "aim"
 результатом. Геймпад у пользователя есть — hardware-тесты по чек-листам.
 **Тесты и логирование добавляются в каждой фазе, не отдельной фазой.**
 
-### Фаза 0 — Верификация протокола на железе (1–2 недели)
+### Фаза 0 — Верификация протокола на железе (1–2 недели) ✅ Выполнено 2026-12-01
 
 Цель: превратить ⚠️ из RESEARCH.md в ✅, получить fixtures.
 
@@ -200,7 +206,7 @@ name = "aim"
 **Готово, когда:** `PROTOCOL-V4P.md` с проверенной картой + масштабами; sniffer
 декодирует живой ввод; fixtures в репо; unit-тесты парсера на fixtures зелёные.
 
-### Фаза 1 — Библиотека устройства `flydigi-proto` (1–2 недели)
+### Фаза 1 — Библиотека устройства `flydigi-proto` (1–2 недели) ✅ Выполнено
 
 - Discovery (hidapi, кроссплатформенно): поиск по VID/PID + usage page `0xFFA0`.
 - Парсер V1 (по проверенной карте) → `DeviceState`; `DeviceDriver` + реестр.
@@ -215,7 +221,7 @@ name = "aim"
 **Готово, когда:** `info` показывает модель/fw/батарею/режим; `dump` — полный живой
 ввод; тесты зелёные на Linux **и Windows** (CI).
 
-### Фаза 2 — Passthrough + виртуальный пад (1–2 недели) → **M1**
+### Фаза 2 — Passthrough + виртуальный пад (1–2 недели) → **M1** ✅ Выполнено 2026-12-02
 
 - PAL `platform::linux`: uinput-пад (evdev), grab hidraw, udev-hotplug.
 - Демон: скрытие физ. устройства (environment.d ignore-hints; udev-отвязка xpad
@@ -229,30 +235,46 @@ name = "aim"
 **Готово, когда:** игра/Steam видит виртуальный пад со ВСЕМИ кнопками, вибрация
 работает, двойного ввода нет, демон переживает hotplug. (Windows-бэкенд — заглушка, CI зелёный.)
 
-### Фаза 3 — Базовый ремап + профили (2–3 недели) → **M2: reWASD Basic**
+### Фаза 3 — Базовый ремап + профили (2–3 недели) → **M2: reWASD Basic** ✅ Выполнено 2026-12-02
 
-- `input-engine`: кнопка→кнопка/клавиша/мышь, mute, swap.
-- Профили TOML (serde), `flystation apply`, hot-reload.
-- Deadzones + кривые стиков/триггеров.
-- Turbo и Toggle.
-- PAL: виртуальные клавиатура/мышь (uinput).
-- **Тесты**: profile roundtrip, кривые (proptest), turbo/toggle на VirtualClock.
+- [x] `input-engine`: кнопка→кнопка/клавиша/мышь, mute, swap.
+- [x] Профили TOML (serde), `flystation apply`, hot-reload.
+- [x] Deadzones + кривые стиков/триггеров.
+- [x] Turbo и Toggle.
+- [x] PAL: виртуальные клавиатура/мышь (uinput).
+- [x] **Тесты**: profile roundtrip, кривые (proptest), turbo/toggle на VirtualClock; всего `cargo test --workspace` — 49 passed, fmt и clippy `-D warnings` зелёные.
+- [x] Живая проверка на Vader 4 Pro: M1 → KEY_R, M3 → BTN_LEFT, M4 → BTN_RIGHT; горячая смена профиля без перезапуска демона.
 
-**Готово, когда:** произвольный ремап работает в игре, профиль применяется на лету.
+**Готово, когда:** произвольный ремап работает в игре, профиль применяется на лету. — Выполнено: ремап проверен на живых устройствах evdev, профиль применяется на лету.
 
-### Фаза 4 — Продвинутый движок (3–6 недель) → **M3: reWASD Advanced**
+### Фаза 4 — Продвинутый движок (3–6 недель) → **M3: reWASD Advanced** ✅ Выполнено 2026-12-02
 
-- Активаторы: single/double/triple/long/start/release, настраиваемые времена; turbo/toggle.
-- Shift-слои (до 10), шорткаты 2–4 кнопки, 4 слота с хоткеями.
-- Комбо/макросы: press/release/pause/rumble/break, циклы.
-- Зоны стиков/триггеров (до 3 маппингов).
-- Gyro→mouse/stick: чувствительность per-axis, deadzone, smoothing, активация, flick stick;
+- [x] Активаторы: single/double/triple/long/start/release, настраиваемые времена; turbo/toggle.
+- [x] Shift-слои (до 10), шорткаты 2–4 кнопки, 4 слота с хоткеями.
+- [x] Комбо/макросы: press/release/pause/rumble/break, циклы.
+- [x] Зоны стиков/триггеров (до 3 маппингов).
+- [x] Gyro→mouse/stick: чувствительность per-axis, deadzone, smoothing, активация, flick stick;
   virtual gyro.
-- Stick→mouse, mouse→stick.
-- Radial menu (оверлей; Linux layer-shell/X11) — можно вынести в 4b.
-- **Тесты**: активаторы/слои/комбо на VirtualClock (детерминированное время); gyro-математика.
+- [x] Stick→mouse, mouse→stick.
+- [ ] Radial menu (оверлей; Linux layer-shell/X11) — вынесен в 4b.
+- [x] **Тесты**: активаторы/слои/комбо на VirtualClock (детерминированное время); gyro-математика.
+- [x] Живая проверка на Vader 4 Pro: тесты 1–10 (passthrough, Double, Shift-слой, комбо, зоны,
+  gyro-aim, flick stick, слоты, stick→mouse, mouse→stick).
 
-**Готово, когда:** сценарии уровня reWASD работают и покрыты тестами.
+**Готово, когда:** сценарии уровня reWASD работают и покрыты тестами. — Выполнено: все пункты
+реализованы и покрыты тестами (`cargo test --workspace` — 96 passed, fmt и clippy `-D warnings`
+чисты). Живые тесты пройдены, по их итогам исправлены три бага (удержание кнопок зон,
+выбор физической мыши, loopback-тест при запущенном демоне). Подробности — в `FIXES.txt`.
+
+### Фаза 4b — Radial menu (оверлей)
+
+- Оверлей-меню на layer-shell (Wayland) с fallback на X11: сектора, выбор стиком/мышью,
+  настройка действий в профиле.
+- Требует UI-слоя (iced) или отдельного лёгкого оверлея; делать после фазы 6 либо
+  отдельным заходом по запросу.
+- **Готово, когда:** меню вызывается из профиля, выбор сектора эмулирует настроенное
+  действие, оверлей не мешает вводу в игре.
+
 
 ### Фаза 5 — Конфигурация устройства (2–4 недели) → **M4: Space Station parity**
 
@@ -378,32 +400,45 @@ UI собирается и работает на Linux (Windows-сборка в 
 
 ---
 
-## 7. Каркас проекта (подготовлен к реализации)
+## 7. Структура проекта (состояние после фазы 4)
 
-Создан cargo workspace со скелетом: крейты `flydigi-proto`, `input-engine`, `vdev`,
-`platform`, `flystationd`, `flystation-cli`, `flystation-ui` (iced). Заложены:
-- `DeviceState`/`Buttons`/`Hat`, trait `DeviceDriver` + реестр, hidapi-discovery (реальный).
-- PAL trait-ы (`HidDevice`, `OutputBackend`, `HotplugMonitor`, `ForegroundApp`) + cfg-заглушки linux/windows.
-- Профиль (serde/TOML) + roundtrip-тест; `Clock`/`VirtualClock` + тест.
-- Логирование демона (tracing: stderr + rolling file + EnvFilter).
-- CLI (clap) и iced-окно-заглушка.
-- CI (ubuntu + windows), rust-toolchain, .gitignore.
+Cargo workspace: крейты `flydigi-proto`, `input-engine`, `vdev`, `platform`,
+`flystationd`, `flystation-cli`, `flystation-ui` (iced), `flystation-ipc`.
+Реализовано:
+- `DeviceState`/`Buttons`/`Hat`, trait `DeviceDriver` + реестр, hidapi-discovery.
+- Парсер V1 (кнопки, стики, триггеры, gyro), команды info/rumble/dongle version.
+- PAL: Linux hidraw/evdev/uinput/udev-hotplug, физическая мышь, метрики латентности;
+  Windows — заглушка (фаза 9).
+- Движок: профили, активаторы, слои/шорткаты/слоты, комбо, зоны, кривые,
+  gyro→mouse/stick, flick stick, stick→mouse, mouse→stick; `Clock`/`VirtualClock`.
+- Демон: hotplug, grab, профиль-менеджер, IPC (Unix socket), FF-passthrough с watchdog.
+- CLI (clap): `info`, `status`, `dump`, `buttons`, `gyro`, `passthrough`, `fftest`,
+  `apply`, `profiles`, `current-profile`, `rumble`; `led`/`logs` — заглушки.
+- UI (iced) — окно-заглушка до фазы 6.
+- CI (ubuntu + windows), rust-toolchain, udev/systemd/environment.d в `contrib/`.
+
 
 Команды:
 ```bash
 cargo build --workspace      # сборка (включая iced UI)
 cargo test --workspace       # тесты
 cargo clippy --workspace --all-targets -- -D warnings
-cargo run -p flystationd     # демон (каркас: discovery + логи)
-cargo run -p flystation-ui   # окно iced
+cargo run -p flystationd     # демон
+cargo run -p flystation-cli -- status   # состояние демона и метрики
+cargo run -p flystation-cli -- apply profiles/advanced.toml
+cargo run -p flystation-ui   # окно iced (заглушка до фазы 6)
 RUST_LOG=flydigi_proto=trace cargo run -p flystation-cli -- info
 ```
 
 ## 8. Ближайшие шаги
 
-1. **Подключить Vader 4 Pro** (донгл, DInput) → `flystation-cli info` / `lsusb`, снять дескрипторы.
-2. Пройти чек-лист Фазы 0 (карта кнопок, info, масштабы IMU, вибро) → `docs/PROTOCOL-V4P.md` + fixtures.
-3. Реализовать парсер V1 (Фаза 1) поверх каркаса, тесты на fixtures.
-4. Далее по фазам; UI (iced) развивается параллельно с Фазы 6.
+1. Вынести инверсию и чувствительность gyro / stick→mouse / mouse→stick в настройки
+   (IPC + CLI, затем UI) — запрос пользователя.
+2. Фаза 5: конфигурация устройства (config-блобы, safety-модель записи, CLI
+   `led`/`stick-curve`/`device-config`).
+3. Фаза 6: GUI на iced (экраны устройства, маппинга, профилей, Space Station).
+4. Radial menu (4b) и виртуальные DS4/Switch через uhid — по запросу.
+5. Фаза 7: упаковка (PKGBUILD, документация, релиз v0.1).
+
 
 **Рабочее название** `flystation` — можно поменять до первого релиза.

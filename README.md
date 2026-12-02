@@ -4,15 +4,33 @@
 спроектированная под будущий порт на **Windows**. Первый геймпад — **Flydigi Vader 4 Pro**,
 архитектура расширяема на другие устройства. UI — **iced**.
 
-> Статус: **каркас готов к реализации**. Протокол изучен, план по фазам составлен.
-> См. [`RESEARCH.md`](./RESEARCH.md) и [`PLAN.md`](./PLAN.md).
+> Статус: **фазы 0–4 выполнены и проверены на Vader 4 Pro** (2026-12-02).
+> Работают passthrough, виртуальный пад, ремап, профили с горячей заменой, активаторы,
+> Shift-слои, слоты, комбо, зоны, gyro→mouse/stick, flick stick, stick→mouse и mouse→stick.
+> Дальше: настройки в UI, фаза 5 (конфигурация устройства), GUI.
+> См. [`RESEARCH.md`](./RESEARCH.md), [`PLAN.md`](./PLAN.md) и [`FIXES.txt`](./FIXES.txt).
 
-## Возможности (цель)
-- Полное чтение Vader 4 Pro: все кнопки (M1–M4, C/Z), стики, триггеры, gyro, accel.
-- Виртуальные геймпады (Xbox/DS4/Switch), клавиатура, мышь; ремап уровня reWASD:
-  активаторы, Shift-слои, комбо, зоны, кривые, gyro-aim.
-- Конфигурация устройства (Space Station): LED, кривые, вибрация, макросы.
-- Без root (udev), systemd user service; на Windows — ViGEmBus/HidHide (позже).
+## Что уже работает
+- Чтение Vader 4 Pro: все кнопки (M1–M4, C/Z), стики, триггеры, gyro, крестовина.
+- Виртуальный пад (uinput), клавиатура и мышь; ремап кнопка→кнопка/клавиша/мышь, mute, swap.
+- Профили TOML: hot-reload, 4 слота с хоткеями, Shift-слои, шорткаты.
+- Активаторы single/double/triple/long/start/release, turbo, toggle.
+- Комбо/макросы с паузами, вибрацией и циклами.
+- Deadzones, кривые, зоны стиков/триггеров.
+- Gyro→mouse/stick, flick stick, virtual gyro, stick→mouse, mouse→stick.
+- FF-passthrough с watchdog, hotplug и переподключение, метрики латентности.
+
+## В планах
+- Вынести инверсию и чувствительность gyro/mouse в настройки UI.
+- Фаза 5: конфигурация устройства (LED, кривые, вибро, макросы, бэкап/восстановление).
+- Фаза 6: GUI на iced; фаза 7: упаковка и релиз v0.1.
+- Radial menu (4b), другие геймпады (8), порт на Windows (9).
+
+## Цель проекта
+Полный паритет с Flydigi Space Station + reWASD: чтение пада, виртуальные геймпады
+(Xbox/DS4/Switch), ремап уровня reWASD, конфигурация устройства (LED, кривые, вибро,
+макросы), работа без root (udev, systemd user service); позже — порт на Windows
+(ViGEmBus/HidHide).
 
 ## Архитектура
 Cargo workspace, ядро без ОС-зависимостей, всё ОС-специфичное за PAL (`platform`):
@@ -33,7 +51,7 @@ cargo build --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
-cargo run -p flystationd          # демон (каркас: discovery + логи)
+cargo run -p flystationd          # демон
 cargo run -p flystation-cli -- info
 cargo run -p flystation-ui        # окно iced
 ```
