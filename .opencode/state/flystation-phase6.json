@@ -3,7 +3,7 @@
   "phase": "phase6",
   "known_facts": {
     "iced": "0.13, features tokio + canvas (workspace Cargo.toml)",
-    "ui_current": "модульный каркас 6.0: main.rs — точка входа, app.rs — состояние и навигация, ipc_client.rs — IPC через Task, pages/overview.rs и pages/motion.rs",
+    "ui_current": "6.7 завершена и проверена на железе: обзор, профили, раскладка с записью клавиши, стики/триггеры, гиро/мышь, подсветка и конфиг устройства, комбо, настройки и диагностика; живой прогон 2026-12-04",
     "ipc_requests": "Ping, Status, DeviceInfo, Rumble, ListProfiles, ApplyProfile, CurrentProfile, GetMotionSettings, SetMotionSettings, GetProfile, GetLiveState",
     "ipc_missing": "чтение профиля по имени для редактора (для 6.2, решается чтением TOML из каталога профилей или отдельным запросом по итогам 6.1)",
     "profiles_dir": "~/.config/flystation/profiles",
@@ -17,7 +17,7 @@
     {"id": "p6-4", "title": "6.4 Стики/триггеры/гиро: визуализаторы, редактор кривых, зоны, кривые устройства через safety-модель", "status": "done"},
     {"id": "p6-5", "title": "6.5 Подсветка и устройство: LED по LedConfig с бэкапом и read-back, просмотр конфига, backup/restore, недоступные разделы с причинами", "status": "done"},
     {"id": "p6-6", "title": "6.6 Комбо, диагностика, настройки приложения", "status": "done"},
-    {"id": "p6-7", "title": "6.7 Полировка: Ctrl+K, Ctrl+S, undo/redo хоткеи, светлая тема, .desktop, release, живой прогон на железе", "status": "todo"}
+    {"id": "p6-7", "title": "6.7 Полировка: Ctrl+K, Ctrl+S, undo/redo хоткеи, светлая тема, .desktop, release, живой прогон на железе", "status": "done"}
   ],
   "constraints": [
     "Каждое изменение записывать в FIXES.txt",
@@ -26,5 +26,5 @@
     "Не выдумывать возможности Vader 4 Pro: неподтверждённое протоколом показывать отключённым с причиной",
     "Автопереключение по процессу — фаза 6b, RGB-таймлайн и макросы вне scope фазы 6"
   ],
-  "next_action": "p6-7: полировка — Ctrl+K/Ctrl+S, undo/redo хоткеи, .desktop, release, живой прогон GUI на железе."
+  "next_action": "Фаза 6 завершена. Следующая — фаза 7: PKGBUILD/AUR, systemd user service, udev/environment.d, руководство по профилям и troubleshooting, fuzz парсера, релиз v0.1 Linux. Опционально: 6b (per-app + tray), 4b (radial menu), 8 (другие геймпады), 9 (Windows)."
 }
