@@ -10,6 +10,12 @@ pub const REPORT_ID_COMMAND: u8 = 0x05;
 pub const CMD_DEVICE_INFO: u8 = 0xEC;
 pub const CMD_RUMBLE: u8 = 0x0F;
 pub const CMD_DONGLE_VERSION: u8 = 0x11;
+/// Фаза 5: чтение основного config-блоба (235) и LED-конфига (229),
+/// запись — 234 и 231, эхо команды в ответах — в байте 15.
+pub const CMD_READ_CONFIG: u8 = 235;
+pub const CMD_WRITE_CONFIG: u8 = 234;
+pub const CMD_READ_LED_CONFIG: u8 = 229;
+pub const CMD_WRITE_LED_CONFIG: u8 = 231;
 
 // Смещения во входном репорте (32 байта).
 pub const OFF_EXTRA_BUTTONS: usize = 7;
