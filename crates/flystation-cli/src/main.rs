@@ -79,10 +79,250 @@ enum Command {
         #[arg(long)]
         right_trigger: Option<u8>,
     },
-    /// Управление подсветкой
-    Led { mode: String },
+    /// Управление подсветкой устройства (LED-конфиг V1)
+    Led {
+        #[command(subcommand)]
+        action: LedCommand,
+    },
+    /// Кривые стиков и триггеров устройства (основной конфиг V1)
+    StickCurve {
+        #[command(subcommand)]
+        action: StickCurveCommand,
+    },
     /// Показать логи
     Logs,
+    /// Настройки gyro/mouse активного профиля
+    Settings {
+        #[command(subcommand)]
+        action: SettingsCommand,
+    },
+    /// Конфигурация устройства (Фаза 5, config-блобы V1)
+    DeviceConfig {
+        #[command(subcommand)]
+        action: DeviceConfigCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SettingsCommand {
+    /// Показать текущие настройки gyro, stick→mouse и mouse→stick
+    Show,
+    /// Изменить настройки (неуказанные параметры остаются как есть)
+    Set {
+        /// Gyro: включить или выключить (true/false)
+        #[arg(long)]
+        gyro_enabled: Option<bool>,
+        /// Gyro: чувствительность по X, counts/°
+        #[arg(long)]
+        gyro_sensitivity_x: Option<f32>,
+        /// Gyro: чувствительность по Y, counts/°
+        #[arg(long)]
+        gyro_sensitivity_y: Option<f32>,
+        /// Gyro: мёртвая зона, °/с
+        #[arg(long)]
+        gyro_deadzone_dps: Option<f32>,
+        /// Gyro: сглаживание 0.0..=0.95
+        #[arg(long)]
+        gyro_smoothing: Option<f32>,
+        /// Gyro: инверсия X (true/false)
+        #[arg(long)]
+        gyro_invert_x: Option<bool>,
+        /// Gyro: инверсия Y (true/false)
+        #[arg(long)]
+        gyro_invert_y: Option<bool>,
+        /// Stick→mouse: включить или выключить (true/false)
+        #[arg(long)]
+        stick_mouse_enabled: Option<bool>,
+        /// Stick→mouse: чувствительность по X, counts/сек
+        #[arg(long)]
+        stick_mouse_sensitivity_x: Option<f32>,
+        /// Stick→mouse: чувствительность по Y, counts/сек
+        #[arg(long)]
+        stick_mouse_sensitivity_y: Option<f32>,
+        /// Stick→mouse: мёртвая зона 0.0..=0.9
+        #[arg(long)]
+        stick_mouse_deadzone: Option<f32>,
+        /// Stick→mouse: инверсия X (true/false)
+        #[arg(long)]
+        stick_mouse_invert_x: Option<bool>,
+        /// Stick→mouse: инверсия Y (true/false)
+        #[arg(long)]
+        stick_mouse_invert_y: Option<bool>,
+        /// Mouse→stick: включить или выключить (true/false)
+        #[arg(long)]
+        mouse_stick_enabled: Option<bool>,
+        /// Mouse→stick: чувствительность, доля отклонения на count
+        #[arg(long)]
+        mouse_stick_sensitivity: Option<f32>,
+        /// Mouse→stick: время возврата к центру, мс
+        #[arg(long)]
+        mouse_stick_decay_ms: Option<u64>,
+        /// Mouse→stick: инверсия X (true/false)
+        #[arg(long)]
+        mouse_stick_invert_x: Option<bool>,
+        /// Mouse→stick: инверсия Y (true/false)
+        #[arg(long)]
+        mouse_stick_invert_y: Option<bool>,
+    },
+    /// Сбросить настройки к проверенным значениям Vader 4 Pro
+    ResetVader4Pro,
+}
+
+#[derive(Debug, Subcommand)]
+enum LedCommand {
+    /// Показать текущий LED-конфиг (только чтение)
+    Show {
+        /// ID конфигурации устройства
+        #[arg(long, default_value_t = 0)]
+        config_id: u8,
+        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// Все LED одним цветом (steady), запись с бэкапом и read-back
+    Steady {
+        /// Цвет RRGGBB или #RRGGBB
+        color: String,
+        /// Яркость 0..=100 (по умолчанию — текущая из конфига)
+        #[arg(long)]
+        brightness: Option<u8>,
+        /// ID конфигурации устройства
+        #[arg(long, default_value_t = 0)]
+        config_id: u8,
+        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        #[arg(long)]
+        path: Option<String>,
+        /// Куда сохранить бэкап текущего LED-конфига перед записью
+        #[arg(long)]
+        backup: Option<PathBuf>,
+    },
+    /// Эффект streamlined, запись с бэкапом и read-back
+    Streamlined {
+        /// Скорость эффекта 0..=100
+        #[arg(long, default_value_t = 50)]
+        speed: u8,
+        /// Яркость 0..=100 (по умолчанию — текущая из конфига)
+        #[arg(long)]
+        brightness: Option<u8>,
+        /// ID конфигурации устройства
+        #[arg(long, default_value_t = 0)]
+        config_id: u8,
+        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        #[arg(long)]
+        path: Option<String>,
+        /// Куда сохранить бэкап текущего LED-конфига перед записью
+        #[arg(long)]
+        backup: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum StickCurveCommand {
+    /// Показать все кривые стиков и триггеров (только чтение)
+    Show {
+        /// ID конфигурации устройства
+        #[arg(long, default_value_t = 0)]
+        config_id: u8,
+        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// Установить кривую (неуказанные поля остаются как есть), запись с бэкапом и read-back
+    Set {
+        /// Кривая: left, right, trigger-left или trigger-right
+        target: String,
+        /// Тип кривой
+        #[arg(long = "type")]
+        curve_type: Option<u8>,
+        /// Мёртвая зона (zero)
+        #[arg(long)]
+        zero: Option<u8>,
+        /// Точка 0, X
+        #[arg(long)]
+        point0_x: Option<u8>,
+        /// Точка 0, Y
+        #[arg(long)]
+        point0_y: Option<u8>,
+        /// Точка 1, X
+        #[arg(long)]
+        point1_x: Option<u8>,
+        /// Точка 1, Y
+        #[arg(long)]
+        point1_y: Option<u8>,
+        /// Конечная точка (end)
+        #[arg(long)]
+        end: Option<u8>,
+        /// ID конфигурации устройства
+        #[arg(long, default_value_t = 0)]
+        config_id: u8,
+        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        #[arg(long)]
+        path: Option<String>,
+        /// Куда сохранить бэкап текущего конфига перед записью
+        #[arg(long)]
+        backup: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DeviceConfigCommand {
+    /// Прочитать основной config-блоб и показать разбор (только чтение)
+    Show {
+        /// ID конфигурации устройства
+        #[arg(long, default_value_t = 0)]
+        config_id: u8,
+        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// Прочитать основной config-блоб и сохранить сырые байты в файл (бэкап)
+    Dump {
+        /// ID конфигурации устройства
+        #[arg(long, default_value_t = 0)]
+        config_id: u8,
+        /// Файл для сырого блоба (520 байт)
+        file: PathBuf,
+        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// Снять полный бэкап: основной блоб — в файл, LED-блоб — в файл .led.bin рядом
+    Backup {
+        /// ID конфигурации устройства
+        #[arg(long, default_value_t = 0)]
+        config_id: u8,
+        /// Файл для сырого блоба (520 байт)
+        file: PathBuf,
+        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// Восстановить config-блоб из файла: бэкап текущего, запись, read-back, откат при несовпадении
+    Restore {
+        /// ID конфигурации устройства
+        #[arg(long, default_value_t = 0)]
+        config_id: u8,
+        /// Файл с сырым блобом (520 байт; с --led — LED-блоб)
+        file: PathBuf,
+        /// Куда сохранить бэкап текущего конфига перед записью
+        #[arg(long)]
+        backup: Option<PathBuf>,
+        /// Восстанавливать LED-блоб вместо основного конфига
+        #[arg(long)]
+        led: bool,
+        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// Прочитать LED-конфиг и показать разбор (только чтение)
+    LedShow {
+        /// ID конфигурации устройства
+        #[arg(long, default_value_t = 0)]
+        config_id: u8,
+        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        #[arg(long)]
+        path: Option<String>,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -408,9 +648,633 @@ fn main() -> anyhow::Result<()> {
                 Err(e) => println!("демон недоступен ({e}); запустите flystationd"),
             }
         }
+        Command::Settings { action } => match action {
+            SettingsCommand::Show => match fetch_motion_settings() {
+                Ok(settings) => print_motion_settings(&settings),
+                Err(e) => println!("{e}"),
+            },
+            SettingsCommand::ResetVader4Pro => match fetch_motion_settings() {
+                Ok(mut settings) => {
+                    settings.gyro.invert_x = true;
+                    settings.gyro.invert_y = true;
+                    settings.gyro.sensitivity_x = 6.0;
+                    settings.gyro.sensitivity_y = 6.0;
+                    match send_motion_settings(settings) {
+                        Ok(settings) => {
+                            println!("настройки сброшены к проверенным значениям Vader 4 Pro и применены");
+                            print_motion_settings(&settings);
+                        }
+                        Err(e) => println!("{e}"),
+                    }
+                }
+                Err(e) => println!("{e}"),
+            },
+            SettingsCommand::Set {
+                gyro_enabled,
+                gyro_sensitivity_x,
+                gyro_sensitivity_y,
+                gyro_deadzone_dps,
+                gyro_smoothing,
+                gyro_invert_x,
+                gyro_invert_y,
+                stick_mouse_enabled,
+                stick_mouse_sensitivity_x,
+                stick_mouse_sensitivity_y,
+                stick_mouse_deadzone,
+                stick_mouse_invert_x,
+                stick_mouse_invert_y,
+                mouse_stick_enabled,
+                mouse_stick_sensitivity,
+                mouse_stick_decay_ms,
+                mouse_stick_invert_x,
+                mouse_stick_invert_y,
+            } => match fetch_motion_settings() {
+                Ok(mut settings) => {
+                    if let Some(v) = gyro_enabled {
+                        settings.gyro.enabled = v;
+                    }
+                    if let Some(v) = gyro_sensitivity_x {
+                        settings.gyro.sensitivity_x = v;
+                    }
+                    if let Some(v) = gyro_sensitivity_y {
+                        settings.gyro.sensitivity_y = v;
+                    }
+                    if let Some(v) = gyro_deadzone_dps {
+                        settings.gyro.deadzone_dps = v;
+                    }
+                    if let Some(v) = gyro_smoothing {
+                        settings.gyro.smoothing = v;
+                    }
+                    if let Some(v) = gyro_invert_x {
+                        settings.gyro.invert_x = v;
+                    }
+                    if let Some(v) = gyro_invert_y {
+                        settings.gyro.invert_y = v;
+                    }
+                    if let Some(v) = stick_mouse_enabled {
+                        settings.stick_to_mouse.enabled = v;
+                    }
+                    if let Some(v) = stick_mouse_sensitivity_x {
+                        settings.stick_to_mouse.sensitivity_x = v;
+                    }
+                    if let Some(v) = stick_mouse_sensitivity_y {
+                        settings.stick_to_mouse.sensitivity_y = v;
+                    }
+                    if let Some(v) = stick_mouse_deadzone {
+                        settings.stick_to_mouse.deadzone = v;
+                    }
+                    if let Some(v) = stick_mouse_invert_x {
+                        settings.stick_to_mouse.invert_x = v;
+                    }
+                    if let Some(v) = stick_mouse_invert_y {
+                        settings.stick_to_mouse.invert_y = v;
+                    }
+                    if let Some(v) = mouse_stick_enabled {
+                        settings.mouse_to_stick.enabled = v;
+                    }
+                    if let Some(v) = mouse_stick_sensitivity {
+                        settings.mouse_to_stick.sensitivity = v;
+                    }
+                    if let Some(v) = mouse_stick_decay_ms {
+                        settings.mouse_to_stick.decay_ms = v;
+                    }
+                    if let Some(v) = mouse_stick_invert_x {
+                        settings.mouse_to_stick.invert_x = v;
+                    }
+                    if let Some(v) = mouse_stick_invert_y {
+                        settings.mouse_to_stick.invert_y = v;
+                    }
+                    match send_motion_settings(settings) {
+                        Ok(settings) => {
+                            println!("настройки применены и сохранены в профиль");
+                            print_motion_settings(&settings);
+                        }
+                        Err(e) => println!("{e}"),
+                    }
+                }
+                Err(e) => println!("{e}"),
+            },
+        },
+        Command::DeviceConfig { action } => match action {
+            DeviceConfigCommand::Show { config_id, path } => {
+                match read_device_blob(path, false, config_id) {
+                    Ok(blob) => {
+                        println!("прочитано байт: {}", blob.len());
+                        match flydigi_proto::config::parse_config(&blob) {
+                            Ok(cfg) => {
+                                println!("{cfg:#?}");
+                                let back = flydigi_proto::config::serialize_config(&cfg);
+                                println!(
+                                    "roundtrip: {}",
+                                    if back == blob {
+                                        "OK (бит-в-бит)"
+                                    } else {
+                                        "НЕ СОВПАДАЕТ"
+                                    }
+                                );
+                            }
+                            Err(e) => println!("разбор не удался: {e}"),
+                        }
+                    }
+                    Err(e) => println!("{e}"),
+                }
+            }
+            DeviceConfigCommand::Dump {
+                config_id,
+                file,
+                path,
+            } => match read_device_blob(path, false, config_id) {
+                Ok(blob) => match std::fs::write(&file, &blob) {
+                    Ok(()) => println!("блоб сохранён: {} ({} байт)", file.display(), blob.len()),
+                    Err(e) => println!("не удалось записать файл: {e}"),
+                },
+                Err(e) => println!("{e}"),
+            },
+            DeviceConfigCommand::Backup {
+                config_id,
+                file,
+                path,
+            } => match read_device_blob(path.clone(), false, config_id) {
+                Ok(blob) => match std::fs::write(&file, &blob) {
+                    Ok(()) => {
+                        println!("бэкап конфига: {} ({} байт)", file.display(), blob.len());
+                        let mut led_file = file.clone();
+                        led_file.set_extension("led.bin");
+                        match read_device_blob(path, true, config_id) {
+                            Ok(led_blob) => match std::fs::write(&led_file, &led_blob) {
+                                Ok(()) => println!(
+                                    "бэкап LED: {} ({} байт)",
+                                    led_file.display(),
+                                    led_blob.len()
+                                ),
+                                Err(e) => println!("не удалось записать LED-бэкап: {e}"),
+                            },
+                            Err(e) => println!("LED-бэкап не сделан: {e}"),
+                        }
+                    }
+                    Err(e) => println!("не удалось записать файл: {e}"),
+                },
+                Err(e) => println!("{e}"),
+            },
+            DeviceConfigCommand::Restore {
+                config_id,
+                file,
+                path,
+                backup,
+                led,
+            } => match std::fs::read(&file) {
+                Ok(new_blob) => {
+                    let valid: Result<(), String> = if led {
+                        flydigi_proto::config::parse_led_config(&new_blob).map(|_| ())
+                    } else {
+                        flydigi_proto::config::parse_config(&new_blob).map(|_| ())
+                    };
+                    if let Err(e) = valid {
+                        println!(
+                            "файл не похож на {}-блоб: {e}",
+                            if led { "LED" } else { "config" }
+                        );
+                    } else {
+                        match open_device(path) {
+                            Ok(dev) => {
+                                let backup_file = backup.unwrap_or_else(|| {
+                                    PathBuf::from(if led {
+                                        "flystation-led-backup.bin"
+                                    } else {
+                                        "flystation-config-backup.bin"
+                                    })
+                                });
+                                match apply_blob_safely(
+                                    &dev,
+                                    &new_blob,
+                                    led,
+                                    config_id,
+                                    Some(&backup_file),
+                                ) {
+                                    Ok(_) => println!(
+                                        "{} восстановлен из {} и подтверждён read-back",
+                                        if led {
+                                            "LED-конфиг"
+                                        } else {
+                                            "конфиг"
+                                        },
+                                        file.display()
+                                    ),
+                                    Err(e) => println!("{e}"),
+                                }
+                            }
+                            Err(e) => println!("{e}"),
+                        }
+                    }
+                }
+                Err(e) => println!("не удалось прочитать файл: {e}"),
+            },
+            DeviceConfigCommand::LedShow { config_id, path } => {
+                match read_device_blob(path, true, config_id) {
+                    Ok(blob) => {
+                        println!("прочитано байт: {}", blob.len());
+                        match flydigi_proto::config::parse_led_config(&blob) {
+                            Ok(cfg) => println!("{cfg:#?}"),
+                            Err(e) => println!("разбор не удался: {e}"),
+                        }
+                    }
+                    Err(e) => println!("{e}"),
+                }
+            }
+        },
+        Command::Led { action } => match action {
+            LedCommand::Show { config_id, path } => match read_device_blob(path, true, config_id) {
+                Ok(blob) => {
+                    println!("прочитано байт: {}", blob.len());
+                    match flydigi_proto::config::parse_led_config(&blob) {
+                        Ok(cfg) => println!("{cfg:#?}"),
+                        Err(e) => println!("разбор не удался: {e}"),
+                    }
+                }
+                Err(e) => println!("{e}"),
+            },
+            LedCommand::Steady {
+                color,
+                brightness,
+                config_id,
+                path,
+                backup,
+            } => match parse_hex_color(&color) {
+                Ok(rgb) => match open_device(path) {
+                    Ok(dev) => match read_blob_from(&dev, true, config_id) {
+                        Ok(blob) => match flydigi_proto::config::parse_led_config(&blob) {
+                            Ok(mut cfg) => {
+                                let brightness = brightness.unwrap_or(cfg.light_scale);
+                                if brightness > 100 {
+                                    println!("яркость вне диапазона 0..=100");
+                                } else {
+                                    cfg.set_steady(rgb, brightness);
+                                    let new_blob =
+                                        flydigi_proto::config::serialize_led_write_blob(&cfg);
+                                    let backup_file = backup.unwrap_or_else(|| {
+                                        PathBuf::from("flystation-led-backup.bin")
+                                    });
+                                    match apply_blob_safely(
+                                        &dev,
+                                        &new_blob,
+                                        true,
+                                        config_id,
+                                        Some(&backup_file),
+                                    ) {
+                                        Ok(_) => println!(
+                                            "LED steady #{:02X}{:02X}{:02X} применён и подтверждён read-back",
+                                            rgb[0], rgb[1], rgb[2]
+                                        ),
+                                        Err(e) => println!("{e}"),
+                                    }
+                                }
+                            }
+                            Err(e) => println!("разбор LED-конфига не удался: {e}"),
+                        },
+                        Err(e) => println!("{e}"),
+                    },
+                    Err(e) => println!("{e}"),
+                },
+                Err(e) => println!("{e}"),
+            },
+            LedCommand::Streamlined {
+                speed,
+                brightness,
+                config_id,
+                path,
+                backup,
+            } => {
+                if speed > 100 {
+                    println!("скорость вне диапазона 0..=100");
+                } else {
+                    match open_device(path) {
+                        Ok(dev) => match read_blob_from(&dev, true, config_id) {
+                            Ok(blob) => match flydigi_proto::config::parse_led_config(&blob) {
+                                Ok(mut cfg) => {
+                                    let brightness = brightness.unwrap_or(cfg.light_scale);
+                                    if brightness > 100 {
+                                        println!("яркость вне диапазона 0..=100");
+                                    } else {
+                                        cfg.set_streamlined(speed, brightness);
+                                        let new_blob =
+                                            flydigi_proto::config::serialize_led_write_blob(&cfg);
+                                        let backup_file = backup.unwrap_or_else(|| {
+                                            PathBuf::from("flystation-led-backup.bin")
+                                        });
+                                        match apply_blob_safely(
+                                            &dev,
+                                            &new_blob,
+                                            true,
+                                            config_id,
+                                            Some(&backup_file),
+                                        ) {
+                                            Ok(_) => println!(
+                                                "LED streamlined speed={speed} применён и подтверждён read-back"
+                                            ),
+                                            Err(e) => println!("{e}"),
+                                        }
+                                    }
+                                }
+                                Err(e) => println!("разбор LED-конфига не удался: {e}"),
+                            },
+                            Err(e) => println!("{e}"),
+                        },
+                        Err(e) => println!("{e}"),
+                    }
+                }
+            }
+        },
+        Command::StickCurve { action } => {
+            match action {
+                StickCurveCommand::Show { config_id, path } => {
+                    match read_device_blob(path, false, config_id) {
+                        Ok(blob) => match flydigi_proto::config::parse_config(&blob) {
+                            Ok(cfg) => {
+                                for (name, c) in [
+                                    ("left", cfg.left_curve),
+                                    ("right", cfg.right_curve),
+                                    ("trigger-left", cfg.left_trigger_curve),
+                                    ("trigger-right", cfg.right_trigger_curve),
+                                ] {
+                                    println!(
+                                        "{name}: type={} zero={} p0=({},{}) p1=({},{}) end={}",
+                                        c.curve_type,
+                                        c.zero,
+                                        c.point0_x,
+                                        c.point0_y,
+                                        c.point1_x,
+                                        c.point1_y,
+                                        c.end
+                                    );
+                                }
+                            }
+                            Err(e) => println!("разбор не удался: {e}"),
+                        },
+                        Err(e) => println!("{e}"),
+                    }
+                }
+                StickCurveCommand::Set {
+                    target,
+                    curve_type,
+                    zero,
+                    point0_x,
+                    point0_y,
+                    point1_x,
+                    point1_y,
+                    end,
+                    config_id,
+                    path,
+                    backup,
+                } => {
+                    if !matches!(
+                        target.as_str(),
+                        "left" | "right" | "trigger-left" | "trigger-right"
+                    ) {
+                        println!("неизвестная кривая: {target} (left, right, trigger-left, trigger-right)");
+                    } else {
+                        match open_device(path) {
+                            Ok(dev) => match read_blob_from(&dev, false, config_id) {
+                                Ok(blob) => match flydigi_proto::config::parse_config(&blob) {
+                                    Ok(mut cfg) => {
+                                        let curve = match target.as_str() {
+                                            "left" => &mut cfg.left_curve,
+                                            "right" => &mut cfg.right_curve,
+                                            "trigger-left" => &mut cfg.left_trigger_curve,
+                                            _ => &mut cfg.right_trigger_curve,
+                                        };
+                                        if let Some(v) = curve_type {
+                                            curve.curve_type = v;
+                                        }
+                                        if let Some(v) = zero {
+                                            curve.zero = v;
+                                        }
+                                        if let Some(v) = point0_x {
+                                            curve.point0_x = v;
+                                        }
+                                        if let Some(v) = point0_y {
+                                            curve.point0_y = v;
+                                        }
+                                        if let Some(v) = point1_x {
+                                            curve.point1_x = v;
+                                        }
+                                        if let Some(v) = point1_y {
+                                            curve.point1_y = v;
+                                        }
+                                        if let Some(v) = end {
+                                            curve.end = v;
+                                        }
+                                        let new_blob =
+                                            flydigi_proto::config::serialize_config(&cfg);
+                                        let backup_file = backup.unwrap_or_else(|| {
+                                            PathBuf::from("flystation-config-backup.bin")
+                                        });
+                                        match apply_blob_safely(&dev, &new_blob, false, config_id, Some(&backup_file)) {
+                                        Ok(_) => println!("кривая {target} применена и подтверждена read-back"),
+                                        Err(e) => println!("{e}"),
+                                    }
+                                    }
+                                    Err(e) => println!("разбор конфига не удался: {e}"),
+                                },
+                                Err(e) => println!("{e}"),
+                            },
+                            Err(e) => println!("{e}"),
+                        }
+                    }
+                }
+            }
+        }
         cmd => tracing::info!(?cmd, "команда ещё не реализована (каркас)"),
     }
     Ok(())
+}
+
+/// Текущие настройки gyro/mouse активного профиля через IPC.
+fn fetch_motion_settings() -> anyhow::Result<flystation_ipc::MotionSettings> {
+    match flystation_ipc::request(&Request::GetMotionSettings, Duration::from_secs(2)) {
+        Ok(resp) if resp.ok => resp
+            .motion_settings
+            .ok_or_else(|| anyhow::anyhow!("демон не вернул настройки")),
+        Ok(resp) => anyhow::bail!("демон отклонил запрос: {}", resp.error.unwrap_or_default()),
+        Err(e) => anyhow::bail!("демон недоступен ({e}); запустите flystationd"),
+    }
+}
+
+/// Отправить настройки демону: он валидирует, сохраняет TOML и применяет на лету.
+fn send_motion_settings(
+    settings: flystation_ipc::MotionSettings,
+) -> anyhow::Result<flystation_ipc::MotionSettings> {
+    match flystation_ipc::request(
+        &Request::SetMotionSettings { settings },
+        Duration::from_secs(2),
+    ) {
+        Ok(resp) if resp.ok => Ok(resp
+            .motion_settings
+            .unwrap_or_else(|| panic!("демон не вернул применённые настройки"))),
+        Ok(resp) => anyhow::bail!(
+            "демон отклонил настройки: {}",
+            resp.error.unwrap_or_default()
+        ),
+        Err(e) => anyhow::bail!("демон недоступен ({e}); запустите flystationd"),
+    }
+}
+
+fn print_motion_settings(settings: &flystation_ipc::MotionSettings) {
+    let g = &settings.gyro;
+    println!(
+        "[gyro] enabled={} target={:?} sensitivity_x={} sensitivity_y={} deadzone_dps={} smoothing={} invert_x={} invert_y={} activation_button={:?} activation_invert={}",
+        g.enabled, g.target, g.sensitivity_x, g.sensitivity_y, g.deadzone_dps, g.smoothing, g.invert_x, g.invert_y, g.activation_button, g.activation_invert
+    );
+    let s = &settings.stick_to_mouse;
+    println!(
+        "[stick_to_mouse] enabled={} source={:?} sensitivity_x={} sensitivity_y={} deadzone={} invert_x={} invert_y={}",
+        s.enabled, s.source, s.sensitivity_x, s.sensitivity_y, s.deadzone, s.invert_x, s.invert_y
+    );
+    let m = &settings.mouse_to_stick;
+    println!(
+        "[mouse_to_stick] enabled={} target={:?} sensitivity={} decay_ms={} invert_x={} invert_y={}",
+        m.enabled, m.target, m.sensitivity, m.decay_ms, m.invert_x, m.invert_y
+    );
+}
+
+/// Прочитать config-блоб устройства напрямую по HID (команды 235/229):
+/// запрос, затем сбор пакетов `ConfigReader` до таймаута 5 секунд.
+/// Только чтение — записи в устройство здесь нет.
+fn read_device_blob(path: Option<String>, led: bool, config_id: u8) -> anyhow::Result<Vec<u8>> {
+    let dev = open_device(path)?;
+    read_blob_from(&dev, led, config_id)
+}
+
+/// Чтение блоба с уже открытого устройства (команды 235/229).
+/// Устройство игнорирует запрос, пришедший сразу после предыдущей
+/// передачи: на железе LED после основного конфига дал 0 пакетов без
+/// паузы и все 49 после 0,2 с. Поэтому при неудаче — пауза 300 мс
+/// и повтор запроса, до 3 попыток.
+fn read_blob_from(dev: &hidapi::HidDevice, led: bool, config_id: u8) -> anyhow::Result<Vec<u8>> {
+    use flydigi_proto::config::{read_config_request, ConfigReader};
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        dev.write(&read_config_request(led, config_id))?;
+        let mut reader = ConfigReader::new(led);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut buf = [0u8; 64];
+        while Instant::now() < deadline {
+            let n = dev.read_timeout(&mut buf, 500)?;
+            if n == 0 {
+                continue;
+            }
+            reader.feed(&buf[..n], led);
+            if reader.is_finished() {
+                break;
+            }
+        }
+        if let Some(data) = reader.data() {
+            return Ok(data.to_vec());
+        }
+        tracing::warn!(
+            attempt,
+            "чтение конфига не собралось, повтор запроса после паузы"
+        );
+    }
+    anyhow::bail!("устройство не прислало все пакеты конфига за 3 попытки")
+}
+
+/// Запись блоба пакетами 234/231: каждый пакет ждёт ACK до 3 с,
+/// повторы и обе схемы нумерации ACK — в `ConfigWriteSession`.
+fn write_blob_to(
+    dev: &hidapi::HidDevice,
+    data: &[u8],
+    config_id: u8,
+    led: bool,
+) -> anyhow::Result<()> {
+    use flydigi_proto::config::{write_ack, ConfigWriteSession};
+    let mut session = ConfigWriteSession::new(data, config_id, led);
+    let mut buf = [0u8; 64];
+    while !session.is_finished() {
+        let packet = *session
+            .next_packet()
+            .expect("пакет есть, пока сессия не завершена");
+        dev.write(&packet)?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut acked = false;
+        while Instant::now() < deadline {
+            let n = dev.read_timeout(&mut buf, 200)?;
+            if n == 0 {
+                continue;
+            }
+            if let Some(ack) = write_ack(&buf[..n], led) {
+                if session.on_ack(ack) {
+                    acked = true;
+                    break;
+                }
+            }
+        }
+        if !acked && !session.on_timeout() {
+            anyhow::bail!(
+                "устройство не подтвердило пакет {} из {} (ACK не пришёл, повторы исчерпаны)",
+                session.index() + 1,
+                session.parcel_count()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Сравнение записанного блоба с read-back: длины могут отличаться
+/// (LED читается на 490 байт, пишется 470–500), поэтому общий префикс
+/// обязан совпасть, а хвосты за его пределами — быть нулевыми.
+fn blobs_match(written: &[u8], readback: &[u8]) -> bool {
+    let n = written.len().min(readback.len());
+    written[..n] == readback[..n]
+        && written[n..].iter().all(|b| *b == 0)
+        && readback[n..].iter().all(|b| *b == 0)
+}
+
+/// Safety-модель записи (Фаза 5 p5-2): прочитать текущий блоб и сохранить
+/// его в backup-файл (если задан), записать новый, перечитать и сравнить;
+/// при несовпадении — откат записью бэкапа и ошибка. Возвращает бэкап.
+fn apply_blob_safely(
+    dev: &hidapi::HidDevice,
+    new_blob: &[u8],
+    led: bool,
+    config_id: u8,
+    backup_file: Option<&std::path::Path>,
+) -> anyhow::Result<Vec<u8>> {
+    let backup = read_blob_from(dev, led, config_id)?;
+    if let Some(file) = backup_file {
+        std::fs::write(file, &backup)?;
+        println!("бэкап сохранён: {} ({} байт)", file.display(), backup.len());
+    }
+    tracing::info!(
+        led,
+        config_id,
+        bytes = new_blob.len(),
+        "запись конфига устройства"
+    );
+    write_blob_to(dev, new_blob, config_id, led)?;
+    let readback = read_blob_from(dev, led, config_id)?;
+    if blobs_match(new_blob, &readback) {
+        return Ok(backup);
+    }
+    tracing::warn!("read-back не совпал с записанным блобом, откат к бэкапу");
+    write_blob_to(dev, &backup, config_id, led)?;
+    anyhow::bail!("read-back не совпал с записанным блобом; выполнен откат к бэкапу")
+}
+
+/// Разбор цвета RRGGBB или #RRGGBB для команды led.
+fn parse_hex_color(s: &str) -> anyhow::Result<[u8; 3]> {
+    let h = s.strip_prefix('#').unwrap_or(s);
+    if h.len() != 6 {
+        anyhow::bail!("ожидается цвет RRGGBB или #RRGGBB");
+    }
+    let v =
+        u32::from_str_radix(h, 16).map_err(|_| anyhow::anyhow!("некорректный hex-цвет: {s}"))?;
+    Ok([
+        ((v >> 16) & 0xFF) as u8,
+        ((v >> 8) & 0xFF) as u8,
+        (v & 0xFF) as u8,
+    ])
 }
 
 /// Rumble через демона, если он запущен. Возвращает true при успехе IPC.
