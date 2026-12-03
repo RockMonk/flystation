@@ -1,0 +1,2204 @@
+//! Каркас приложения FlyStation на iced (этапы 6.0-6.1): навигация
+//! слева, статус-бар сверху, страницы справа. Все IPC-вызовы — через
+//! Task, update/view не выполняют блокирующего I/O.
+//!
+//! Этап 6.1: черновик профиля (`ProfileDraft`) — единственный источник
+//! правок. Страница «Gyro и мышь» пишет правки в черновик, а панель
+//! черновика внизу — Apply (применить в демоне через ApplyProfile),
+//! Save (сохранить TOML в файл через SaveProfile, без применения),
+//! Revert, Undo/Redo. Тосты — неблокирующие уведомления о результате.
+
+use crate::draft::ProfileDraft;
+use crate::ipc_client::{self, DaemonSnapshot};
+use crate::pages::analog::{self, AnalogControl, AnalogMessage, CurveKindChoice};
+use crate::pages::combos::{self, CombosMessage};
+use crate::pages::device::{self, DeviceMessage};
+use crate::pages::layout::{self, ActionKindChoice, LayoutMessage};
+use crate::pages::motion::{self, MotionMessage};
+use crate::pages::overview;
+use crate::pages::profiles::{self, ProfilesMessage};
+use crate::pages::settings::{self as settings_page, AppSettings, SettingsMessage};
+use crate::widgets::pad_diagram::PadView;
+use flystation_ipc::{DaemonStatus, DeviceInfo, LiveState, MotionSettings};
+use iced::widget::{button, column, row, scrollable, text};
+use iced::{Element, Length, Subscription, Task};
+use input_engine::activators::{ActivatorConfig, ActivatorKind};
+use input_engine::analog::Curve;
+use input_engine::profile::{Action, Profile};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Overview,
+    Profiles,
+    Layout,
+    Analog,
+    Motion,
+    Device,
+    Combos,
+    Settings,
+}
+
+#[derive(Default)]
+pub struct FlyStation {
+    page: Page,
+    status: Option<DaemonStatus>,
+    error: Option<String>,
+    profile_name: Option<String>,
+    device_info: Option<DeviceInfo>,
+    live_state: Option<LiveState>,
+    live_error: Option<String>,
+    motion: Option<MotionSettings>,
+    motion_error: Option<String>,
+    mouse_sensitivity_text: String,
+    decay_text: String,
+    saved: Option<String>,
+    draft: Option<ProfileDraft>,
+    draft_error: Option<String>,
+    apply_after_save: bool,
+    toasts: Vec<String>,
+    profiles: Vec<String>,
+    profiles_error: Option<String>,
+    new_profile_name: String,
+    confirm_delete: Option<String>,
+    export_path: String,
+    import_path: String,
+    layout_selected: Option<String>,
+    layout_layer: Option<String>,
+    layout_search: String,
+    layout_new_layer: String,
+    layout_view: PadView,
+    analog_control: AnalogControl,
+    led_summary: Option<String>,
+    led_error: Option<String>,
+    device_summary: Option<String>,
+    device_error: Option<String>,
+    led_color_text: String,
+    led_brightness: f32,
+    led_speed: f32,
+    device_busy: bool,
+    combo_selected: Option<usize>,
+    app_settings: AppSettings,
+    app_settings_loaded: bool,
+    app_log: Option<String>,
+    app_log_error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Tick,
+    Refresh,
+    Navigate(Page),
+    SnapshotLoaded(DaemonSnapshot),
+    MotionLoaded(Result<MotionSettings, String>),
+    ProfileLoaded(Result<(String, String), String>),
+    Motion(MotionMessage),
+    MotionSaved {
+        result: Result<MotionSettings, String>,
+        notice: String,
+    },
+    DraftApply,
+    DraftSave,
+    DraftRevert,
+    DraftUndo,
+    DraftRedo,
+    ProfileApplied(Result<String, String>),
+    ProfileSaved(Result<String, String>),
+    DismissToast(usize),
+    LiveTick,
+    LiveStateLoaded(Result<LiveState, String>),
+    ProfilesLoaded(Result<Vec<String>, String>),
+    Profiles(ProfilesMessage),
+    NamedProfileForApply(Result<(String, String), String>),
+    NamedProfileForDuplicate {
+        source_stem: String,
+        result: Result<(String, String), String>,
+    },
+    ProfileDeleted {
+        stem: String,
+        result: Result<(), String>,
+    },
+    ProfileExported(Result<String, String>),
+    ProfileImported(Result<(String, String), String>),
+    Layout(LayoutMessage),
+    Analog(AnalogMessage),
+    Device(DeviceMessage),
+    Combos(CombosMessage),
+    Settings(SettingsMessage),
+    AppSettingsLoaded(AppSettings),
+    AppSettingsSaved(Result<(), String>),
+    LogLoaded(Result<String, String>),
+    LedLoaded(Result<String, String>),
+    DeviceConfigLoaded(Result<String, String>),
+    LedWriteDone(Result<(), String>),
+}
+
+pub fn theme(state: &FlyStation) -> iced::Theme {
+    if state.app_settings.dark_theme {
+        iced::Theme::Dark
+    } else {
+        iced::Theme::Light
+    }
+}
+
+pub fn subscription(state: &FlyStation) -> Subscription<Message> {
+    if state.app_settings.live_monitor {
+        Subscription::batch([
+            iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
+            iced::time::every(Duration::from_millis(100)).map(|_| Message::LiveTick),
+        ])
+    } else {
+        iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick)
+    }
+}
+
+fn snapshot_task() -> Task<Message> {
+    Task::perform(ipc_client::load_snapshot(), Message::SnapshotLoaded)
+}
+
+fn motion_task() -> Task<Message> {
+    Task::perform(ipc_client::load_motion(), Message::MotionLoaded)
+}
+
+fn profile_task() -> Task<Message> {
+    Task::perform(ipc_client::load_profile(), Message::ProfileLoaded)
+}
+
+fn profiles_task() -> Task<Message> {
+    Task::perform(ipc_client::list_profiles(), Message::ProfilesLoaded)
+}
+
+fn named_for_apply_task(stem: String) -> Task<Message> {
+    Task::perform(
+        ipc_client::load_named_profile(stem),
+        Message::NamedProfileForApply,
+    )
+}
+
+fn named_for_duplicate_task(stem: String) -> Task<Message> {
+    Task::perform(
+        ipc_client::load_named_profile(stem.clone()),
+        move |result| Message::NamedProfileForDuplicate {
+            source_stem: stem.clone(),
+            result,
+        },
+    )
+}
+
+fn delete_profile_task(stem: String) -> Task<Message> {
+    Task::perform(ipc_client::delete_profile(stem.clone()), move |result| {
+        Message::ProfileDeleted {
+            stem: stem.clone(),
+            result,
+        }
+    })
+}
+
+fn live_state_task() -> Task<Message> {
+    Task::perform(ipc_client::load_live_state(), Message::LiveStateLoaded)
+}
+
+fn led_task(force: bool) -> Task<Message> {
+    Task::perform(ipc_client::load_led_config(force), Message::LedLoaded)
+}
+
+fn device_config_task(force: bool) -> Task<Message> {
+    Task::perform(
+        ipc_client::load_device_config(force),
+        Message::DeviceConfigLoaded,
+    )
+}
+
+fn save_task(settings: MotionSettings, notice: String) -> Task<Message> {
+    Task::perform(ipc_client::save_motion(settings), move |result| {
+        Message::MotionSaved {
+            result,
+            notice: notice.clone(),
+        }
+    })
+}
+
+fn apply_profile_task(toml: String) -> Task<Message> {
+    Task::perform(ipc_client::apply_profile(toml), Message::ProfileApplied)
+}
+
+fn save_profile_task(toml: String) -> Task<Message> {
+    Task::perform(ipc_client::save_profile_file(toml), Message::ProfileSaved)
+}
+
+fn app_settings_path() -> std::path::PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    home.join(".config")
+        .join("flystation")
+        .join("ui-settings.toml")
+}
+
+fn load_app_settings_task() -> Task<Message> {
+    Task::perform(
+        async move {
+            match std::fs::read_to_string(app_settings_path()) {
+                Ok(s) => AppSettings::from_toml(&s),
+                Err(_) => AppSettings::default(),
+            }
+        },
+        Message::AppSettingsLoaded,
+    )
+}
+
+fn save_app_settings_task(settings: AppSettings) -> Task<Message> {
+    Task::perform(
+        async move {
+            let path = app_settings_path();
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&path, settings.to_toml()).map_err(|e| e.to_string())
+        },
+        Message::AppSettingsSaved,
+    )
+}
+
+/// Каталог логов демона: XDG_STATE_HOME/flystation/logs или
+/// ~/.local/state/flystation/logs (как dirs::state_dir в демоне).
+fn daemon_log_dir() -> std::path::PathBuf {
+    if let Some(state) = std::env::var_os("XDG_STATE_HOME") {
+        return std::path::PathBuf::from(state)
+            .join("flystation")
+            .join("logs");
+    }
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    home.join(".local")
+        .join("state")
+        .join("flystation")
+        .join("logs")
+}
+
+/// Последние 40 строк самого свежего файла лога демона. Чтение файла —
+/// в Task, не в update/view.
+fn load_log_task() -> Task<Message> {
+    Task::perform(
+        async move {
+            let dir = daemon_log_dir();
+            let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+            let entries = std::fs::read_dir(&dir)
+                .map_err(|e| format!("не удалось открыть {}: {e}", dir.display()))?;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_log = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with("flystation.log"))
+                    .unwrap_or(false);
+                if !is_log {
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else { continue };
+                let Ok(modified) = meta.modified() else {
+                    continue;
+                };
+                if newest.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
+                    newest = Some((modified, path));
+                }
+            }
+            let Some((_, path)) = newest else {
+                return Err(format!("в {} нет файлов flystation.log*", dir.display()));
+            };
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("не удалось прочитать {}: {e}", path.display()))?;
+            let lines: Vec<&str> = text.lines().collect();
+            let start = lines.len().saturating_sub(40);
+            Ok(format!(
+                "{} (последние {} строк)\n{}",
+                path.display(),
+                lines.len() - start,
+                lines[start..].join("\n")
+            ))
+        },
+        Message::LogLoaded,
+    )
+}
+
+fn apply_motion(state: &mut FlyStation, settings: MotionSettings) {
+    state.mouse_sensitivity_text = format!("{}", settings.mouse_to_stick.sensitivity);
+    state.decay_text = format!("{}", settings.mouse_to_stick.decay_ms);
+    state.motion = Some(settings);
+    state.motion_error = None;
+}
+
+/// Синхронизировать отображаемые motion-настройки с черновиком.
+fn sync_motion_from_draft(state: &mut FlyStation) {
+    if let Some(draft) = &state.draft {
+        let settings = MotionSettings::from(draft.current());
+        apply_motion(state, settings);
+    }
+}
+
+fn push_toast(state: &mut FlyStation, toast: String) {
+    state.toasts.push(toast);
+    if state.toasts.len() > 5 {
+        state.toasts.remove(0);
+    }
+}
+
+pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
+    match message {
+        Message::Tick => {
+            let mut tasks = vec![snapshot_task()];
+            if state.motion.is_none() && state.motion_error.is_none() {
+                tasks.push(motion_task());
+            }
+            if state.draft.is_none() && state.draft_error.is_none() {
+                tasks.push(profile_task());
+            }
+            if state.profiles.is_empty() && state.profiles_error.is_none() {
+                tasks.push(profiles_task());
+            }
+            if !state.app_settings_loaded {
+                tasks.push(load_app_settings_task());
+            }
+            if state.page == Page::Device && !state.device_busy {
+                if state.led_summary.is_none() {
+                    tasks.push(led_task(false));
+                }
+                if state.device_summary.is_none() {
+                    tasks.push(device_config_task(false));
+                }
+            }
+            Task::batch(tasks)
+        }
+        Message::Refresh => {
+            state.saved = None;
+            state.draft_error = None;
+            state.profiles_error = None;
+            Task::batch([
+                snapshot_task(),
+                motion_task(),
+                profile_task(),
+                profiles_task(),
+            ])
+        }
+        Message::Navigate(page) => {
+            state.page = page;
+            if page == Page::Layout || page == Page::Analog {
+                if state.draft.is_none() && state.draft_error.is_none() {
+                    return profile_task();
+                }
+                return Task::none();
+            }
+            if page == Page::Profiles {
+                state.profiles_error = None;
+                return profiles_task();
+            }
+            if page == Page::Device {
+                return Task::batch([led_task(false), device_config_task(false)]);
+            }
+            if page == Page::Combos {
+                if state.draft.is_none() && state.draft_error.is_none() {
+                    return profile_task();
+                }
+                return Task::none();
+            }
+            if page == Page::Settings {
+                let mut tasks = Vec::new();
+                if !state.app_settings_loaded {
+                    tasks.push(load_app_settings_task());
+                }
+                if state.app_log.is_none() {
+                    tasks.push(load_log_task());
+                }
+                return Task::batch(tasks);
+            }
+            if page == Page::Motion {
+                let mut tasks = Vec::new();
+                if state.motion.is_none() {
+                    state.motion_error = None;
+                    tasks.push(motion_task());
+                }
+                if state.draft.is_none() && state.draft_error.is_none() {
+                    tasks.push(profile_task());
+                }
+                return Task::batch(tasks);
+            }
+            Task::none()
+        }
+        Message::LiveTick => {
+            if state.page == Page::Overview
+                || state.page == Page::Layout
+                || state.page == Page::Analog
+            {
+                live_state_task()
+            } else {
+                Task::none()
+            }
+        }
+        Message::LiveStateLoaded(result) => {
+            match result {
+                Ok(live) => {
+                    state.live_state = Some(live);
+                    state.live_error = None;
+                }
+                Err(e) => {
+                    state.live_state = None;
+                    state.live_error = Some(e);
+                }
+            }
+            Task::none()
+        }
+        Message::SnapshotLoaded(snap) => {
+            state.status = snap.status;
+            state.error = snap.error;
+            state.profile_name = snap.profile_name;
+            state.device_info = snap.device_info;
+            state.live_state = snap.live_state;
+            state.live_error = snap.live_error;
+            Task::none()
+        }
+        Message::MotionLoaded(result) => {
+            match result {
+                Ok(settings) => apply_motion(state, settings),
+                Err(e) => state.motion_error = Some(e),
+            }
+            Task::none()
+        }
+        Message::ProfileLoaded(result) => {
+            match result {
+                Ok((name, toml)) => match Profile::from_toml(&toml) {
+                    Ok(profile) => {
+                        match &mut state.draft {
+                            Some(draft) => draft.reset_to(profile),
+                            None => state.draft = Some(ProfileDraft::new(profile)),
+                        }
+                        state.draft_error = None;
+                        state.profile_name = Some(name);
+                        sync_motion_from_draft(state);
+                    }
+                    Err(e) => {
+                        state.draft_error = Some(format!("активный профиль не парсится: {e}"));
+                    }
+                },
+                Err(e) => state.draft_error = Some(e),
+            }
+            Task::none()
+        }
+        Message::MotionSaved { result, notice } => {
+            match result {
+                Ok(settings) => {
+                    apply_motion(state, settings);
+                    state.saved = Some(notice.clone());
+                    push_toast(state, notice);
+                    return profile_task();
+                }
+                Err(e) => {
+                    state.motion_error = Some(e.clone());
+                    state.saved = None;
+                    push_toast(state, format!("ошибка сохранения: {e}"));
+                }
+            }
+            Task::none()
+        }
+        Message::Motion(msg) => update_motion(state, msg),
+        Message::DraftApply => {
+            let Some(draft) = &state.draft else {
+                push_toast(state, "нет загруженного профиля для применения".into());
+                return Task::none();
+            };
+            match draft.current().to_toml() {
+                Ok(toml) => apply_profile_task(toml),
+                Err(e) => {
+                    push_toast(state, format!("не удалось сериализовать профиль: {e}"));
+                    Task::none()
+                }
+            }
+        }
+        Message::DraftSave => {
+            state.apply_after_save = false;
+            let Some(draft) = &state.draft else {
+                push_toast(state, "нет загруженного профиля для сохранения".into());
+                return Task::none();
+            };
+            match draft.current().to_toml() {
+                Ok(toml) => save_profile_task(toml),
+                Err(e) => {
+                    push_toast(state, format!("не удалось сериализовать профиль: {e}"));
+                    Task::none()
+                }
+            }
+        }
+        Message::DraftRevert => {
+            if let Some(draft) = &mut state.draft {
+                draft.revert();
+            }
+            sync_motion_from_draft(state);
+            push_toast(
+                state,
+                "изменения отменены, возвращён сохранённый профиль".into(),
+            );
+            Task::none()
+        }
+        Message::DraftUndo => {
+            if let Some(draft) = &mut state.draft {
+                if draft.undo() {
+                    sync_motion_from_draft(state);
+                }
+            }
+            Task::none()
+        }
+        Message::DraftRedo => {
+            if let Some(draft) = &mut state.draft {
+                if draft.redo() {
+                    sync_motion_from_draft(state);
+                }
+            }
+            Task::none()
+        }
+        Message::ProfileApplied(result) => {
+            match result {
+                Ok(name) => {
+                    state.profile_name = Some(name.clone());
+                    sync_motion_from_draft(state);
+                    push_toast(state, format!("профиль применён: {name}"));
+                }
+                Err(e) => push_toast(state, format!("демон отклонил профиль: {e}")),
+            }
+            Task::none()
+        }
+        Message::ProfileSaved(result) => {
+            match result {
+                Ok(name) => {
+                    if let Some(draft) = &mut state.draft {
+                        draft.mark_saved();
+                    }
+                    push_toast(state, format!("профиль сохранён в файл: {name}"));
+                    if state.apply_after_save {
+                        state.apply_after_save = false;
+                        if let Some(draft) = &state.draft {
+                            if let Ok(toml) = draft.current().to_toml() {
+                                return apply_profile_task(toml);
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    state.apply_after_save = false;
+                    push_toast(state, format!("не удалось сохранить профиль: {e}"));
+                }
+            }
+            Task::none()
+        }
+        Message::ProfilesLoaded(result) => {
+            match result {
+                Ok(names) => {
+                    state.profiles = names;
+                    state.profiles_error = None;
+                }
+                Err(e) => state.profiles_error = Some(e),
+            }
+            Task::none()
+        }
+        Message::Profiles(msg) => update_profiles(state, msg),
+        Message::Layout(msg) => update_layout(state, msg),
+        Message::Analog(msg) => update_analog(state, msg),
+        Message::Device(msg) => update_device(state, msg),
+        Message::Combos(msg) => update_combos(state, msg),
+        Message::Settings(msg) => update_settings(state, msg),
+        Message::AppSettingsLoaded(settings) => {
+            state.app_settings = settings;
+            state.app_settings_loaded = true;
+            Task::none()
+        }
+        Message::AppSettingsSaved(result) => {
+            match result {
+                Ok(()) => push_toast(state, "настройки приложения сохранены".into()),
+                Err(e) => push_toast(state, format!("не удалось сохранить настройки: {e}")),
+            }
+            Task::none()
+        }
+        Message::LogLoaded(result) => {
+            match result {
+                Ok(log) => {
+                    state.app_log = Some(log);
+                    state.app_log_error = None;
+                }
+                Err(e) => state.app_log_error = Some(e),
+            }
+            Task::none()
+        }
+        Message::LedLoaded(result) => {
+            match result {
+                Ok(summary) => {
+                    state.led_summary = Some(summary);
+                    state.led_error = None;
+                }
+                Err(e) => state.led_error = Some(e),
+            }
+            Task::none()
+        }
+        Message::DeviceConfigLoaded(result) => {
+            match result {
+                Ok(summary) => {
+                    state.device_summary = Some(summary);
+                    state.device_error = None;
+                }
+                Err(e) => state.device_error = Some(e),
+            }
+            Task::none()
+        }
+        Message::LedWriteDone(result) => {
+            state.device_busy = false;
+            match result {
+                Ok(()) => {
+                    push_toast(
+                        state,
+                        "LED записан: бэкап, запись и read-back выполнены демоном".into(),
+                    );
+                    state.led_summary = None;
+                    state.led_error = None;
+                    led_task(true)
+                }
+                Err(e) => {
+                    push_toast(state, format!("запись LED не удалась: {e}"));
+                    Task::none()
+                }
+            }
+        }
+        Message::NamedProfileForApply(result) => match result {
+            Ok((_name, toml)) => apply_profile_task(toml),
+            Err(e) => {
+                push_toast(state, format!("не удалось загрузить профиль: {e}"));
+                Task::none()
+            }
+        },
+        Message::NamedProfileForDuplicate {
+            source_stem,
+            result,
+        } => match result {
+            Ok((_name, toml)) => match Profile::from_toml(&toml) {
+                Ok(mut profile) => {
+                    profile.name = format!("{}-copy", profile.name);
+                    match profile.to_toml() {
+                        Ok(new_toml) => Task::perform(
+                            ipc_client::save_profile_file(new_toml),
+                            Message::ProfileSaved,
+                        ),
+                        Err(e) => {
+                            push_toast(state, format!("не удалось сериализовать копию: {e}"));
+                            Task::none()
+                        }
+                    }
+                }
+                Err(e) => {
+                    push_toast(state, format!("профиль {source_stem} не парсится: {e}"));
+                    Task::none()
+                }
+            },
+            Err(e) => {
+                push_toast(state, format!("не удалось загрузить профиль: {e}"));
+                Task::none()
+            }
+        },
+        Message::ProfileDeleted { stem, result } => {
+            state.confirm_delete = None;
+            match result {
+                Ok(()) => push_toast(state, format!("профиль удалён: {stem}")),
+                Err(e) => push_toast(state, format!("не удалось удалить профиль: {e}")),
+            }
+            profiles_task()
+        }
+        Message::ProfileExported(result) => {
+            match result {
+                Ok(path) => push_toast(state, format!("профиль экспортирован: {path}")),
+                Err(e) => push_toast(state, format!("экспорт не удался: {e}")),
+            }
+            Task::none()
+        }
+        Message::ProfileImported(result) => match result {
+            Ok((_name, toml)) => {
+                Task::perform(ipc_client::save_profile_file(toml), Message::ProfileSaved)
+            }
+            Err(e) => {
+                push_toast(state, format!("импорт не удался: {e}"));
+                Task::none()
+            }
+        },
+        Message::DismissToast(index) => {
+            if index < state.toasts.len() {
+                state.toasts.remove(index);
+            }
+            Task::none()
+        }
+    }
+}
+
+fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> Task<Message> {
+    match msg {
+        ProfilesMessage::Apply(stem) => named_for_apply_task(stem),
+        ProfilesMessage::Duplicate(stem) => named_for_duplicate_task(stem),
+        ProfilesMessage::ConfirmDelete(stem) => {
+            state.confirm_delete = Some(stem);
+            Task::none()
+        }
+        ProfilesMessage::CancelDelete => {
+            state.confirm_delete = None;
+            Task::none()
+        }
+        ProfilesMessage::Delete(stem) => delete_profile_task(stem),
+        ProfilesMessage::NewNameChanged(s) => {
+            state.new_profile_name = s;
+            Task::none()
+        }
+        ProfilesMessage::CreateNew => {
+            let name = state.new_profile_name.trim().to_string();
+            if name.is_empty() {
+                push_toast(state, "укажите имя нового профиля".into());
+                return Task::none();
+            }
+            let mut profile = state
+                .draft
+                .as_ref()
+                .map(|d| d.current().clone())
+                .unwrap_or_default();
+            profile.name = name;
+            let created = profile
+                .validate()
+                .map_err(|e| e.to_string())
+                .and_then(|_| profile.to_toml().map_err(|e| e.to_string()));
+            match created {
+                Ok(toml) => {
+                    state.new_profile_name.clear();
+                    Task::perform(ipc_client::save_profile_file(toml), Message::ProfileSaved)
+                }
+                Err(e) => {
+                    push_toast(state, format!("не удалось создать профиль: {e}"));
+                    Task::none()
+                }
+            }
+        }
+        ProfilesMessage::Export => {
+            let path = state.export_path.trim().to_string();
+            if path.is_empty() {
+                push_toast(state, "укажите путь файла для экспорта".into());
+                return Task::none();
+            }
+            let Some(draft) = &state.draft else {
+                push_toast(state, "нет активного профиля для экспорта".into());
+                return Task::none();
+            };
+            match draft.current().to_toml() {
+                Ok(toml) => Task::perform(
+                    ipc_client::export_profile_file(path, toml),
+                    Message::ProfileExported,
+                ),
+                Err(e) => {
+                    push_toast(state, format!("не удалось сериализовать профиль: {e}"));
+                    Task::none()
+                }
+            }
+        }
+        ProfilesMessage::ExportPathChanged(s) => {
+            state.export_path = s;
+            Task::none()
+        }
+        ProfilesMessage::ImportPathChanged(s) => {
+            state.import_path = s;
+            Task::none()
+        }
+        ProfilesMessage::Import => {
+            let path = state.import_path.trim().to_string();
+            if path.is_empty() {
+                push_toast(state, "укажите путь файла для импорта".into());
+                return Task::none();
+            }
+            Task::perform(
+                ipc_client::import_profile_file(path),
+                Message::ProfileImported,
+            )
+        }
+        ProfilesMessage::Refresh => profiles_task(),
+    }
+}
+
+fn layout_layer_name(state: &FlyStation) -> String {
+    if let Some(name) = &state.layout_layer {
+        let exists = state
+            .draft
+            .as_ref()
+            .map(|d| d.current().layers.iter().any(|l| &l.name == name))
+            .unwrap_or(true);
+        if exists {
+            return name.clone();
+        }
+    }
+    state
+        .draft
+        .as_ref()
+        .and_then(|d| d.current().layers.first().map(|l| l.name.clone()))
+        .unwrap_or_else(|| "base".to_string())
+}
+
+fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
+    match msg {
+        LayoutMessage::SelectButton(name) => {
+            state.layout_selected = Some(name);
+            Task::none()
+        }
+        LayoutMessage::SelectLayer(name) => {
+            state.layout_layer = Some(name);
+            Task::none()
+        }
+        LayoutMessage::SearchChanged(s) => {
+            state.layout_search = s;
+            Task::none()
+        }
+        LayoutMessage::SetView(view) => {
+            state.layout_view = view;
+            Task::none()
+        }
+        LayoutMessage::NewLayerNameChanged(s) => {
+            state.layout_new_layer = s;
+            Task::none()
+        }
+        LayoutMessage::SetActionKind(kind) => {
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            if kind == ActionKindChoice::Combo
+                && state
+                    .draft
+                    .as_ref()
+                    .map(|d| d.current().combos.is_empty())
+                    .unwrap_or(true)
+            {
+                push_toast(state, "в профиле нет комбо — сначала создайте комбо".into());
+                return Task::none();
+            }
+            let shift_target = state
+                .draft
+                .as_ref()
+                .and_then(|d| {
+                    d.current()
+                        .layers
+                        .iter()
+                        .find(|l| l.name != layer_name)
+                        .map(|l| l.name.clone())
+                })
+                .unwrap_or_else(|| layer_name.clone());
+            let combo_name = state
+                .draft
+                .as_ref()
+                .and_then(|d| d.current().combos.first().map(|c| c.name.clone()));
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) else {
+                    return;
+                };
+                if kind == ActionKindChoice::None {
+                    layer.map.remove(&selected);
+                    layer.activators.remove(&selected);
+                    return;
+                }
+                let existing = layer.map.get(&selected).cloned();
+                let action = match kind {
+                    ActionKindChoice::None => unreachable!(),
+                    ActionKindChoice::Button => Action::Button {
+                        code: match &existing {
+                            Some(Action::Button { code }) => code.clone(),
+                            _ => "BTN_SOUTH".to_string(),
+                        },
+                    },
+                    ActionKindChoice::Key => Action::Key {
+                        code: match &existing {
+                            Some(Action::Key { code }) => code.clone(),
+                            _ => "KEY_A".to_string(),
+                        },
+                    },
+                    ActionKindChoice::MouseButton => Action::MouseButton {
+                        button: match &existing {
+                            Some(Action::MouseButton { button }) => button.clone(),
+                            _ => "BTN_LEFT".to_string(),
+                        },
+                    },
+                    ActionKindChoice::Turbo => Action::Turbo {
+                        code: match &existing {
+                            Some(Action::Turbo { code, .. }) | Some(Action::Button { code }) => {
+                                code.clone()
+                            }
+                            _ => "BTN_SOUTH".to_string(),
+                        },
+                        rate_hz: match &existing {
+                            Some(Action::Turbo { rate_hz, .. }) => *rate_hz,
+                            _ => 10,
+                        },
+                    },
+                    ActionKindChoice::Toggle => Action::Toggle {
+                        code: match &existing {
+                            Some(Action::Toggle { code }) => code.clone(),
+                            _ => "BTN_SOUTH".to_string(),
+                        },
+                    },
+                    ActionKindChoice::Shift => Action::Shift {
+                        layer: shift_target.clone(),
+                    },
+                    ActionKindChoice::Combo => Action::Combo {
+                        name: combo_name.clone().unwrap_or_default(),
+                    },
+                };
+                layer.map.insert(selected.clone(), action);
+            });
+            Task::none()
+        }
+        LayoutMessage::TargetChanged(target) => {
+            let target = target.trim().to_string();
+            if target.is_empty() {
+                return Task::none();
+            }
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) else {
+                    return;
+                };
+                if let Some(action) = layer.map.get_mut(&selected) {
+                    match action {
+                        Action::Button { code }
+                        | Action::Key { code }
+                        | Action::Turbo { code, .. }
+                        | Action::Toggle { code } => *code = target.clone(),
+                        Action::MouseButton { button } => *button = target.clone(),
+                        Action::Shift { layer } => *layer = target.clone(),
+                        Action::Combo { name } => *name = target.clone(),
+                    }
+                }
+            });
+            Task::none()
+        }
+        LayoutMessage::TurboRateChanged(rate) => {
+            let rate_hz = (rate as u32).clamp(1, 50);
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) else {
+                    return;
+                };
+                if let Some(Action::Turbo { rate_hz: r, .. }) = layer.map.get_mut(&selected) {
+                    *r = rate_hz;
+                }
+            });
+            Task::none()
+        }
+        LayoutMessage::ActivatorKind(kind) => {
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let has_action = state
+                .draft
+                .as_ref()
+                .and_then(|d| {
+                    d.current()
+                        .layers
+                        .iter()
+                        .find(|l| l.name == layer_name)
+                        .map(|l| l.map.contains_key(&selected))
+                })
+                .unwrap_or(false);
+            if !has_action {
+                push_toast(state, "сначала задайте действие для кнопки".into());
+                return Task::none();
+            }
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) else {
+                    return;
+                };
+                if kind == ActivatorKind::Start {
+                    layer.activators.remove(&selected);
+                } else {
+                    let cfg = layer.activators.get(&selected).copied().unwrap_or_default();
+                    layer.activators.insert(
+                        selected.clone(),
+                        ActivatorConfig {
+                            kind,
+                            window_ms: cfg.window_ms,
+                            long_ms: cfg.long_ms,
+                        },
+                    );
+                }
+            });
+            Task::none()
+        }
+        LayoutMessage::ActivatorWindow(value) => {
+            let window_ms = (value as u64).clamp(1, 5000);
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) else {
+                    return;
+                };
+                let cfg = layer.activators.get(&selected).copied().unwrap_or_default();
+                layer
+                    .activators
+                    .insert(selected.clone(), ActivatorConfig { window_ms, ..cfg });
+            });
+            Task::none()
+        }
+        LayoutMessage::ActivatorLong(value) => {
+            let long_ms = (value as u64).clamp(1, 10000);
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) else {
+                    return;
+                };
+                let cfg = layer.activators.get(&selected).copied().unwrap_or_default();
+                layer
+                    .activators
+                    .insert(selected.clone(), ActivatorConfig { long_ms, ..cfg });
+            });
+            Task::none()
+        }
+        LayoutMessage::ClearActivator => {
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                if let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) {
+                    layer.activators.remove(&selected);
+                }
+            });
+            Task::none()
+        }
+        LayoutMessage::CreateLayer => {
+            let name = state.layout_new_layer.trim().to_string();
+            if name.is_empty() {
+                push_toast(state, "укажите имя нового слоя".into());
+                return Task::none();
+            }
+            if state
+                .draft
+                .as_ref()
+                .map(|d| d.current().layers.iter().any(|l| l.name == name))
+                .unwrap_or(false)
+            {
+                push_toast(state, format!("слой {name} уже существует"));
+                return Task::none();
+            }
+            let source_name = layout_layer_name(state);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                if let Some(src) = profile
+                    .layers
+                    .iter()
+                    .find(|l| l.name == source_name)
+                    .cloned()
+                {
+                    let mut new_layer = src;
+                    new_layer.name = name.clone();
+                    profile.layers.push(new_layer);
+                }
+            });
+            state.layout_layer = Some(name);
+            state.layout_new_layer.clear();
+            Task::none()
+        }
+        LayoutMessage::DeleteLayer => {
+            let layer_name = layout_layer_name(state);
+            let (len, is_first) = match state.draft.as_ref() {
+                Some(d) => (
+                    d.current().layers.len(),
+                    d.current()
+                        .layers
+                        .first()
+                        .map(|l| l.name == layer_name)
+                        .unwrap_or(false),
+                ),
+                None => return Task::none(),
+            };
+            if len <= 1 || is_first {
+                push_toast(state, "базовый слой удалить нельзя".into());
+                return Task::none();
+            }
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                profile.layers.retain(|l| l.name != layer_name);
+            });
+            state.layout_layer = None;
+            Task::none()
+        }
+        LayoutMessage::ApplyPreset(preset_name) => {
+            let Some(preset) = layout::preset_profile(&preset_name) else {
+                push_toast(state, format!("пресет не найден: {preset_name}"));
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let Some(preset_layer) = preset
+                .layers
+                .iter()
+                .find(|l| l.name == layer_name)
+                .or(preset.layers.first())
+                .cloned()
+            else {
+                return Task::none();
+            };
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                if let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) {
+                    layer.map = preset_layer.map.clone();
+                    layer.activators = preset_layer.activators.clone();
+                }
+            });
+            push_toast(
+                state,
+                format!("пресет {preset_name} применён к слою {layer_name} (в черновике)"),
+            );
+            Task::none()
+        }
+        LayoutMessage::ClearBinding => {
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                if let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) {
+                    layer.map.remove(&selected);
+                    layer.activators.remove(&selected);
+                }
+            });
+            Task::none()
+        }
+    }
+}
+
+fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<Message> {
+    let control = state.analog_control;
+    match msg {
+        AnalogMessage::Ignore => Task::none(),
+        AnalogMessage::SelectControl(c) => {
+            state.analog_control = c;
+            Task::none()
+        }
+        AnalogMessage::DeadzoneChanged(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| *analog::deadzone_mut(p, control) = v.clamp(0.0, 0.9));
+            Task::none()
+        }
+        AnalogMessage::SetCurveKind(kind) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                let curve = analog::curve_mut(p, control);
+                match kind {
+                    CurveKindChoice::Linear => *curve = Curve::Linear,
+                    CurveKindChoice::Exponential => {
+                        let exponent = match curve {
+                            Curve::Exponential { exponent } => *exponent,
+                            _ => 1.5,
+                        };
+                        *curve = Curve::Exponential { exponent };
+                    }
+                    CurveKindChoice::Custom => {
+                        let mid = curve.apply_unsigned(0.5);
+                        *curve = Curve::Custom {
+                            points: vec![(0.0, 0.0), (0.5, mid), (1.0, 1.0)],
+                        };
+                    }
+                }
+            });
+            Task::none()
+        }
+        AnalogMessage::ExponentChanged(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Curve::Exponential { exponent } = analog::curve_mut(p, control) {
+                    *exponent = v.clamp(0.1, 5.0);
+                }
+            });
+            Task::none()
+        }
+        AnalogMessage::CustomMidChanged(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Curve::Custom { points } = analog::curve_mut(p, control) {
+                    if points.len() >= 3 {
+                        points[1].0 = 0.5;
+                        points[1].1 = v.clamp(0.0, 1.0);
+                    }
+                }
+            });
+            Task::none()
+        }
+        AnalogMessage::InvertX(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| match control {
+                AnalogControl::LeftStick => p.analog.left_stick.invert_x = v,
+                AnalogControl::RightStick => p.analog.right_stick.invert_x = v,
+                _ => {}
+            });
+            Task::none()
+        }
+        AnalogMessage::InvertY(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| match control {
+                AnalogControl::LeftStick => p.analog.left_stick.invert_y = v,
+                AnalogControl::RightStick => p.analog.right_stick.invert_y = v,
+                _ => {}
+            });
+            Task::none()
+        }
+        AnalogMessage::ZoneNameChanged(idx, s) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(zone) = analog::zones_mut(p, control).get_mut(idx) {
+                    zone.name = s;
+                }
+            });
+            Task::none()
+        }
+        AnalogMessage::ZoneMinChanged(idx, v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(zone) = analog::zones_mut(p, control).get_mut(idx) {
+                    zone.min = v.clamp(0.0, 0.99);
+                    if zone.min >= zone.max {
+                        zone.max = (zone.min + 0.05).min(1.0);
+                        if zone.min >= zone.max {
+                            zone.min = (zone.max - 0.05).max(0.0);
+                        }
+                    }
+                }
+            });
+            Task::none()
+        }
+        AnalogMessage::ZoneMaxChanged(idx, v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(zone) = analog::zones_mut(p, control).get_mut(idx) {
+                    zone.max = v.clamp(0.01, 1.0);
+                    if zone.max <= zone.min {
+                        zone.min = (zone.max - 0.05).max(0.0);
+                        if zone.max <= zone.min {
+                            zone.max = (zone.min + 0.05).min(1.0);
+                        }
+                    }
+                }
+            });
+            Task::none()
+        }
+        AnalogMessage::ZoneMappingsChanged(idx, s) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(zone) = analog::zones_mut(p, control).get_mut(idx) {
+                    zone.mappings = if s.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        s.split(',')
+                            .map(|m| m.trim().to_string())
+                            .filter(|m| !m.is_empty())
+                            .collect()
+                    };
+                }
+            });
+            Task::none()
+        }
+        AnalogMessage::AddZone => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                let zones = analog::zones_mut(p, control);
+                let mut n = zones.len() + 1;
+                let mut name = format!("zone{n}");
+                while zones.iter().any(|z| z.name == name) {
+                    n += 1;
+                    name = format!("zone{n}");
+                }
+                zones.push(input_engine::analog::AnalogZone {
+                    name,
+                    min: 0.25,
+                    max: 0.75,
+                    mappings: Vec::new(),
+                });
+            });
+            Task::none()
+        }
+        AnalogMessage::DeleteZone(idx) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                let zones = analog::zones_mut(p, control);
+                if idx < zones.len() {
+                    zones.remove(idx);
+                }
+            });
+            Task::none()
+        }
+        AnalogMessage::GyroTarget(target) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| p.gyro.target = target);
+            Task::none()
+        }
+        AnalogMessage::GyroActivationChanged(s) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                let trimmed = s.trim().to_string();
+                p.gyro.activation_button = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                };
+            });
+            Task::none()
+        }
+        AnalogMessage::GyroActivationInvert(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| p.gyro.activation_invert = v);
+            Task::none()
+        }
+        AnalogMessage::GyroFullScaleChanged(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| p.gyro.stick_full_scale_dps = v.clamp(10.0, 5000.0));
+            Task::none()
+        }
+        AnalogMessage::FlickEnabled(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| p.gyro.flick.enabled = v);
+            Task::none()
+        }
+        AnalogMessage::FlickThresholdChanged(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| p.gyro.flick.threshold_dps = v.clamp(10.0, 5000.0));
+            Task::none()
+        }
+        AnalogMessage::FlickDurationChanged(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| p.gyro.flick.duration_ms = (v as u64).min(5000));
+            Task::none()
+        }
+        AnalogMessage::FlickCooldownChanged(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| p.gyro.flick.cooldown_ms = (v as u64).min(10000));
+            Task::none()
+        }
+        AnalogMessage::FlickMagnitudeChanged(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| p.gyro.flick.magnitude = v.clamp(0.0, 1.0));
+            Task::none()
+        }
+        AnalogMessage::VirtualEnabled(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| p.gyro.virtual_gyro.enabled = v);
+            Task::none()
+        }
+        AnalogMessage::VirtualSource(source) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| p.gyro.virtual_gyro.source = source);
+            Task::none()
+        }
+        AnalogMessage::VirtualScaleChanged(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| p.gyro.virtual_gyro.scale_dps = v.clamp(1.0, 5000.0));
+            Task::none()
+        }
+        AnalogMessage::VirtualInvertX(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| p.gyro.virtual_gyro.invert_x = v);
+            Task::none()
+        }
+        AnalogMessage::VirtualInvertY(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| p.gyro.virtual_gyro.invert_y = v);
+            Task::none()
+        }
+    }
+}
+
+fn diagnostics_text(state: &FlyStation) -> String {
+    let daemon = match &state.status {
+        Some(s) => format!("демон: pid {}, версия {}, протокол {}, uptime {} мс\nустройство: {}\nпуть: {}\nкадры: {} Гц, p50/p95/max: {}/{}/{} мкс", s.pid, s.daemon_version, s.protocol_version, s.uptime_ms, if s.device_connected { "подключено" } else { "нет" }, s.device_path.as_deref().unwrap_or("-"), s.frames_hz, s.latency_p50_us, s.latency_p95_us, s.latency_max_us),
+        None => format!("демон недоступен: {}", state.error.as_deref().unwrap_or("нет ответа")),
+    };
+    let draft_info = match &state.draft {
+        Some(d) => {
+            let p = d.current();
+            let validation = match p.validate() {
+                Ok(()) => "валиден".to_string(),
+                Err(e) => format!("ошибка валидации: {e}"),
+            };
+            format!(
+                "черновик: {} ({}), несохранённых изменений: {}, комбо: {}, слоёв: {}",
+                p.name,
+                validation,
+                d.is_dirty(),
+                p.combos.len(),
+                p.layers.len()
+            )
+        }
+        None => "черновик не загружен".to_string(),
+    };
+    format!(
+        "{daemon}\nактивный профиль: {}\n{draft_info}\nпрофилей известно: {}\nживое состояние: {}",
+        state.profile_name.as_deref().unwrap_or("не применён"),
+        state.profiles.len(),
+        if state.live_state.is_some() {
+            "есть"
+        } else {
+            "нет"
+        }
+    )
+}
+
+fn update_settings(state: &mut FlyStation, msg: SettingsMessage) -> Task<Message> {
+    match msg {
+        SettingsMessage::DarkTheme(v) => {
+            state.app_settings.dark_theme = v;
+            Task::none()
+        }
+        SettingsMessage::LiveMonitor(v) => {
+            state.app_settings.live_monitor = v;
+            Task::none()
+        }
+        SettingsMessage::Save => save_app_settings_task(state.app_settings.clone()),
+        SettingsMessage::RefreshLog => {
+            state.app_log = None;
+            state.app_log_error = None;
+            load_log_task()
+        }
+    }
+}
+
+fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
+    use input_engine::combos::ComboStep;
+    match msg {
+        CombosMessage::Select(idx) => {
+            state.combo_selected = Some(idx);
+            Task::none()
+        }
+        CombosMessage::AddCombo => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            let mut new_idx = 0usize;
+            draft.edit(|p| {
+                let mut n = p.combos.len() + 1;
+                let mut name = format!("combo{n}");
+                while p.combos.iter().any(|c| c.name == name) {
+                    n += 1;
+                    name = format!("combo{n}");
+                }
+                new_idx = p.combos.len();
+                p.combos.push(input_engine::combos::Combo {
+                    name,
+                    steps: vec![
+                        ComboStep::PressKey {
+                            code: "KEY_R".into(),
+                        },
+                        ComboStep::Pause { ms: 100 },
+                        ComboStep::ReleaseKey {
+                            code: "KEY_R".into(),
+                        },
+                    ],
+                    repeat: 1,
+                });
+            });
+            state.combo_selected = Some(new_idx);
+            Task::none()
+        }
+        CombosMessage::Delete(idx) => {
+            let Some((name, used)) = state.draft.as_ref().and_then(|d| {
+                let p = d.current();
+                let c = p.combos.get(idx)?;
+                let used = p
+                    .layers
+                    .iter()
+                    .flat_map(|l| l.map.values())
+                    .any(|a| matches!(a, Action::Combo { name: n } if n == &c.name));
+                Some((c.name.clone(), used))
+            }) else {
+                return Task::none();
+            };
+            if used {
+                push_toast(
+                    state,
+                    format!(
+                        "комбо {name} используется в раскладке — сначала уберите действие Combo"
+                    ),
+                );
+                return Task::none();
+            }
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| {
+                    if idx < p.combos.len() {
+                        p.combos.remove(idx);
+                    }
+                });
+            }
+            if state.combo_selected == Some(idx) {
+                state.combo_selected = None;
+            }
+            Task::none()
+        }
+        CombosMessage::NameChanged(idx, s) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(combo) = p.combos.get_mut(idx) {
+                    let old = combo.name.clone();
+                    combo.name = s.clone();
+                    for layer in &mut p.layers {
+                        for action in layer.map.values_mut() {
+                            if let Action::Combo { name } = action {
+                                if *name == old {
+                                    *name = s.clone();
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            Task::none()
+        }
+        CombosMessage::RepeatChanged(idx, v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(c) = p.combos.get_mut(idx) {
+                    c.repeat = v.min(1000);
+                }
+            });
+            Task::none()
+        }
+        CombosMessage::AddStep(idx, kind) => {
+            let step = combos::default_step(kind);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(c) = p.combos.get_mut(idx) {
+                    c.steps.push(step);
+                }
+            });
+            Task::none()
+        }
+        CombosMessage::DeleteStep(idx, j) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(c) = p.combos.get_mut(idx) {
+                    if j < c.steps.len() {
+                        c.steps.remove(j);
+                    }
+                }
+            });
+            Task::none()
+        }
+        CombosMessage::MoveStepUp(idx, j) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(c) = p.combos.get_mut(idx) {
+                    if j > 0 && j < c.steps.len() {
+                        c.steps.swap(j - 1, j);
+                    }
+                }
+            });
+            Task::none()
+        }
+        CombosMessage::MoveStepDown(idx, j) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(c) = p.combos.get_mut(idx) {
+                    if j + 1 < c.steps.len() {
+                        c.steps.swap(j, j + 1);
+                    }
+                }
+            });
+            Task::none()
+        }
+        CombosMessage::StepTargetChanged(idx, j, s) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(step) = p.combos.get_mut(idx).and_then(|c| c.steps.get_mut(j)) {
+                    match step {
+                        ComboStep::PressButton { code }
+                        | ComboStep::ReleaseButton { code }
+                        | ComboStep::PressKey { code }
+                        | ComboStep::ReleaseKey { code } => *code = s,
+                        ComboStep::PressMouse { button } | ComboStep::ReleaseMouse { button } => {
+                            *button = s
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            Task::none()
+        }
+        CombosMessage::StepNumberChanged(idx, j, v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(step) = p.combos.get_mut(idx).and_then(|c| c.steps.get_mut(j)) {
+                    match step {
+                        ComboStep::Pause { ms } => *ms = v.min(60_000),
+                        ComboStep::Rumble { duration_ms, .. } => *duration_ms = v.min(10_000),
+                        _ => {}
+                    }
+                }
+            });
+            Task::none()
+        }
+    }
+}
+
+fn update_device(state: &mut FlyStation, msg: DeviceMessage) -> Task<Message> {
+    match msg {
+        DeviceMessage::RefreshLed => {
+            state.led_summary = None;
+            state.led_error = None;
+            led_task(true)
+        }
+        DeviceMessage::RefreshDevice => {
+            state.device_summary = None;
+            state.device_error = None;
+            device_config_task(true)
+        }
+        DeviceMessage::ColorChanged(s) => {
+            state.led_color_text = s;
+            Task::none()
+        }
+        DeviceMessage::BrightnessChanged(v) => {
+            state.led_brightness = v.clamp(0.0, 100.0);
+            Task::none()
+        }
+        DeviceMessage::SpeedChanged(v) => {
+            state.led_speed = v.clamp(0.0, 100.0);
+            Task::none()
+        }
+        DeviceMessage::ApplySteady => match device::parse_hex_color(&state.led_color_text) {
+            Ok(rgb) => {
+                state.device_busy = true;
+                let brightness = state.led_brightness as u8;
+                Task::perform(
+                    ipc_client::set_led_steady(rgb, Some(brightness)),
+                    Message::LedWriteDone,
+                )
+            }
+            Err(e) => {
+                push_toast(state, format!("цвет не задан: {e}"));
+                Task::none()
+            }
+        },
+        DeviceMessage::ApplyStreamlined => {
+            state.device_busy = true;
+            let speed = state.led_speed as u8;
+            let brightness = state.led_brightness as u8;
+            Task::perform(
+                ipc_client::set_led_streamlined(speed, Some(brightness)),
+                Message::LedWriteDone,
+            )
+        }
+    }
+}
+
+fn update_motion(state: &mut FlyStation, msg: MotionMessage) -> Task<Message> {
+    match msg {
+        MotionMessage::Save => {
+            if let Some(draft) = &state.draft {
+                return match draft.current().to_toml() {
+                    Ok(toml) => {
+                        state.apply_after_save = true;
+                        save_profile_task(toml)
+                    }
+                    Err(e) => {
+                        push_toast(state, format!("не удалось сериализовать профиль: {e}"));
+                        Task::none()
+                    }
+                };
+            }
+            if let Some(settings) = state.motion.clone() {
+                return save_task(settings, "настройки применены и сохранены в профиль".into());
+            }
+            Task::none()
+        }
+        MotionMessage::ResetVader4Pro => {
+            if state.draft.is_some() {
+                if let Some(draft) = &mut state.draft {
+                    draft.edit(|p| {
+                        p.gyro.invert_x = true;
+                        p.gyro.invert_y = true;
+                        p.gyro.sensitivity_x = 6.0;
+                        p.gyro.sensitivity_y = 6.0;
+                    });
+                }
+                sync_motion_from_draft(state);
+                push_toast(
+                    state,
+                    "сброшено к значениям Vader 4 Pro в черновике — примените изменения".into(),
+                );
+                return Task::none();
+            }
+            if let Some(mut settings) = state.motion.clone() {
+                settings.gyro.invert_x = true;
+                settings.gyro.invert_y = true;
+                settings.gyro.sensitivity_x = 6.0;
+                settings.gyro.sensitivity_y = 6.0;
+                return save_task(settings, "сброшено к значениям Vader 4 Pro".into());
+            }
+            Task::none()
+        }
+        other => {
+            let msg_for_draft = other.clone();
+            let FlyStation {
+                motion,
+                mouse_sensitivity_text,
+                decay_text,
+                ..
+            } = state;
+            if let Some(m) = motion {
+                apply_motion_message(m, mouse_sensitivity_text, decay_text, other);
+            }
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|profile| {
+                    let mut settings = MotionSettings::from(&*profile);
+                    apply_motion_to_settings(&mut settings, msg_for_draft);
+                    profile.gyro = settings.gyro;
+                    profile.stick_to_mouse = settings.stick_to_mouse;
+                    profile.mouse_to_stick = settings.mouse_to_stick;
+                });
+            }
+            Task::none()
+        }
+    }
+}
+
+/// Применить сообщение страницы движения к MotionSettings без
+/// текстовых полей ввода (для черновика профиля).
+fn apply_motion_to_settings(m: &mut MotionSettings, msg: MotionMessage) {
+    match msg {
+        MotionMessage::GyroEnabled(v) => m.gyro.enabled = v,
+        MotionMessage::GyroInvertX(v) => m.gyro.invert_x = v,
+        MotionMessage::GyroInvertY(v) => m.gyro.invert_y = v,
+        MotionMessage::GyroSensitivityX(v) => m.gyro.sensitivity_x = v,
+        MotionMessage::GyroSensitivityY(v) => m.gyro.sensitivity_y = v,
+        MotionMessage::GyroDeadzone(v) => m.gyro.deadzone_dps = v,
+        MotionMessage::GyroSmoothing(v) => m.gyro.smoothing = v,
+        MotionMessage::StickMouseEnabled(v) => m.stick_to_mouse.enabled = v,
+        MotionMessage::StickMouseInvertX(v) => m.stick_to_mouse.invert_x = v,
+        MotionMessage::StickMouseInvertY(v) => m.stick_to_mouse.invert_y = v,
+        MotionMessage::StickMouseSensitivityX(v) => m.stick_to_mouse.sensitivity_x = v,
+        MotionMessage::StickMouseSensitivityY(v) => m.stick_to_mouse.sensitivity_y = v,
+        MotionMessage::StickMouseDeadzone(v) => m.stick_to_mouse.deadzone = v,
+        MotionMessage::MouseStickEnabled(v) => m.mouse_to_stick.enabled = v,
+        MotionMessage::MouseStickInvertX(v) => m.mouse_to_stick.invert_x = v,
+        MotionMessage::MouseStickInvertY(v) => m.mouse_to_stick.invert_y = v,
+        MotionMessage::MouseStickSensitivity(s) => {
+            if let Ok(v) = s.parse::<f32>() {
+                m.mouse_to_stick.sensitivity = v;
+            }
+        }
+        MotionMessage::MouseStickDecay(s) => {
+            if let Ok(v) = s.parse::<u64>() {
+                m.mouse_to_stick.decay_ms = v;
+            }
+        }
+        MotionMessage::Save | MotionMessage::ResetVader4Pro => {}
+    }
+}
+
+fn apply_motion_message(
+    m: &mut MotionSettings,
+    mouse_sensitivity_text: &mut String,
+    decay_text: &mut String,
+    msg: MotionMessage,
+) {
+    match msg {
+        MotionMessage::GyroEnabled(v) => m.gyro.enabled = v,
+        MotionMessage::GyroInvertX(v) => m.gyro.invert_x = v,
+        MotionMessage::GyroInvertY(v) => m.gyro.invert_y = v,
+        MotionMessage::GyroSensitivityX(v) => m.gyro.sensitivity_x = v,
+        MotionMessage::GyroSensitivityY(v) => m.gyro.sensitivity_y = v,
+        MotionMessage::GyroDeadzone(v) => m.gyro.deadzone_dps = v,
+        MotionMessage::GyroSmoothing(v) => m.gyro.smoothing = v,
+        MotionMessage::StickMouseEnabled(v) => m.stick_to_mouse.enabled = v,
+        MotionMessage::StickMouseInvertX(v) => m.stick_to_mouse.invert_x = v,
+        MotionMessage::StickMouseInvertY(v) => m.stick_to_mouse.invert_y = v,
+        MotionMessage::StickMouseSensitivityX(v) => m.stick_to_mouse.sensitivity_x = v,
+        MotionMessage::StickMouseSensitivityY(v) => m.stick_to_mouse.sensitivity_y = v,
+        MotionMessage::StickMouseDeadzone(v) => m.stick_to_mouse.deadzone = v,
+        MotionMessage::MouseStickEnabled(v) => m.mouse_to_stick.enabled = v,
+        MotionMessage::MouseStickInvertX(v) => m.mouse_to_stick.invert_x = v,
+        MotionMessage::MouseStickInvertY(v) => m.mouse_to_stick.invert_y = v,
+        MotionMessage::MouseStickSensitivity(s) => {
+            *mouse_sensitivity_text = s.clone();
+            if let Ok(v) = s.parse::<f32>() {
+                m.mouse_to_stick.sensitivity = v;
+            }
+        }
+        MotionMessage::MouseStickDecay(s) => {
+            *decay_text = s.clone();
+            if let Ok(v) = s.parse::<u64>() {
+                m.mouse_to_stick.decay_ms = v;
+            }
+        }
+        MotionMessage::Save | MotionMessage::ResetVader4Pro => {}
+    }
+}
+
+pub fn view(state: &FlyStation) -> Element<'_, Message> {
+    let nav = column![
+        text("FlyStation").size(24),
+        button("Обзор").on_press(Message::Navigate(Page::Overview)),
+        button("Профили").on_press(Message::Navigate(Page::Profiles)),
+        button("Раскладка").on_press(Message::Navigate(Page::Layout)),
+        button("Стики и триггеры").on_press(Message::Navigate(Page::Analog)),
+        button("Gyro и мышь").on_press(Message::Navigate(Page::Motion)),
+        button("Подсветка и устройство").on_press(Message::Navigate(Page::Device)),
+        button("Комбо").on_press(Message::Navigate(Page::Combos)),
+        button("Настройки").on_press(Message::Navigate(Page::Settings)),
+    ]
+    .spacing(8)
+    .padding(16)
+    .width(Length::Fixed(200.0));
+    let status_bar = status_bar(state);
+    let diagnostics = diagnostics_text(state);
+    let page_content: Element<'_, Message> = match state.page {
+        Page::Overview => overview::view(
+            state.status.as_ref(),
+            state.error.as_deref(),
+            state.profile_name.as_deref(),
+            state.device_info.as_ref(),
+            state.live_state.as_ref(),
+            state.live_error.as_deref(),
+        ),
+        Page::Profiles => {
+            let mut col = column![profiles::view(
+                &state.profiles,
+                state.profile_name.as_deref(),
+                &state.new_profile_name,
+                state.confirm_delete.as_deref(),
+                &state.export_path,
+                &state.import_path,
+            )
+            .map(Message::Profiles)];
+            if let Some(err) = &state.profiles_error {
+                col = col.push(text(format!("ошибка списка профилей: {err}")));
+            }
+            col.into()
+        }
+        Page::Layout => match &state.draft {
+            Some(draft) => {
+                let profile = draft.current();
+                let layer_name = state.layout_layer.clone().unwrap_or_else(|| {
+                    profile
+                        .layers
+                        .first()
+                        .map(|l| l.name.clone())
+                        .unwrap_or_else(|| "base".to_string())
+                });
+                let pressed: Vec<String> = state
+                    .live_state
+                    .as_ref()
+                    .map(|s| s.buttons.clone())
+                    .unwrap_or_default();
+                layout::view(
+                    profile,
+                    state.layout_selected.as_deref(),
+                    layer_name,
+                    &state.layout_search,
+                    &state.layout_new_layer,
+                    state.layout_view,
+                    pressed,
+                )
+                .map(Message::Layout)
+            }
+            None => column![
+                text("Раскладка").size(20),
+                text(
+                    state
+                        .draft_error
+                        .clone()
+                        .unwrap_or_else(|| "профиль загружается…".to_string())
+                ),
+                button("Обновить").on_press(Message::Refresh),
+            ]
+            .spacing(8)
+            .into(),
+        },
+        Page::Analog => match &state.draft {
+            Some(draft) => analog::view(
+                draft.current(),
+                state.analog_control,
+                state.live_state.as_ref(),
+            )
+            .map(Message::Analog),
+            None => column![
+                text("Стики и триггеры").size(20),
+                text(
+                    state
+                        .draft_error
+                        .clone()
+                        .unwrap_or_else(|| "профиль загружается…".to_string())
+                ),
+                button("Обновить").on_press(Message::Refresh),
+            ]
+            .spacing(8)
+            .into(),
+        },
+        Page::Device => device::view(device::DeviceViewState {
+            led_summary: state.led_summary.as_deref(),
+            led_error: state.led_error.as_deref(),
+            device_summary: state.device_summary.as_deref(),
+            device_error: state.device_error.as_deref(),
+            color_text: &state.led_color_text,
+            brightness: state.led_brightness,
+            speed: state.led_speed,
+            busy: state.device_busy,
+        })
+        .map(Message::Device),
+        Page::Combos => match &state.draft {
+            Some(draft) => combos::view(draft.current(), state.combo_selected).map(Message::Combos),
+            None => column![
+                text("Комбо").size(20),
+                text(
+                    state
+                        .draft_error
+                        .clone()
+                        .unwrap_or_else(|| "профиль загружается…".to_string())
+                ),
+                button("Обновить").on_press(Message::Refresh)
+            ]
+            .spacing(8)
+            .into(),
+        },
+        Page::Settings => settings_page::view(
+            &state.app_settings,
+            diagnostics,
+            state.app_log.as_deref(),
+            state.app_log_error.as_deref(),
+        )
+        .map(Message::Settings),
+        Page::Motion => match &state.motion {
+            Some(m) => motion::view(m, &state.mouse_sensitivity_text, &state.decay_text)
+                .map(Message::Motion),
+            None => column![
+                text("Gyro и мышь").size(20),
+                text(
+                    state
+                        .motion_error
+                        .clone()
+                        .unwrap_or_else(|| "настройки недоступны — примените профиль".to_string())
+                ),
+                button("Обновить").on_press(Message::Refresh),
+            ]
+            .spacing(8)
+            .into(),
+        },
+    };
+    let mut main_col = column![status_bar, page_content].spacing(12).padding(16);
+    if state.page == Page::Motion {
+        if let Some(msg) = &state.saved {
+            main_col = main_col.push(text(msg.clone()));
+        }
+        if state.motion.is_some() {
+            if let Some(err) = &state.motion_error {
+                main_col = main_col.push(text(format!("ошибка: {err}")));
+            }
+        }
+    }
+    main_col = main_col.push(draft_bar(state));
+    main_col = main_col.push(toasts_view(state));
+    row![
+        nav,
+        scrollable(main_col)
+            .width(Length::Fill)
+            .height(Length::Fill)
+    ]
+    .into()
+}
+
+/// Sticky-панель черновика: статус dirty, Apply / Save / Revert,
+/// Undo / Redo. Показывается всегда, чтобы пользователь видел,
+/// сохранён ли профиль, даже на странице обзора.
+fn draft_bar(state: &FlyStation) -> Element<'_, Message> {
+    match &state.draft {
+        Some(draft) => {
+            let status = if draft.is_dirty() {
+                "есть несохранённые изменения".to_string()
+            } else {
+                "все изменения сохранены".to_string()
+            };
+            let mut apply_btn = button("Применить в демоне");
+            if draft.is_dirty() {
+                apply_btn = apply_btn.on_press(Message::DraftApply);
+            }
+            let mut save_btn = button("Сохранить в файл");
+            if draft.is_dirty() {
+                save_btn = save_btn.on_press(Message::DraftSave);
+            }
+            let mut revert_btn = button("Отменить изменения");
+            if draft.is_dirty() {
+                revert_btn = revert_btn.on_press(Message::DraftRevert);
+            }
+            let mut undo_btn = button("Отменить (шаг)");
+            if draft.can_undo() {
+                undo_btn = undo_btn.on_press(Message::DraftUndo);
+            }
+            let mut redo_btn = button("Вернуть (шаг)");
+            if draft.can_redo() {
+                redo_btn = redo_btn.on_press(Message::DraftRedo);
+            }
+            row![
+                text(status),
+                apply_btn,
+                save_btn,
+                revert_btn,
+                undo_btn,
+                redo_btn,
+            ]
+            .spacing(8)
+            .into()
+        }
+        None => {
+            let msg = state
+                .draft_error
+                .clone()
+                .unwrap_or_else(|| "черновик профиля загружается…".to_string());
+            text(msg).into()
+        }
+    }
+}
+
+fn toasts_view(state: &FlyStation) -> Element<'_, Message> {
+    let mut col = column![].spacing(4);
+    for (i, toast) in state.toasts.iter().enumerate() {
+        col = col.push(
+            row![
+                text(toast.clone()),
+                button("×").on_press(Message::DismissToast(i)),
+            ]
+            .spacing(8),
+        );
+    }
+    col.into()
+}
+
+fn status_bar(state: &FlyStation) -> Element<'_, Message> {
+    let daemon = match &state.status {
+        Some(s) => format!(
+            "демон: работает (pid {})  устройство: {}",
+            s.pid,
+            if s.device_connected {
+                "подключено"
+            } else {
+                "нет"
+            }
+        ),
+        None => state
+            .error
+            .clone()
+            .unwrap_or_else(|| "демон недоступен".to_string()),
+    };
+    let profile = format!(
+        "профиль: {}",
+        state.profile_name.as_deref().unwrap_or("не применён")
+    );
+    column![text(daemon), text(profile)].spacing(4).into()
+}

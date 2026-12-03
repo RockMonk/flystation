@@ -1,0 +1,225 @@
+//! Асинхронные IPC-вызовы для UI. flystation_ipc::request — синхронный
+//! Unix-сокет с таймаутом; вызываем его только внутри Task::perform,
+//! никогда из update/view, чтобы не блокировать интерфейс.
+
+use flystation_ipc::{DaemonStatus, DeviceInfo, LiveState, MotionSettings, Request, Response};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Default)]
+pub struct DaemonSnapshot {
+    pub status: Option<DaemonStatus>,
+    pub error: Option<String>,
+    pub profile_name: Option<String>,
+    pub device_info: Option<DeviceInfo>,
+    pub live_state: Option<LiveState>,
+    pub live_error: Option<String>,
+}
+
+fn req(request: &Request, timeout: Duration) -> Result<Response, String> {
+    flystation_ipc::request(request, timeout).map_err(|e| format!("демон недоступен: {e}"))
+}
+
+pub async fn load_snapshot() -> DaemonSnapshot {
+    let timeout = Duration::from_millis(500);
+    let mut snap = DaemonSnapshot::default();
+    match req(&Request::Status, timeout) {
+        Ok(resp) if resp.ok => snap.status = resp.status,
+        Ok(resp) => {
+            snap.error = Some(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into()));
+            return snap;
+        }
+        Err(e) => {
+            snap.error = Some(e);
+            return snap;
+        }
+    }
+    if let Ok(resp) = req(&Request::CurrentProfile, timeout) {
+        if resp.ok {
+            snap.profile_name = resp.profile_name;
+        }
+    }
+    if let Ok(resp) = req(&Request::DeviceInfo, timeout) {
+        if resp.ok {
+            snap.device_info = resp.device_info;
+        }
+    }
+    match req(&Request::GetLiveState, timeout) {
+        Ok(resp) if resp.ok => snap.live_state = resp.live_state,
+        Ok(resp) => snap.live_error = resp.error,
+        Err(e) => snap.live_error = Some(e),
+    }
+    snap
+}
+
+pub async fn load_live_state() -> Result<LiveState, String> {
+    match req(&Request::GetLiveState, Duration::from_millis(200)) {
+        Ok(resp) if resp.ok => resp
+            .live_state
+            .ok_or_else(|| "демон не вернул живое состояние".to_string()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "живое состояние недоступно".into())),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn load_motion() -> Result<MotionSettings, String> {
+    match req(&Request::GetMotionSettings, Duration::from_millis(500)) {
+        Ok(resp) if resp.ok => resp
+            .motion_settings
+            .ok_or_else(|| "демон не вернул настройки".to_string()),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into())),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn save_motion(settings: MotionSettings) -> Result<MotionSettings, String> {
+    match req(
+        &Request::SetMotionSettings {
+            settings: settings.clone(),
+        },
+        Duration::from_secs(2),
+    ) {
+        Ok(resp) if resp.ok => Ok(resp.motion_settings.unwrap_or(settings)),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "демон отклонил настройки".into())),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn load_profile() -> Result<(String, String), String> {
+    match req(&Request::GetProfile, Duration::from_millis(500)) {
+        Ok(resp) if resp.ok => match (resp.profile_name, resp.profile_toml) {
+            (Some(name), Some(toml)) => Ok((name, toml)),
+            _ => Err("демон не вернул полный профиль".to_string()),
+        },
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into())),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn apply_profile(toml: String) -> Result<String, String> {
+    match req(&Request::ApplyProfile { toml }, Duration::from_secs(2)) {
+        Ok(resp) if resp.ok => resp
+            .profile_name
+            .ok_or_else(|| "демон не вернул имя применённого профиля".to_string()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "демон отклонил профиль".into())),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn save_profile_file(toml: String) -> Result<String, String> {
+    match req(&Request::SaveProfile { toml }, Duration::from_secs(2)) {
+        Ok(resp) if resp.ok => resp
+            .profile_name
+            .ok_or_else(|| "демон не вернул имя сохранённого профиля".to_string()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "демон отклонил сохранение профиля".into())),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn list_profiles() -> Result<Vec<String>, String> {
+    match req(&Request::ListProfiles, Duration::from_millis(500)) {
+        Ok(resp) if resp.ok => resp
+            .profiles
+            .ok_or_else(|| "демон не вернул список профилей".to_string()),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into())),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn load_named_profile(name: String) -> Result<(String, String), String> {
+    match req(
+        &Request::GetNamedProfile { name },
+        Duration::from_millis(500),
+    ) {
+        Ok(resp) if resp.ok => match (resp.profile_name, resp.profile_toml) {
+            (Some(name), Some(toml)) => Ok((name, toml)),
+            _ => Err("демон не вернул полный профиль".to_string()),
+        },
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into())),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn export_profile_file(path: String, toml: String) -> Result<String, String> {
+    std::fs::write(&path, toml).map_err(|e| format!("не удалось записать файл экспорта: {e}"))?;
+    Ok(path)
+}
+
+pub async fn import_profile_file(path: String) -> Result<(String, String), String> {
+    let toml = std::fs::read_to_string(&path)
+        .map_err(|e| format!("не удалось прочитать файл импорта: {e}"))?;
+    let profile = input_engine::profile::Profile::from_toml(&toml)
+        .map_err(|e| format!("неверный профиль в файле: {e}"))?;
+    profile.validate()?;
+    Ok((profile.name, toml))
+}
+
+pub async fn delete_profile(name: String) -> Result<(), String> {
+    match req(&Request::DeleteProfile { name }, Duration::from_secs(2)) {
+        Ok(resp) if resp.ok => Ok(()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "демон отклонил удаление профиля".into())),
+        Err(e) => Err(e),
+    }
+}
+
+/// LED-конфиг устройства: демон ставит чтение в очередь сессии,
+/// поэтому при первом вызове может прийти ошибка «читается» —
+/// вызывающий код повторяет запрос через секунду.
+pub async fn load_led_config(force: bool) -> Result<String, String> {
+    match req(&Request::GetLedConfig { force }, Duration::from_secs(2)) {
+        Ok(resp) if resp.ok => resp
+            .led_summary
+            .ok_or_else(|| "демон не вернул LED-конфиг".to_string()),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into())),
+        Err(e) => Err(e),
+    }
+}
+
+/// Основной конфиг устройства (только чтение, сводка от демона).
+pub async fn load_device_config(force: bool) -> Result<String, String> {
+    match req(&Request::GetDeviceConfig { force }, Duration::from_secs(2)) {
+        Ok(resp) if resp.ok => resp
+            .device_summary
+            .ok_or_else(|| "демон не вернул конфиг устройства".to_string()),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into())),
+        Err(e) => Err(e),
+    }
+}
+
+/// Поставить запись LED steady в очередь демона (safety-модель:
+/// бэкап → запись → read-back → откат при несовпадении).
+pub async fn set_led_steady(rgb: [u8; 3], brightness: Option<u8>) -> Result<(), String> {
+    match req(
+        &Request::SetLedSteady { rgb, brightness },
+        Duration::from_secs(2),
+    ) {
+        Ok(resp) if resp.ok => Ok(()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "демон отклонил запись LED".into())),
+        Err(e) => Err(e),
+    }
+}
+
+/// Поставить запись LED streamlined в очередь демона.
+pub async fn set_led_streamlined(speed: u8, brightness: Option<u8>) -> Result<(), String> {
+    match req(
+        &Request::SetLedStreamlined { speed, brightness },
+        Duration::from_secs(2),
+    ) {
+        Ok(resp) if resp.ok => Ok(()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "демон отклонил запись LED".into())),
+        Err(e) => Err(e),
+    }
+}
