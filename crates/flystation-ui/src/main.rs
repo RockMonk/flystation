@@ -8,6 +8,7 @@
 mod app;
 mod draft;
 mod ipc_client;
+mod keymap;
 mod pages;
 mod widgets;
 

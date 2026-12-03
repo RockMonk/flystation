@@ -5,7 +5,7 @@
 //! только отображает профиль и шлёт LayoutMessage.
 
 use crate::widgets::pad_diagram::{PadDiagram, PadView};
-use iced::widget::{button, canvas, column, row, slider, text, text_input};
+use iced::widget::{button, canvas, column, pick_list, row, slider, text, text_input};
 use iced::{Element, Length};
 use input_engine::activators::ActivatorKind;
 use input_engine::engine::ALL_BUTTONS;
@@ -63,6 +63,50 @@ pub fn activator_label(kind: ActivatorKind) -> &'static str {
     }
 }
 
+/// Кнопки мыши, которые принимает движок (`platform::parse_mouse_button`).
+pub const MOUSE_BUTTONS: [&str; 5] = [
+    "BTN_LEFT",
+    "BTN_RIGHT",
+    "BTN_MIDDLE",
+    "BTN_SIDE",
+    "BTN_EXTRA",
+];
+
+/// evdev-имя кнопки пада → короткое имя для выпадающего списка.
+pub fn short_button_name(code: &str) -> &str {
+    match code {
+        "BTN_SOUTH" => "A",
+        "BTN_EAST" => "B",
+        "BTN_WEST" => "X",
+        "BTN_NORTH" => "Y",
+        "BTN_TL" => "LB",
+        "BTN_TR" => "RB",
+        "BTN_THUMBL" => "LS",
+        "BTN_THUMBR" => "RS",
+        "BTN_START" => "START",
+        "BTN_SELECT" => "BACK",
+        "BTN_MODE" => "GUIDE",
+        "BTN_TRIGGER_HAPPY1" => "M1",
+        "BTN_TRIGGER_HAPPY2" => "M2",
+        "BTN_TRIGGER_HAPPY3" => "M3",
+        "BTN_TRIGGER_HAPPY4" => "M4",
+        "BTN_TRIGGER_HAPPY5" => "C",
+        "BTN_TRIGGER_HAPPY6" => "Z",
+        "BTN_TL2" | "LT_DIGITAL" => "LT",
+        "BTN_TR2" | "RT_DIGITAL" => "RT",
+        other => other,
+    }
+}
+
+/// Варианты списка с текущим значением, даже если оно не входит
+/// в стандартный набор (например, незнакомый код из старого профиля).
+pub(crate) fn options_with_current(mut options: Vec<String>, current: &str) -> Vec<String> {
+    if !options.iter().any(|o| o == current) {
+        options.push(current.to_string());
+    }
+    options
+}
+
 #[derive(Debug, Clone)]
 pub enum LayoutMessage {
     SelectButton(String),
@@ -71,6 +115,9 @@ pub enum LayoutMessage {
     SetView(PadView),
     SetActionKind(ActionKindChoice),
     TargetChanged(String),
+    StartKeyCapture,
+    CancelKeyCapture,
+    KeyCaptured(String),
     TurboRateChanged(f32),
     ActivatorKind(ActivatorKind),
     ActivatorWindow(f32),
@@ -90,7 +137,7 @@ pub fn action_label(action: &Action) -> String {
         Action::MouseButton { button } => format!("мышь {button}"),
         Action::Turbo { code, rate_hz } => format!("turbo {code} {rate_hz} Гц"),
         Action::Toggle { code } => format!("toggle {code}"),
-        Action::Shift { layer } => format!("shift → {layer}"),
+        Action::Shift { layer } => format!("shift на слой {layer}"),
         Action::Combo { name } => format!("комбо {name}"),
     }
 }
@@ -161,6 +208,7 @@ pub fn find_conflicts(profile: &Profile, layer: &Layer) -> Vec<String> {
     warnings
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn view<'a>(
     profile: &'a Profile,
     selected: Option<&'a str>,
@@ -169,6 +217,7 @@ pub fn view<'a>(
     new_layer_name: &'a str,
     pad_view: PadView,
     pressed: Vec<String>,
+    capturing: bool,
 ) -> Element<'a, LayoutMessage> {
     let layer_name = layer_name.as_str();
     let layer = profile
@@ -180,13 +229,13 @@ pub fn view<'a>(
     col = col.push(
         row![
             button(if pad_view == PadView::Top {
-                "Вид сверху ✓"
+                "Вид сверху (выбран)"
             } else {
                 "Вид сверху"
             })
             .on_press(LayoutMessage::SetView(PadView::Top)),
             button(if pad_view == PadView::Back {
-                "Вид сзади (M1–M4) ✓"
+                "Вид сзади (M1–M4) (выбран)"
             } else {
                 "Вид сзади (M1–M4)"
             })
@@ -207,14 +256,14 @@ pub fn view<'a>(
     let mut layers_row = row![text("Слой:")].spacing(8);
     for l in &profile.layers {
         let label = if l.name == layer_name {
-            format!("{} ✓", l.name)
+            format!("{} (выбран)", l.name)
         } else {
             l.name.clone()
         };
         layers_row = layers_row
             .push(button(text(label)).on_press(LayoutMessage::SelectLayer(l.name.clone())));
     }
-    col = col.push(layers_row);
+    col = col.push(layers_row.wrap());
     col = col.push(
         row![
             text_input("имя нового слоя", new_layer_name)
@@ -246,27 +295,102 @@ pub fn view<'a>(
                 ActionKindChoice::Combo,
             ] {
                 let label = if kind == k {
-                    format!("{} ✓", k.label())
+                    format!("{} (выбрано)", k.label())
                 } else {
                     k.label().to_string()
                 };
                 kind_row =
                     kind_row.push(button(text(label)).on_press(LayoutMessage::SetActionKind(k)));
             }
-            col = col.push(kind_row);
+            col = col.push(kind_row.wrap());
             if let Some(action) = action {
                 col = col.push(text(format!("Текущее: {}", action_label(action))));
-                col = col.push(
-                    row![
-                        text("Цель:"),
-                        text_input(
-                            "KEY_A / BTN_SOUTH / имя слоя / имя комбо",
-                            &action_target(action)
-                        )
-                        .on_input(LayoutMessage::TargetChanged),
-                    ]
-                    .spacing(8),
-                );
+                let target = action_target(action);
+                match action {
+                    Action::Button { .. } | Action::Turbo { .. } | Action::Toggle { .. } => {
+                        let options = options_with_current(
+                            ALL_BUTTONS.iter().map(|(n, _)| n.to_string()).collect(),
+                            short_button_name(&target),
+                        );
+                        col = col.push(
+                            row![
+                                text("Кнопка пада:"),
+                                pick_list(
+                                    options,
+                                    Some(short_button_name(&target).to_string()),
+                                    LayoutMessage::TargetChanged
+                                ),
+                            ]
+                            .spacing(8),
+                        );
+                    }
+                    Action::Key { .. } => {
+                        let mut capture_row = row![
+                            text(format!("Клавиша: {target}")),
+                            button("Записать нажатием").on_press(LayoutMessage::StartKeyCapture),
+                        ]
+                        .spacing(8);
+                        if capturing {
+                            capture_row = capture_row
+                                .push(text("Нажмите нужную клавишу — Esc отменяет запись"));
+                            capture_row = capture_row.push(
+                                button("Отменить запись").on_press(LayoutMessage::CancelKeyCapture),
+                            );
+                        }
+                        col = col.push(capture_row.wrap());
+                    }
+                    Action::MouseButton { .. } => {
+                        let options = options_with_current(
+                            MOUSE_BUTTONS.iter().map(|s| s.to_string()).collect(),
+                            &target,
+                        );
+                        col = col.push(
+                            row![
+                                text("Кнопка мыши:"),
+                                pick_list(
+                                    options,
+                                    Some(target.clone()),
+                                    LayoutMessage::TargetChanged
+                                ),
+                            ]
+                            .spacing(8),
+                        );
+                    }
+                    Action::Shift { .. } => {
+                        let options = options_with_current(
+                            profile.layers.iter().map(|l| l.name.clone()).collect(),
+                            &target,
+                        );
+                        col = col.push(
+                            row![
+                                text("Слой:"),
+                                pick_list(
+                                    options,
+                                    Some(target.clone()),
+                                    LayoutMessage::TargetChanged
+                                ),
+                            ]
+                            .spacing(8),
+                        );
+                    }
+                    Action::Combo { .. } => {
+                        let options = options_with_current(
+                            profile.combos.iter().map(|c| c.name.clone()).collect(),
+                            &target,
+                        );
+                        col = col.push(
+                            row![
+                                text("Комбо:"),
+                                pick_list(
+                                    options,
+                                    Some(target.clone()),
+                                    LayoutMessage::TargetChanged
+                                ),
+                            ]
+                            .spacing(8),
+                        );
+                    }
+                }
                 if let Action::Turbo { rate_hz, .. } = action {
                     col = col.push(
                         row![
@@ -295,14 +419,14 @@ pub fn view<'a>(
                 ActivatorKind::Release,
             ] {
                 let label = if cfg.kind == k {
-                    format!("{} ✓", activator_label(k))
+                    format!("{} (выбран)", activator_label(k))
                 } else {
                     activator_label(k).to_string()
                 };
                 act_row =
                     act_row.push(button(text(label)).on_press(LayoutMessage::ActivatorKind(k)));
             }
-            col = col.push(act_row);
+            col = col.push(act_row.wrap());
             if cfg.kind == ActivatorKind::Single {
                 col = col.push(text(
                     "Single срабатывает после истечения окна: при отпускании + window_ms",
@@ -348,8 +472,11 @@ pub fn view<'a>(
         col = col.push(text("Выберите кнопку на схеме или в таблице ниже"));
     }
     col = col.push(text("Бинды").size(16));
-    col = col
-        .push(text_input("поиск: кнопка или цель", search).on_input(LayoutMessage::SearchChanged));
+    col = col.push(
+        text_input("поиск: кнопка или цель", search)
+            .id(iced::widget::text_input::Id::new("layout-search"))
+            .on_input(LayoutMessage::SearchChanged),
+    );
     let query = search.to_lowercase();
     for (name, _) in ALL_BUTTONS {
         if let Some(layer) = layer {
@@ -382,7 +509,7 @@ pub fn view<'a>(
         if !warnings.is_empty() {
             col = col.push(text("Предупреждения").size(16));
             for w in warnings {
-                col = col.push(text(format!("⚠ {w}")));
+                col = col.push(text(format!("Предупреждение: {w}")));
             }
         }
     }
@@ -392,6 +519,6 @@ pub fn view<'a>(
         presets_row = presets_row
             .push(button(preset).on_press(LayoutMessage::ApplyPreset(preset.to_string())));
     }
-    col = col.push(presets_row);
+    col = col.push(presets_row.wrap());
     col.into()
 }

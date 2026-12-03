@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=FlyStation
+GenericName=Gamepad Configuration
+Comment=Настройка Flydigi Vader 4 Pro: профили, раскладка, стики, гироскоп и подсветка
+Exec=flystation-ui
+Icon=input-gaming
+Terminal=false
+Categories=Utility;Game;Settings;
+Keywords=gamepad;controller;flydigi;vader;

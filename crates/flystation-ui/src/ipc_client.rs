@@ -195,14 +195,43 @@ pub async fn load_device_config(force: bool) -> Result<String, String> {
     }
 }
 
-/// Поставить запись LED steady в очередь демона (safety-модель:
-/// бэкап → запись → read-back → откат при несовпадении).
+/// Ожидание реального завершения записи LED в демоне.
+/// SetLed* в IPC отвечает сразу при постановке операции в очередь,
+/// а сама запись (бэкап, 50 пакетов, read-back) занимает секунды
+/// в сессии демона. До завершения GetLedConfig отдаёт ошибку
+/// «читается», после — готовую сводку при успехе или текст ошибки
+/// операции при провале (демон кладёт её в device_op_error).
+fn wait_led_write_done() -> Result<(), String> {
+    for _ in 0..120 {
+        std::thread::sleep(Duration::from_millis(500));
+        match req(
+            &Request::GetLedConfig { force: false },
+            Duration::from_secs(2),
+        ) {
+            Ok(resp) if resp.ok => return Ok(()),
+            Ok(resp) => {
+                let e = resp.error.unwrap_or_else(|| "демон ответил ошибкой".into());
+                if e.contains("читается") {
+                    continue;
+                }
+                return Err(e);
+            }
+            Err(_) => continue,
+        }
+    }
+    Err("превышено время ожидания записи LED (60 с)".into())
+}
+
+/// Запись LED steady через демона (safety-модель: бэкап → запись →
+/// read-back → откат при несовпадении). Возвращает Ok только после
+/// фактического завершения операции в сессии демона, а не после
+/// постановки в очередь.
 pub async fn set_led_steady(rgb: [u8; 3], brightness: Option<u8>) -> Result<(), String> {
     match req(
         &Request::SetLedSteady { rgb, brightness },
         Duration::from_secs(2),
     ) {
-        Ok(resp) if resp.ok => Ok(()),
+        Ok(resp) if resp.ok => wait_led_write_done(),
         Ok(resp) => Err(resp
             .error
             .unwrap_or_else(|| "демон отклонил запись LED".into())),
@@ -210,13 +239,14 @@ pub async fn set_led_steady(rgb: [u8; 3], brightness: Option<u8>) -> Result<(), 
     }
 }
 
-/// Поставить запись LED streamlined в очередь демона.
+/// Запись LED streamlined через демона; ожидание завершения —
+/// как в set_led_steady.
 pub async fn set_led_streamlined(speed: u8, brightness: Option<u8>) -> Result<(), String> {
     match req(
         &Request::SetLedStreamlined { speed, brightness },
         Duration::from_secs(2),
     ) {
-        Ok(resp) if resp.ok => Ok(()),
+        Ok(resp) if resp.ok => wait_led_write_done(),
         Ok(resp) => Err(resp
             .error
             .unwrap_or_else(|| "демон отклонил запись LED".into())),
