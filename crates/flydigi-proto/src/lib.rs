@@ -3,6 +3,7 @@
 //! Не содержит ОС-зависимостей: HID-доступ через `hidapi` (Linux/macOS/Windows).
 //! Точка расширения на новые геймпады — [`driver::DeviceDriver`] + реестр.
 
+pub mod config;
 pub mod discovery;
 pub mod driver;
 pub mod error;
