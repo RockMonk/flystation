@@ -218,7 +218,7 @@ pub fn view<'a>(
         AnalogControl::RightTrigger,
     ] {
         let label = if control == c {
-            format!("{} ✓", c.label())
+            format!("{} (выбран)", c.label())
         } else {
             c.label().to_string()
         };
@@ -243,7 +243,7 @@ pub fn view<'a>(
         CurveKindChoice::Custom,
     ] {
         let label = if kind == k {
-            format!("{} ✓", k.label())
+            format!("{} (выбрана)", k.label())
         } else {
             k.label().to_string()
         };
@@ -263,7 +263,7 @@ pub fn view<'a>(
         let mid = points.get(1).map(|p| p.1).unwrap_or(0.5);
         col = col.push(
             row![
-                text(format!("Средняя точка (0.5 → {mid:.2})")),
+                text(format!("Средняя точка (0.5: {mid:.2})")),
                 slider(0.0..=1.0, mid, AnalogMessage::CustomMidChanged).step(0.05_f32),
             ]
             .spacing(8),
@@ -347,7 +347,7 @@ pub fn view<'a>(
     let mut target_row = row![text("Цель gyro:")].spacing(8);
     for (target, label) in [(GyroTarget::Mouse, "мышь"), (GyroTarget::Stick, "стик")] {
         let text_label = if gyro.target == target {
-            format!("{label} ✓")
+            format!("{label} (выбрана)")
         } else {
             label.to_string()
         };
@@ -435,7 +435,7 @@ pub fn view<'a>(
         ]
         .spacing(8),
     );
-    col = col.push(text("Virtual gyro (стик → gyro для игр)").size(16));
+    col = col.push(text("Virtual gyro (стик в gyro для игр)").size(16));
     col = col.push(
         checkbox("Virtual gyro включён", gyro.virtual_gyro.enabled)
             .on_toggle(AnalogMessage::VirtualEnabled),
@@ -446,7 +446,7 @@ pub fn view<'a>(
         (VirtualGyroSource::RightStick, "правый стик"),
     ] {
         let text_label = if gyro.virtual_gyro.source == source {
-            format!("{label} ✓")
+            format!("{label} (выбран)")
         } else {
             label.to_string()
         };
@@ -479,7 +479,7 @@ pub fn view<'a>(
         .spacing(8),
     );
     col = col.push(text(
-        "Кривые устройства (stick-curve в конфиге пада) правятся через CLI `flystation-cli stick-curve` по safety-модели фазы 5 (бэкап → запись → read-back); здесь — кривые профиля движка.",
+        "Кривые устройства (stick-curve в конфиге пада) правятся через CLI `flystation-cli stick-curve` по safety-модели фазы 5: сначала бэкап, затем запись, затем read-back; здесь — кривые профиля движка.",
     ));
     col.into()
 }

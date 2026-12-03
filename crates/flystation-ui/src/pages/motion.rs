@@ -72,8 +72,8 @@ pub fn view<'a>(
                 .step(0.05_f32),
         ]
         .spacing(8),
-        text("Stick → мышь").size(16),
-        checkbox("Stick → мышь включён", m.stick_to_mouse.enabled)
+        text("Stick в мышь").size(16),
+        checkbox("Stick в мышь включён", m.stick_to_mouse.enabled)
             .on_toggle(MotionMessage::StickMouseEnabled),
         checkbox("Инверсия X", m.stick_to_mouse.invert_x)
             .on_toggle(MotionMessage::StickMouseInvertX),
@@ -115,8 +115,8 @@ pub fn view<'a>(
             .step(0.05_f32),
         ]
         .spacing(8),
-        text("Мышь → стик").size(16),
-        checkbox("Мышь → стик включён", m.mouse_to_stick.enabled)
+        text("Мышь в стик").size(16),
+        checkbox("Мышь в стик включён", m.mouse_to_stick.enabled)
             .on_toggle(MotionMessage::MouseStickEnabled),
         checkbox("Инверсия X", m.mouse_to_stick.invert_x)
             .on_toggle(MotionMessage::MouseStickInvertX),

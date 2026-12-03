@@ -10,6 +10,7 @@
 
 use crate::draft::ProfileDraft;
 use crate::ipc_client::{self, DaemonSnapshot};
+use crate::keymap;
 use crate::pages::analog::{self, AnalogControl, AnalogMessage, CurveKindChoice};
 use crate::pages::combos::{self, CombosMessage};
 use crate::pages::device::{self, DeviceMessage};
@@ -40,7 +41,6 @@ pub enum Page {
     Settings,
 }
 
-#[derive(Default)]
 pub struct FlyStation {
     page: Page,
     status: Option<DaemonStatus>,
@@ -69,6 +69,7 @@ pub struct FlyStation {
     layout_search: String,
     layout_new_layer: String,
     layout_view: PadView,
+    layout_key_capture: bool,
     analog_control: AnalogControl,
     led_summary: Option<String>,
     led_error: Option<String>,
@@ -83,6 +84,55 @@ pub struct FlyStation {
     app_settings_loaded: bool,
     app_log: Option<String>,
     app_log_error: Option<String>,
+}
+
+impl Default for FlyStation {
+    fn default() -> Self {
+        Self {
+            page: Page::default(),
+            status: None,
+            error: None,
+            profile_name: None,
+            device_info: None,
+            live_state: None,
+            live_error: None,
+            motion: None,
+            motion_error: None,
+            mouse_sensitivity_text: String::new(),
+            decay_text: String::new(),
+            saved: None,
+            draft: None,
+            draft_error: None,
+            apply_after_save: false,
+            toasts: Vec::new(),
+            profiles: Vec::new(),
+            profiles_error: None,
+            new_profile_name: String::new(),
+            confirm_delete: None,
+            export_path: String::new(),
+            import_path: String::new(),
+            layout_selected: None,
+            layout_layer: None,
+            layout_search: String::new(),
+            layout_new_layer: String::new(),
+            layout_view: PadView::default(),
+            layout_key_capture: false,
+            analog_control: AnalogControl::default(),
+            led_summary: None,
+            led_error: None,
+            device_summary: None,
+            device_error: None,
+            led_color_text: "FF0000".to_string(),
+            led_brightness: 100.0,
+            led_speed: 50.0,
+            device_busy: false,
+            combo_selected: None,
+            app_settings: AppSettings::default(),
+            app_settings_loaded: false,
+            app_log: None,
+            app_log_error: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +153,7 @@ pub enum Message {
     DraftRevert,
     DraftUndo,
     DraftRedo,
+    FocusLayoutSearch,
     ProfileApplied(Result<String, String>),
     ProfileSaved(Result<String, String>),
     DismissToast(usize),
@@ -143,13 +194,73 @@ pub fn theme(state: &FlyStation) -> iced::Theme {
 }
 
 pub fn subscription(state: &FlyStation) -> Subscription<Message> {
-    if state.app_settings.live_monitor {
+    let timers = if state.app_settings.live_monitor {
         Subscription::batch([
             iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
-            iced::time::every(Duration::from_millis(100)).map(|_| Message::LiveTick),
+            iced::time::every(Duration::from_millis(33)).map(|_| Message::LiveTick),
         ])
     } else {
         iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick)
+    };
+    // В режиме записи клавиши слушаем только её: иначе Ctrl+S/Ctrl+Z
+    // срабатывали бы как хоткеи вместо записи физической клавиши.
+    let keys = if state.layout_key_capture {
+        iced::event::listen_with(layout_key_event)
+    } else {
+        iced::event::listen_with(hotkey_event)
+    };
+    Subscription::batch([timers, keys])
+}
+
+/// Следующая нажатая клавиша записывается в действие «Клавиша».
+/// Esc отменяет запись, не меняя действие.
+fn layout_key_event(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    use iced::keyboard::key::{Code, Physical};
+    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { physical_key, .. }) = event
+    else {
+        return None;
+    };
+    if physical_key == Physical::Code(Code::Escape) {
+        return Some(Message::Layout(LayoutMessage::CancelKeyCapture));
+    }
+    let code = keymap::key_code(physical_key)?;
+    Some(Message::Layout(LayoutMessage::KeyCaptured(
+        code.to_string(),
+    )))
+}
+
+/// Ctrl+K — поиск по раскладке, Ctrl+S — сохранить профиль в файл,
+/// Ctrl+Z / Ctrl+Shift+Z — отмена / возврат шага черновика.
+/// Через `listen_with`: `on_key_press` срабатывает только для событий
+/// со статусом Ignored, поэтому фокус в поле ввода глушил хоткеи.
+/// Физические клавиши (Code::KeyK/KeyS/KeyZ) не зависят от раскладки.
+fn hotkey_event(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    use iced::keyboard::key::{Code, Physical};
+    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        physical_key,
+        modifiers,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    if !modifiers.control() || modifiers.alt() || modifiers.logo() {
+        return None;
+    }
+    match physical_key {
+        Physical::Code(Code::KeyK) => Some(Message::FocusLayoutSearch),
+        Physical::Code(Code::KeyS) => Some(Message::DraftSave),
+        Physical::Code(Code::KeyZ) if modifiers.shift() => Some(Message::DraftRedo),
+        Physical::Code(Code::KeyZ) => Some(Message::DraftUndo),
+        _ => None,
     }
 }
 
@@ -383,6 +494,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             ])
         }
         Message::Navigate(page) => {
+            state.layout_key_capture = false;
             state.page = page;
             if page == Page::Layout || page == Page::Analog {
                 if state.draft.is_none() && state.draft_error.is_none() {
@@ -556,6 +668,15 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::FocusLayoutSearch => {
+            state.page = Page::Layout;
+            let focus =
+                iced::widget::text_input::focus(iced::widget::text_input::Id::new("layout-search"));
+            if state.draft.is_none() && state.draft_error.is_none() {
+                return Task::batch([profile_task(), focus]);
+            }
+            focus
+        }
         Message::ProfileApplied(result) => {
             match result {
                 Ok(name) => {
@@ -658,7 +779,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     );
                     state.led_summary = None;
                     state.led_error = None;
-                    led_task(true)
+                    led_task(false)
                 }
                 Err(e) => {
                     push_toast(state, format!("запись LED не удалась: {e}"));
@@ -843,10 +964,12 @@ fn layout_layer_name(state: &FlyStation) -> String {
 fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
     match msg {
         LayoutMessage::SelectButton(name) => {
+            state.layout_key_capture = false;
             state.layout_selected = Some(name);
             Task::none()
         }
         LayoutMessage::SelectLayer(name) => {
+            state.layout_key_capture = false;
             state.layout_layer = Some(name);
             Task::none()
         }
@@ -863,6 +986,7 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
             Task::none()
         }
         LayoutMessage::SetActionKind(kind) => {
+            state.layout_key_capture = false;
             let Some(selected) = state.layout_selected.clone() else {
                 return Task::none();
             };
@@ -910,7 +1034,7 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
                     ActionKindChoice::Button => Action::Button {
                         code: match &existing {
                             Some(Action::Button { code }) => code.clone(),
-                            _ => "BTN_SOUTH".to_string(),
+                            _ => "A".to_string(),
                         },
                     },
                     ActionKindChoice::Key => Action::Key {
@@ -930,7 +1054,7 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
                             Some(Action::Turbo { code, .. }) | Some(Action::Button { code }) => {
                                 code.clone()
                             }
-                            _ => "BTN_SOUTH".to_string(),
+                            _ => "A".to_string(),
                         },
                         rate_hz: match &existing {
                             Some(Action::Turbo { rate_hz, .. }) => *rate_hz,
@@ -940,7 +1064,7 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
                     ActionKindChoice::Toggle => Action::Toggle {
                         code: match &existing {
                             Some(Action::Toggle { code }) => code.clone(),
-                            _ => "BTN_SOUTH".to_string(),
+                            _ => "A".to_string(),
                         },
                     },
                     ActionKindChoice::Shift => Action::Shift {
@@ -952,6 +1076,11 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
                 };
                 layer.map.insert(selected.clone(), action);
             });
+            // «Клавиша» сразу включает запись: пользователь нажимает
+            // физическую клавишу, а не вводит KEY_* вручную.
+            if kind == ActionKindChoice::Key {
+                state.layout_key_capture = true;
+            }
             Task::none()
         }
         LayoutMessage::TargetChanged(target) => {
@@ -980,6 +1109,30 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
                         Action::Shift { layer } => *layer = target.clone(),
                         Action::Combo { name } => *name = target.clone(),
                     }
+                }
+            });
+            Task::none()
+        }
+        LayoutMessage::StartKeyCapture => {
+            state.layout_key_capture = true;
+            Task::none()
+        }
+        LayoutMessage::CancelKeyCapture => {
+            state.layout_key_capture = false;
+            Task::none()
+        }
+        LayoutMessage::KeyCaptured(code) => {
+            state.layout_key_capture = false;
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                if let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) {
+                    layer.map.insert(selected, Action::Key { code });
                 }
             });
             Task::none()
@@ -1942,21 +2095,29 @@ fn apply_motion_message(
     }
 }
 
+/// Кнопка навигации одинаковой ширины: иначе подписи разной длины
+/// выглядят рвано и «прыгают» при переключении страниц.
+fn nav_button(label: &'static str, page: Page) -> iced::widget::Button<'static, Message> {
+    button(text(label))
+        .width(Length::Fill)
+        .on_press(Message::Navigate(page))
+}
+
 pub fn view(state: &FlyStation) -> Element<'_, Message> {
     let nav = column![
         text("FlyStation").size(24),
-        button("Обзор").on_press(Message::Navigate(Page::Overview)),
-        button("Профили").on_press(Message::Navigate(Page::Profiles)),
-        button("Раскладка").on_press(Message::Navigate(Page::Layout)),
-        button("Стики и триггеры").on_press(Message::Navigate(Page::Analog)),
-        button("Gyro и мышь").on_press(Message::Navigate(Page::Motion)),
-        button("Подсветка и устройство").on_press(Message::Navigate(Page::Device)),
-        button("Комбо").on_press(Message::Navigate(Page::Combos)),
-        button("Настройки").on_press(Message::Navigate(Page::Settings)),
+        nav_button("Обзор", Page::Overview),
+        nav_button("Профили", Page::Profiles),
+        nav_button("Раскладка", Page::Layout),
+        nav_button("Стики и триггеры", Page::Analog),
+        nav_button("Gyro и мышь", Page::Motion),
+        nav_button("Подсветка и устройство", Page::Device),
+        nav_button("Комбо", Page::Combos),
+        nav_button("Настройки", Page::Settings),
     ]
     .spacing(8)
     .padding(16)
-    .width(Length::Fixed(200.0));
+    .width(Length::Fixed(220.0));
     let status_bar = status_bar(state);
     let diagnostics = diagnostics_text(state);
     let page_content: Element<'_, Message> = match state.page {
@@ -2006,6 +2167,7 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
                     &state.layout_new_layer,
                     state.layout_view,
                     pressed,
+                    state.layout_key_capture,
                 )
                 .map(Message::Layout)
             }
@@ -2154,6 +2316,7 @@ fn draft_bar(state: &FlyStation) -> Element<'_, Message> {
                 redo_btn,
             ]
             .spacing(8)
+            .wrap()
             .into()
         }
         None => {
@@ -2172,7 +2335,7 @@ fn toasts_view(state: &FlyStation) -> Element<'_, Message> {
         col = col.push(
             row![
                 text(toast.clone()),
-                button("×").on_press(Message::DismissToast(i)),
+                button("Закрыть").on_press(Message::DismissToast(i)),
             ]
             .spacing(8),
         );
