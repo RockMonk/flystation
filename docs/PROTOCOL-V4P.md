@@ -67,8 +67,8 @@ Idle-сэмпл (`tests/fixtures/vader4pro_idle.txt`):
 | 1 | маркер | fe | ✅ |
 | 7 | C/Z/M1–M4 | 00 | ✅ биты подтверждены |
 | 8 | Home/'+'/'−' | 00 | ✅ Home=0x08 ('+' не тестировался) |
-| 9 | hat (bits0–3) + A/B/Back/Y (bits4–7) | 00 | ✅ подтверждено |
-| 10 | X/Start/LB/RB/LT/RT/LS/RS | 00 | ✅ подтверждено |
+| 9 | hat (bits0–3) + A/B/Back/X (bits4–7) | 00 | ✅ подтверждено, X сверен с SDL |
+| 10 | Y/Start/LB/RB/LT/RT/LS/RS | 00 | ✅ подтверждено, Y сверен с SDL |
 | 11:12 | accel X | 0x0007 | ✅ ось |
 | 13:14 | accel Y | 0x0013 | ✅ ось |
 | 15:16 | accel Z | 0x00fe≈254 | ✅ ~1g при g/256 |
@@ -86,8 +86,13 @@ Idle-сэмпл (`tests/fixtures/vader4pro_idle.txt`):
 **Биты кнопок — ✅ подтверждено интерактивным тестом (нажатия по одной, 2026-12-01):**
 - байт 7: bit0=C, bit1=Z, bit2=M1, bit3=M2, bit4=M3, bit5=M4
 - байт 8: bit3=Home, bit0='+' (gyro-mouse toggle, не тестировался)
-- байт 9: hat=bits0–3 (1=Up,2=Right,4=Down,8=Left); bit4=A, bit5=B, bit6=Back, bit7=Y
-- байт 10: bit0=X, bit1=Start, bit2=LB, bit3=RB, bit4=LT, bit5=RT, bit6=LS, bit7=RS
+- байт 9: hat=bits0–3 (1=Up,2=Right,4=Down,8=Left); bit4=A, bit5=B, bit6=Back, bit7=X
+- байт 10: bit0=Y, bit1=Start, bit2=LB, bit3=RB, bit4=LT, bit5=RT, bit6=LS, bit7=RS
+
+> Исправление 2026-12-03: в первой версии подписи X/Y были перепутаны.
+> Сверка с `SDL_hidapi_flydigi.c`: байт 9 `0x80` — `SDL_GAMEPAD_BUTTON_WEST`
+> (физическая X), байт 10 `0x01` — `SDL_GAMEPAD_BUTTON_NORTH` (физическая Y).
+> Живой тест UI («нажимаю X — подсвечивается Y») это подтвердил.
 
 > ✅ Расхождение с padctl **разрешено**: карта SDL верна для этого экземпляра
 > (Vader 4 Pro, DInput, 04b4:2412). Карта padctl, вероятно, относится к иному
