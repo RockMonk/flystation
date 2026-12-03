@@ -1,0 +1,30 @@
+{
+  "objective": "Фаза 6 — GUI на iced: каркас, профили, mapping, стики/триггеры/гиро, LED и конфиг устройства, комбо, диагностика. Демон — единственный владелец устройства и профилей, UI — тонкий IPC-клиент. Все изменения в FIXES.txt.",
+  "phase": "phase6",
+  "known_facts": {
+    "iced": "0.13, features tokio + canvas (workspace Cargo.toml)",
+    "ui_current": "модульный каркас 6.0: main.rs — точка входа, app.rs — состояние и навигация, ipc_client.rs — IPC через Task, pages/overview.rs и pages/motion.rs",
+    "ipc_requests": "Ping, Status, DeviceInfo, Rumble, ListProfiles, ApplyProfile, CurrentProfile, GetMotionSettings, SetMotionSettings, GetProfile, GetLiveState",
+    "ipc_missing": "чтение профиля по имени для редактора (для 6.2, решается чтением TOML из каталога профилей или отдельным запросом по итогам 6.1)",
+    "profiles_dir": "~/.config/flystation/profiles",
+    "slots": "1..=4 — алфавитная позиция *.toml в каталоге профилей"
+  },
+  "open_tasks": [
+    {"id": "p6-0", "title": "6.0 Инвентаризация и каркас: IPC GetProfile/GetLiveState, модульный UI (app/pages/widgets/theme), rail навигации, статус-бар, ошибки и переподключение, экран Gyro и мышь встроен без переписывания логики", "status": "done"},
+    {"id": "p6-1", "title": "6.1 DeviceState/DraftConfig/dirty, Apply/Save/Revert, undo/redo снапшотами, тосты", "status": "done"},
+    {"id": "p6-2", "title": "6.2 Обзор и профили: дашборд, live-монитор 10–20 Гц, CRUD профилей, импорт/экспорт", "status": "done"},
+    {"id": "p6-3", "title": "6.3 Раскладка: схема пада на canvas (верх/зад), инспектор активаторов, слои, таблица биндов, пресеты", "status": "done"},
+    {"id": "p6-4", "title": "6.4 Стики/триггеры/гиро: визуализаторы, редактор кривых, зоны, кривые устройства через safety-модель", "status": "done"},
+    {"id": "p6-5", "title": "6.5 Подсветка и устройство: LED по LedConfig с бэкапом и read-back, просмотр конфига, backup/restore, недоступные разделы с причинами", "status": "done"},
+    {"id": "p6-6", "title": "6.6 Комбо, диагностика, настройки приложения", "status": "done"},
+    {"id": "p6-7", "title": "6.7 Полировка: Ctrl+K, Ctrl+S, undo/redo хоткеи, светлая тема, .desktop, release, живой прогон на железе", "status": "todo"}
+  ],
+  "constraints": [
+    "Каждое изменение записывать в FIXES.txt",
+    "cargo test --workspace, cargo fmt --all -- --check, cargo clippy --workspace --all-targets -- -D warnings — зелёные",
+    "UI не ходит в HID напрямую; запись в устройство — только safety-модель фазы 5, успех подтверждать read-back, а не ACK",
+    "Не выдумывать возможности Vader 4 Pro: неподтверждённое протоколом показывать отключённым с причиной",
+    "Автопереключение по процессу — фаза 6b, RGB-таймлайн и макросы вне scope фазы 6"
+  ],
+  "next_action": "p6-7: полировка — Ctrl+K/Ctrl+S, undo/redo хоткеи, .desktop, release, живой прогон GUI на железе."
+}

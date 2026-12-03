@@ -1,0 +1,30 @@
+{
+  "objective": "Выполнить 6 исправлений из аудита FlyStation (база d1cdd01) и записывать каждое внесённое исправление в FIXES.txt",
+  "phase": "implementation",
+  "known_facts": {
+    "base_commit": "d1cdd01",
+    "kernel": "7.3.6-3-cachyos, HIDIOCGRAB отсутствует в hidraw.h (есть только HIDIOCREVOKE)",
+    "gamepad_now": "подключён 2026-12-01: lsusb 04b4:2412 Flydigi VADER4, 4 HID-интерфейса (input0..3), все на hid-generic — аппаратные проверки п.1 и п.5 разблокированы",
+    "audit_tests": "cargo test --workspace: 15 passed; cargo fmt --check OK; cargo clippy -D warnings OK",
+    "fixes_log": "FIXES.txt в корне проекта"
+  },
+  "open_tasks": [
+    { "id": "t1", "title": "Скрытие физического пада для ядра 7.x: отвязка hid-generic/xpad от конкретного интерфейса через udev / uhid-прокси / иной механизм; проверка отсутствия двойного ввода в Steam, SDL и нативном evdev", "status": "done", "files": ["contrib/udev/70-flystation.rules", "contrib/environment.d/flystation.conf", "crates/platform/src/linux.rs", "docs/PROTOCOL-V4P.md"] },
+    { "id": "t2", "title": "FF-watchdog (авто-стоп через N мс), отдельные каналы моторов/триггеров, stop при UI_FF_ERASE", "status": "done", "files": ["crates/platform/src/linux.rs", "crates/platform/src/lib.rs", "crates/flystationd/src/main.rs", "crates/flystation-cli/src/main.rs"] },
+    { "id": "t3", "title": "IPC и single-instance lock; перевести CLI/UI на общение с демоном", "status": "done", "files": ["crates/flystation-ipc/Cargo.toml", "crates/flystation-ipc/src/lib.rs", "crates/flystationd/src/main.rs", "crates/flystation-cli/src/main.rs", "crates/flystation-ui/src/main.rs", "Cargo.toml"] },
+    { "id": "t4", "title": "Исправить is_info_response (проверка report[1] != 0xFE) и добавить negative-тест", "status": "done", "files": ["crates/flydigi-proto/src/v1.rs"] },
+    { "id": "t5", "title": "Выбирать интерфейс по usage page 0xFFA0, добавить udev-hotplug и детект зависания потока", "status": "done", "files": ["crates/flydigi-proto/src/discovery.rs", "crates/flystationd/src/main.rs", "crates/flystation-cli/src/main.rs", "crates/platform/src/linux.rs"] },
+    { "id": "t6", "title": "Loopback-тест и метрики латентности, убрать аллокации из горячего пути", "status": "done", "files": ["crates/platform/src/linux.rs", "crates/flydigi-proto/src/state.rs", "crates/flystationd/src/main.rs"] }
+  ],
+  "files_changed": [
+    { "path": "FIXES.txt", "status": "created", "note": "Журнал исправлений: создан с перечнем 6 задач, записи об исправлениях пока нет" }
+  ],
+  "tests_status": { "command": "cargo test --workspace && cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings", "last_run": "2026-12-02 (после п.1, финал)", "passed": 31, "failed": 0, "failures": [] },
+  "blockers": [],
+  "active_entities": {},
+  "tested_hypotheses": [],
+  "recent_observation": "Все 6 задач закрыты. П.1: udev-правило отвязывает только игровой HID-интерфейс (input0) от hid-generic; после переподключения донгла физический пад исчез из evdev (нет event3/js0, hidraw2 исчез), vendor hidraw6 и мышь на месте, демон работает, единственный пад — FlyStation Virtual Pad; всего 31 тест, fmt/clippy чисто. Осталась проверка в Steam/SDL с пользователем.",
+  "constraints": ["Каждое внесённое исправление записывать в FIXES.txt: что, в каких файлах, зачем, как проверено", "Не ломать существующие 15 тестов; fmt и clippy -D warnings должны оставаться зелёными", "Порядок работы: сначала атомарный п.4, затем остальные пункты"],
+  "next_action": "Итоговый отчёт пользователю по всем 6 задачам; отдельно проверить отсутствие двойного ввода в Steam/SDL (в evdev уже подтверждено: только виртуальный пад)",
+  "completed": true
+}
