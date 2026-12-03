@@ -550,3 +550,206 @@ FlyStation — журнал исправлений
 Проверка:
   - JSON state-файла валиден (python3 json.load).
   - Код не менялся; cargo test --workspace — 96 passed, fmt и clippy остаются зелёными.
+
+2026-12-02 — UI-настройки gyro/mouse (IPC, CLI, iced)
+Файлы:
+  - crates/flystation-ipc/src/lib.rs, crates/flystation-ipc/Cargo.toml
+  - crates/flystationd/src/ipc.rs
+  - crates/flystation-cli/src/main.rs
+  - crates/flystation-ui/src/main.rs
+Изменение:
+  - IPC: MotionSettings (gyro + stick_to_mouse + mouse_to_stick из модели профиля), запросы GetMotionSettings / SetMotionSettings, поле motion_settings в Response; flystation-ipc теперь зависит от input-engine.
+  - Демон: Get возвращает настройки активного (pending) профиля; Set валидирует диапазоны (те же is_valid, что у профиля), подставляет значения в профиль, сериализует в TOML, сохраняет в ~/.config/flystation/profiles (перезаписывает файл с тем же именем профиля) и применяет на лету через pending_profile.
+  - CLI: settings show / settings set (все поля gyro, stick→mouse, mouse→stick, только указанные меняются) / settings reset-vader4pro (invert_x/invert_y=true, sensitivity 6.0).
+  - UI (iced): экран «Gyro и мышь» — чекбоксы enabled/инверсий, слайдеры чувствительности, deadzone и smoothing gyro, чувствительности и deadzone stick→mouse, поля sensitivity/decay_ms для mouse→stick, кнопки «Сохранить» и «Сброс к Vader 4 Pro».
+Проверка:
+  - Новые тесты IPC: motion_settings_from_profile_and_validation (значения advanced.toml, отказ при sensitivity 1000, deadzone 1.5, mouse sensitivity 0) и motion_settings_request_response_roundtrip.
+  - cargo test --workspace — 98 passed, 0 failed (flydigi-proto 16, flystation-ipc 5, input-engine 66, platform 11); cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - Живая проверка через CLI/UI на железе — следующий шаг.
+
+2026-12-02 — Живая проверка UI-настроек gyro/mouse (CLI → IPC → демон)
+Проверка:
+  - Демон перезапущен с новым IPC (pid 32125), профиль advanced применён через CLI.
+  - settings show вернул значения advanced: gyro 6.0/6.0, invert_x/invert_y=true, stick_to_mouse 1000/1000, mouse_to_stick 0.005, decay_ms=300.
+  - settings set --gyro-sensitivity-x 7.5: значение применилось на лету и сохранилось в ~/.config/flystation/profiles/advanced.toml ([gyro] sensitivity_x = 7.5).
+  - settings set --gyro-sensitivity-x 1000: демон отклонил — «настройки не прошли валидацию: невалидные настройки gyro», профиль не изменён.
+  - settings reset-vader4-pro: чувствительность вернулась к 6.0/6.0, инверсии true/true.
+  - UI (iced) использует те же Get/SetMotionSettings, поэтому IPC-путь проверен; отдельный запуск окна — при работе в GUI.
+
+2026-12-03 — Фаза 5, p5-1: чтение config-блобов устройства V1 (код и тесты)
+Файлы:
+  - crates/flydigi-proto/src/config.rs (новый), crates/flydigi-proto/src/lib.rs
+  - crates/flydigi-proto/src/v1.rs (команды 235/234/229/231)
+  - crates/flystation-cli/src/main.rs (device-config show/dump/led-show, только чтение)
+Изменение:
+  - Парсер и сериализатор основного config-блоба по разбивке flydigictl getConfigListsV2: версия и длина пакета, Basic LED, KeyMapping (32×3), кривые стиков и триггеров, MotionMapping, Motor, TriggerMotor, LunPan, AutoTrigger; хвост макросов с байта 225 сохраняется как есть, roundtrip бит-в-бит.
+  - LED-конфиг (NewLedConfigBean): заголовок 20 байт + RGB-юниты, режимы Steady и Streamlined по аналогии с flydigictl.
+  - Транспорт без I/O в flydigi-proto: ConfigReader (пакеты строго по порядку, индекс в байте 3, данные в байтах 5..15, эхо команды в байте 15), build_write_parcels для записи 234/231 (пакеты по 14 байт, inner 34/51, маркер 160), write_ack.
+  - CLI: read_device_blob открывает vendor-интерфейс, шлёт запрос 235/229 и собирает 52/49 пакетов с таймаутом 5 с; show печатает разбор и результат roundtrip, dump сохраняет сырой блоб (бэкап), led-show разбирает LED-конфиг. Записи в устройство в этих командах нет.
+Проверка:
+  - cargo test --workspace — 104 passed, 0 failed (flydigi-proto 22, включая 6 новых тестов config: roundtrip бит-в-бит, отказ на default/коротком блобе, порядок пакетов ConfigReader, раскладка parcels flydigictl, LED roundtrip и steady, запросы и ACK; flystation-ipc 5, input-engine 66, platform 11); cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - Живая проверка чтения на Vader 4 Pro пока не выполнена: 2026-12-03 пад не виден системе (в lsusb нет донгла 04b4:2412, hidraw — только мышь MCHOSE и клавиатура Logitech), демон не запущен. Нужен подключённый/разбуженный пад, после чего: device-config show (roundtrip на реальном блобе), device-config dump и device-config led-show.
+Статус задач: p5-1 — код готов, ожидает живой проверки; p5-2 (safety-модель записи) — не начинать до бит-в-бит roundtrip на реальном устройстве.
+
+2026-12-03 — Фаза 5, p5-1: живая проверка на Vader 4 Pro и исправление проверки версии
+Файлы:
+  - crates/flydigi-proto/src/config.rs
+Изменение:
+  - parse_config отклонял живой блоб как default config: проверка была взята из flydigictl для Vader 3 Pro (версия 0.2, major обязан быть 0), а Vader 4 Pro отдаёт версию 1.3. Проверка исправлена: валидны major 0 (minor >= 2) и major 1, раскладка секций по смещениям у обоих совпадает.
+Проверка:
+  - железо, основной конфиг (config_id 0): device-config show прочитал 520 байт, разбор успешен (версия 1.3, package_length 83, LED mode 4, color0 00 00 FF), roundtrip — OK (бит-в-бит); device-config dump сохранил сырой блоб.
+  - железо, LED-конфиг: device-config led-show прочитал 490 байт (49 пакетов), разбор успешен (версия 0.2, mode 6, light_scale 50, rgb_num 5). Два первых запуска led-show не собирали пакеты из-за параллельного чтения того же hidraw другим процессом и, вероятно, состояния после dump; повторный отдельный запуск проходит стабильно — пакеты идут в формате 04 FF F0 с эхом 0xE5 в байте 15.
+  - cargo test --workspace — все тесты зелёные; cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+Статус задач: [x] p5-1 (чтение и roundtrip подтверждены на железе); p5-2 — следующий шаг.
+
+2026-12-03 — Фаза 5, p5-2: safety-модель записи, CLI led / stick-curve / backup / restore
+Файлы:
+  - crates/flydigi-proto/src/config.rs (ConfigWriteSession, serialize_led_write_blob)
+  - crates/flystation-cli/src/main.rs (write_blob_to, apply_blob_safely, команды led, stick-curve, device-config backup/restore)
+Изменение:
+  - Запись пакетами 234/231: каждый пакет ждёт ACK до 3 с, до 3 отправок. На железе заголовок подтверждается ACK 255, а пакеты данных — ACK с номером, равным индексу пакета данных; обе схемы приняты в ConfigWriteSession, устаревшие ACK игнорируются.
+  - apply_blob_safely: чтение текущего блоба и сохранение бэкапа в файл, запись нового блоба, read-back и сравнение; при несовпадении — откат записью бэкапа и ошибка. Каждая запись логируется как аудит-событие.
+  - Чтение конфига: устройство игнорирует запрос, пришедший сразу после предыдущей передачи (на железе LED после основного конфига дал 0 пакетов без паузы и все 49 после 0,2 с), поэтому read_blob_from повторяет запрос после паузы 300 мс, до 3 попыток.
+  - LED для записи сериализуется ровно в 490 байт (serialize_led_write_blob): устройство хранит 49 пакетов и не подтверждает пакет лишней 16-й группы steady; недостающий хвост дополняется нулями.
+  - CLI: led show/steady/streamlined, stick-curve show/set (left, right, trigger-left, trigger-right), device-config backup (основной блоб и .led.bin рядом) и restore, в том числе --led.
+Проверка:
+  - cargo test --workspace, cargo fmt --all -- --check и cargo clippy --workspace --all-targets -- -D warnings — зелёные; в flydigi-proto 26 тестов, включая сессии записи, ACK 255 заголовка и сериализацию LED для записи.
+  - Железо: полный бэкап снят (конфиг 520 байт, LED 490 байт); led steady FF0000 применён и подтверждён read-back (mode 5, первый юнит [255, 0, 0]); restore исходного LED вернул mode 6.
+  - Финальная сверка: повторный device-config backup дал блобы, побитово идентичные исходным бэкапам (cmp: LED_IDENTICAL, MAIN_IDENTICAL); stick-curve show — кривые без изменений (стики type=0 zero=0 p0=(63,63) p1=(127,127) end=127, триггеры p1=(255,255) end=255).
+  - Известная особенность: при restore LED через CLI ACK последнего пакета дважды не пришёл при фактически применённых данных; сырая запись того же блоба по hidraw получила ACK по всем 50 пакетам за 5–7 мс, а read-back совпал бит-в-бит. Итоговое состояние устройства после всех тестов — исходное.
+Статус задач: [x] p5-2; чтение и запись конфига устройства в фазе 5 работают на железе.
+
+2026-12-03 — Фаза 6, p6-0: инвентаризация и каркас GUI на iced
+Файлы:
+  - crates/flystation-ipc/src/lib.rs (Request::GetProfile, Request::GetLiveState, LiveState, Response.profile_toml/live_state)
+  - crates/flystationd/src/ipc.rs (обработчики GetProfile/GetLiveState, SharedState.live_state)
+  - crates/flystationd/src/main.rs (сохранение живого DeviceState и активного слоя в сессии, очистка при завершении сессии)
+  - crates/flystation-ui/src/main.rs (только точка входа)
+  - crates/flystation-ui/src/app.rs (каркас: навигация, статус-бар, страницы, Task-обновления)
+  - crates/flystation-ui/src/ipc_client.rs (асинхронные IPC-вызовы только внутри Task::perform)
+  - crates/flystation-ui/src/pages/mod.rs, pages/overview.rs, pages/motion.rs
+Изменение:
+  - Инвентаризация: iced 0.13 (tokio + canvas) зафиксирован в workspace, UI был одним main.rs с блокирующими IPC-вызовами в update, IPC — 9 запросов без полного профиля и живого ввода.
+  - IPC расширен без ломки существующих запросов: GetProfile отдаёт имя и TOML активного профиля для DraftConfig редакторов 6.2–6.4, GetLiveState отдаёт последнее состояние пада (кнопки именами ALL_BUTTONS, hat, стики, триггеры, gyro, accel, батарея, активный слой) только для визуализации.
+  - UI разбит на модули: main только собирает приложение (тёмная тема), app — состояние/Message/update/view, ipc_client — синхронный flystation_ipc::request только внутри Task, pages/overview — статус демона, устройства, профиля, device info и живой ввод, pages/motion — прежний экран «Gyro и мышь» без изменения логики, диапазонов и сброса к Vader 4 Pro.
+  - Статус-бар и опрос раз в секунду: при потере демона UI показывает ошибку и продолжает опрос, то есть переподключение происходит без перезапуска окна.
+Проверка:
+  - cargo fmt --all, cargo clippy --workspace --all-targets -- -D warnings и cargo test --workspace — зелёные; в flystation-ipc 6 тестов, включая profile_and_live_state_roundtrip.
+  - cargo build -p flystation-ui — успешно.
+  - Живая проверка окна на железе не проводилась в этом этапе: демон на момент проверки не был запущен, каркас проверялся сборкой и тестами; живой прогон GUI — в 6.7 по чек-листу.
+Статус задач: [x] p6-0; следующий этап — p6-1 (DeviceState/DraftConfig/dirty, Apply/Save/Revert, undo/redo).
+
+2026-12-03 — Фаза 6, p6-1: черновик профиля, dirty, Apply/Save/Revert, undo/redo, тосты
+Файлы:
+  - crates/flystation-ui/src/draft.rs (ProfileDraft: baseline/current, dirty, undo/redo снапшотами, revert, mark_saved, reset_to)
+  - crates/flystation-ui/src/app.rs (загрузка черновика через GetProfile, sticky-панель черновика, тосты, синхронизация страницы «Gyro и мышь» с черновиком)
+  - crates/flystation-ui/src/ipc_client.rs (load_profile, apply_profile, save_profile_file)
+  - crates/flystation-ipc/src/lib.rs (Request::SaveProfile)
+  - crates/flystationd/src/ipc.rs (обработчик SaveProfile: валидация и запись TOML без применения)
+Изменение:
+  - ProfileDraft — чистая логика без iced и I/O: dirty = current != baseline; правка без фактического изменения значения не создаёт шаг undo; undo/redo — снапшотами Profile, лимит 50 шагов (требование — не меньше 20); revert возвращается к baseline и сам может быть отменён через undo; mark_saved делает current новым baseline и очищает историю.
+  - Apply и Save разделены честно: ApplyProfile только применяет профиль в демоне и не помечает файл сохранённым; SaveProfile валидирует TOML и пишет файл через демона, не меняя активный профиль, и только он помечает черновик сохранённым.
+  - Кнопка «Сохранить» на странице «Gyro и мышь» сохраняет прежнюю семантику SetMotionSettings: сначала Save в файл, затем Apply в демоне. Сброс к Vader 4 Pro при наличии черновика — обычная правка черновика (undoable), применяется только после Apply.
+  - Тосты: неблокирующие уведомления о применении, сохранении, откате и ошибках демона, не более 5 одновременно, закрываются вручную.
+Проверка:
+  - cargo fmt --all, cargo clippy --workspace --all-targets -- -D warnings и cargo test --workspace — зелёные; юнит-тесты ProfileDraft покрывают clean-состояние, dirty после правки, undo/redo, no-op правку, revert, mark_saved и лимит стека undo; в flystation-ipc roundtrip SaveProfile.
+  - cargo build -p flystation-ui — успешно.
+  - Живая проверка окна на железе в этом этапе не проводилась; живой прогон GUI — в 6.7 по чек-листу.
+Статус задач: [x] p6-1; следующий этап — p6-2 (обзор и профили: дашборд, live-монитор 10–20 Гц, CRUD профилей, импорт/экспорт).
+
+2026-12-03 — Фаза 6, p6-2: обзор и профили
+Файлы:
+  - crates/flystation-ipc/src/lib.rs (Request::GetNamedProfile, Request::DeleteProfile)
+  - crates/flystationd/src/ipc.rs (обработчики GetNamedProfile/DeleteProfile, profile_file_path, read_profile_toml, delete_profile_toml)
+  - crates/flystation-ui/src/ipc_client.rs (list_profiles, load_named_profile, delete_profile, load_live_state, export_profile_file, import_profile_file)
+  - crates/flystation-ui/src/app.rs (Page::Profiles, подписки 1 с + LiveTick 100 мс, загрузка списка, применение/дублирование/удаление/создание/импорт/экспорт)
+  - crates/flystation-ui/src/pages/profiles.rs (список, Применить/Дублировать/Удалить с подтверждением, новый профиль, экспорт/импорт по пути, Обновить список)
+Изменение:
+  - GetNamedProfile читает профиль по stem из ListProfiles, парсит и валидирует TOML, отдаёт имя и TOML; нужен UI для применения, дублирования и экспорта. DeleteProfile удаляет файл по stem, активный профиль удалять нельзя — сначала применяется другой.
+  - profile_file_path запрещает пустое имя, '/', '\\' и '..': файл всегда остаётся внутри каталога профилей.
+  - Страница «Профили»: применение — GetNamedProfile + ApplyProfile (hot swap через демона), дублирование — копия с именем '<name>-copy' через SaveProfile, удаление — только после подтверждения кнопкой, создание — из текущего черновика или пустого профиля с указанным именем, импорт — чтение TOML из файла с валидацией и сохранением через демона, экспорт — запись TOML активного профиля по указанному пути.
+  - Живой монитор: подписка LiveTick раз в 100 мс (10 Гц), опрос GetLiveState идёт только на странице «Обзор», статус демона по-прежнему раз в секунду; остальные страницы не тратят IPC на живой ввод.
+Проверка:
+  - cargo fmt --all, cargo clippy --workspace --all-targets -- -D warnings и cargo test --workspace — зелёные.
+  - cargo build -p flystation-ui — успешно.
+  - Живая проверка окна на железе в этом этапе не проводилась; живой прогон GUI — в 6.7 по чек-листу.
+Статус задач: [x] p6-2; следующий этап — p6-3 (раскладка: схема пада на canvas, инспектор активаторов, слои, таблица биндов, пресеты).
+
+2026-12-03 — Фаза 6, p6-3: раскладка
+Файлы:
+  - crates/flystation-ui/src/widgets/pad_diagram.rs (схема пада на canvas: вид сверху и сзади, M1–M4, клик выбирает кнопку, нажатые подсвечиваются из LiveState)
+  - crates/flystation-ui/src/widgets/mod.rs
+  - crates/flystation-ui/src/pages/layout.rs (слои, инспектор кнопки и активатора, таблица биндов с поиском, конфликты, пресеты из TOML)
+  - crates/flystation-ui/src/app.rs (Page::Layout, состояние раскладки, опрос LiveState 10 Гц на странице раскладки, все правки через ProfileDraft)
+  - crates/flystation-ui/src/pages/mod.rs, crates/flystation-ui/src/main.rs (подключение widgets/layout)
+Изменение:
+  - Схема пада: canvas 640x360, вид сверху и вид сзади (M1–M4); координаты кнопок из ALL_BUTTONS (19 штук); клик по кнопке выбирает её в инспекторе; нажатые кнопки подсвечиваются зелёным из LiveState, выбранная — синим с белой обводкой; API canvas::Program проверен по исходникам iced 0.13 в cargo registry (update/draw/mouse_interaction, cursor.position_in, Frame/Text/Path).
+  - Инспектор: тип действия (Нет/Кнопка/Клавиша/Мышь/Turbo/Toggle/Shift/Комбо), цель текстом (KEY_*/BTN_*/имя слоя/имя комбо), Turbo rate_hz 1..=50; активатор (Start/Single/Double/Triple/Long/Release), window_ms 1..=5000, long_ms 1..=10000, подсказка про Single; активатор без действия запрещён с тостом; Combo без комбо в профиле запрещён с тостом.
+  - Слои: выбор редактируемого слоя, создание копии текущего слоя под новым именем, удаление (кроме базового и при единственном слое); Shift по умолчанию на первый не-базовый слой.
+  - Таблица биндов: все 19 кнопок, источник → действие, поиск по имени/цели, клик выбирает кнопку; предупреждения: одна цель у нескольких кнопок, Shift/Combo на несуществующее имя, активатор без действия.
+  - Пресеты: default/fps/advanced из profiles/*.toml — замена map и activators текущего слоя через черновик, без хардкода биндов в UI.
+  - Живой ввод: LiveTick 10 Гц теперь и на странице «Раскладка», не только на «Обзоре».
+Проверка:
+  - cargo fmt --all, cargo clippy --workspace --all-targets -- -D warnings и cargo test --workspace — зелёные.
+  - cargo build -p flystation-ui — успешно.
+  - Живая проверка окна на железе в этом этапе не проводилась; живой прогон GUI — в 6.7 по чек-листу.
+Статус задач: [x] p6-3; следующий этап — p6-4 (стики/триггеры/гиро: визуализаторы, редактор кривых, зоны, кривые устройства).
+
+2026-12-03 — Фаза 6, p6-4: стики/триггеры/гиро
+Файлы:
+  - crates/flystation-ui/src/widgets/stick_view.rs (визуализатор стика на canvas: круг, мёртвая зона, точка текущего отклонения из LiveState)
+  - crates/flystation-ui/src/widgets/curve_view.rs (предпросмотр кривой отклика на canvas: график Curve::apply_unsigned на 0.0..=1.0)
+  - crates/flystation-ui/src/pages/analog.rs (страница «Стики и триггеры», редактор deadzone/кривых/зон, расширенные настройки gyro, хелперы deadzone_of/mut, curve_of/mut, zones_of/mut)
+  - crates/flystation-ui/src/app.rs (Page::Analog, состояние analog_control, опрос LiveState 10 Гц на странице, все правки через ProfileDraft)
+  - crates/flystation-ui/src/widgets/mod.rs, crates/flystation-ui/src/pages/mod.rs (подключение widgets/pages)
+Изменение:
+  - Живые визуализаторы: два стика на canvas с кругом мёртвой зоны и точкой отклонения (зелёная вне deadzone), прогресс-бары LT/RT и текущие значения gyro из LiveState.
+  - Редактор аналоговых входов: выбор из четырёх (левый/правый стик, левый/правый триггер), deadzone 0.0..=0.9, инверсия X/Y для стиков.
+  - Кривые профиля движка: линейная, степенная (показатель 0.5..=3.0) и своя из 3 точек (0,0)-(0.5,mid)-(1,1) с предпросмотром графика; границы диапазонов clamp'ятся по валидации движка (экспонента 0.1..=5.0).
+  - Зоны: добавление/удаление/переименование, min/max слайдерами с автосохранением min < max, маппинги строкой `key:KEY_…, button:…, mouse:BTN_…` через запятую; подсказка про [min, max) и включительную границу при max = 1.0.
+  - Расширенные настройки gyro из профиля: цель (мышь/стик), кнопка-активатор (пусто — всегда активен) и инверсия активации, stick_full_scale_dps 10..=5000, flick stick (вкл/порог/длит./кулдаун/величина), virtual gyro (вкл/источник левый/правый стик/шкала/инверсии). Базовые настройки gyro (вкл/инверсии/чувствительность/deadzone/сглаживание) остаются на странице «Gyro и мышь».
+  - Кривые устройства (stick-curve в конфиге пада) в UI не правятся: они пишутся по safety-модели фазы 5 через CLI `flystation-cli stick-curve`, на странице есть пояснение об этом.
+  - Исправлены 4 ошибки clippy `needless_lifetimes` в хелперах curve_of/curve_mut/zones_of/zones_mut (явные lifetime убраны); бессмысленный assert в тесте заменён на проверку длины зон левого триггера.
+Проверка:
+  - cargo fmt --all, cargo clippy --workspace --all-targets -- -D warnings и cargo test --workspace — зелёные.
+  - cargo build -p flystation-ui — успешно.
+  - Живая проверка окна на железе в этом этапе не проводилась; живой прогон GUI — в 6.7 по чек-листу.
+Статус задач: [x] p6-4; следующий этап — p6-5 (подсветка и устройство: LED по LedConfig с бэкапом и read-back, просмотр конфига, backup/restore).
+
+2026-12-03 — Фаза 6, p6-5: подсветка и устройство
+Файлы:
+  - crates/flystation-ipc/src/lib.rs (Request::GetLedConfig{force}/GetDeviceConfig{force}/SetLedSteady/SetLedStreamlined, Response::led_summary/device_summary)
+  - crates/flystationd/src/ipc.rs (DeviceConfigOp, очередь pending_device_op, device_op_busy, led_summary/device_summary/device_op_error)
+  - crates/flystationd/src/main.rs (execute_device_op, read_blob_from_hid, write_blob_to_hid, apply_led_safely, led_summary/device_summary)
+  - crates/flystation-ui/src/ipc_client.rs (load_led_config/load_device_config/set_led_steady/set_led_streamlined)
+  - crates/flystation-ui/src/pages/device.rs (страница «Подсветка и устройство», DeviceViewState, parse_hex_color)
+  - crates/flystation-ui/src/app.rs (Page::Device, состояние LED/конфига, опрос с повтором)
+Изменение:
+  - LED и основной конфиг читаются только через демона: IPC ставит операцию в очередь сессии, сессия выполняет её на том же hidraw, что и ввод, второго владельца HID нет.
+  - Запись LED steady/streamlined — по safety-модели фазы 5 в сессии демона: бэкап LED в ~/.config/flystation/device-backups/led-<timestamp>.bin → запись → read-back → откат записью бэкапа при несовпадении.
+  - GetLedConfig/GetDeviceConfig с force=true сбрасывают кэш демона и перечитывают с устройства; без force отдаётся последняя прочитанная сводка.
+  - UI: страница «Подсветка и устройство» — сводка LED (версия, режим, яркость, нечёрные юниты), steady по RRGGBB с пресетами и яркостью 0..=100, streamlined по скорости 0..=100, сводка основного конфига только для чтения; кривые устройства, backup/restore блобов и правка основного конфига в GUI недоступны — через CLI flystation-cli.
+  - Исправлен clippy too_many_arguments в device::view: 8 параметров заменены структурой DeviceViewState.
+Проверка:
+  - cargo fmt --all, cargo clippy --workspace --all-targets -- -D warnings и cargo test --workspace — зелёные.
+  - cargo build -p flystation-ui -p flystationd — успешно.
+  - Живая проверка LED-записи через GUI на железе в этом этапе не проводилась; живой прогон GUI — в 6.7 по чек-листу.
+Статус задач: [x] p6-5; следующий этап — p6-6 (комбо, диагностика, настройки приложения).
+
+2026-12-03 — Фаза 6, p6-6: комбо, диагностика, настройки приложения
+Файлы:
+  - crates/flystation-ui/src/pages/combos.rs (страница «Комбо», CombosMessage, default_step/step_summary/step_target/step_number, тесты)
+  - crates/flystation-ui/src/pages/settings.rs (AppSettings с хранением в ui-settings.toml, страница «Настройки», диагностика и хвост лога, тесты)
+  - crates/flystation-ui/src/app.rs (Page::Combos/Page::Settings, обработчики комбо, сохранение настроек, theme(), подписка с учётом живого монитора, load_log_task, diagnostics_text)
+  - crates/flystation-ui/src/main.rs (.theme(app::theme) — тема из настроек)
+Изменение:
+  - Редактор комбо: список комбо профиля, создание/удаление (удаление используемого в раскладке комбо запрещено), переименование с обновлением ссылок Action::Combo во всех слоях, repeat 0..=1000 (0 — бесконечно), шаги press/release кнопки, клавиши и мыши, pause (≤ 60000 мс), rumble (≤ 10000 мс), break, перемещение шагов вверх/вниз и удаление. Для выбранного комбо показывается результат Combo::validate().
+  - Все правки комбо идут через ProfileDraft: Apply/Save/Revert/Undo/Redo в нижней панели, как на остальных страницах.
+  - Настройки приложения: тёмная/светлая тема (применяется сразу через app::theme) и живой монитор 10 Гц (отключает подписку LiveTick); сохраняются в ~/.config/flystation/ui-settings.toml кнопкой «Сохранить настройки», чтение при старте — в Task.
+  - Диагностика на странице «Настройки»: демон (pid, версия, протокол, uptime), устройство и путь, кадры и p50/p95/max, активный профиль, состояние черновика и его валидация, число профилей, наличие LiveState; хвост последних 40 строк свежего flystation.log* из XDG_STATE_HOME/flystation/logs читается в Task и обновляется кнопкой.
+  - Исправлены ошибки компиляции 6.6: кнопка с String-заголовком обёрнута в text(), диагностика передаётся владеемой строкой, чтобы Element не ссылался на временную переменную.
+Проверка:
+  - cargo fmt --all, cargo clippy --workspace --all-targets -- -D warnings и cargo test --workspace — зелёные (flystation-ui: 12 тестов, включая новые combo/settings).
+  - cargo build -p flystation-ui -p flystationd — успешно.
+  - Живой прогон GUI на железе остаётся за 6.7.
+Статус задач: [x] p6-6; следующий этап — p6-7 (полировка: хоткеи Ctrl+K/Ctrl+S, undo/redo, .desktop, release, живой прогон на железе).
