@@ -46,13 +46,16 @@ pub const BIT_PLUS: u8 = 0x01;
 pub const BIT_HOME: u8 = 0x08;
 
 // Биты байта 9 (face + Back); hat = младший ниббл — подтверждено.
+// 0x80 — физическая X (SDL_GAMEPAD_BUTTON_WEST), не Y: живой тест UI
+// показывал подсветку Y при нажатии X, сверка с SDL_hidapi_flydigi.c
+// подтвердила обмен.
 pub const BIT_A: u8 = 0x10;
 pub const BIT_B: u8 = 0x20;
 pub const BIT_BACK: u8 = 0x40;
-pub const BIT_Y: u8 = 0x80;
+pub const BIT_X: u8 = 0x80;
 
 // Биты байта 10 — подтверждено.
-pub const BIT_X: u8 = 0x01;
+pub const BIT_Y: u8 = 0x01;
 pub const BIT_START: u8 = 0x02;
 pub const BIT_LB: u8 = 0x04;
 pub const BIT_RB: u8 = 0x08;
@@ -89,8 +92,8 @@ pub fn parse_buttons(report: &[u8]) -> Buttons {
     set(b9, BIT_A, Buttons::A);
     set(b9, BIT_B, Buttons::B);
     set(b9, BIT_BACK, Buttons::BACK);
-    set(b9, BIT_Y, Buttons::Y);
-    set(b10, BIT_X, Buttons::X);
+    set(b9, BIT_X, Buttons::X);
+    set(b10, BIT_Y, Buttons::Y);
     set(b10, BIT_START, Buttons::START);
     set(b10, BIT_LB, Buttons::LB);
     set(b10, BIT_RB, Buttons::RB);
@@ -265,8 +268,8 @@ mod tests {
             (9, 0x10, Buttons::A),
             (9, 0x20, Buttons::B),
             (9, 0x40, Buttons::BACK),
-            (9, 0x80, Buttons::Y),
-            (10, 0x01, Buttons::X),
+            (9, 0x80, Buttons::X),
+            (10, 0x01, Buttons::Y),
             (10, 0x02, Buttons::START),
             (10, 0x04, Buttons::LB),
             (10, 0x08, Buttons::RB),

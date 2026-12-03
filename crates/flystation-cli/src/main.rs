@@ -1423,8 +1423,8 @@ fn decode_buttons(b: [u8; 4]) -> Vec<&'static str> {
     add(b[2], 0x10, "A");
     add(b[2], 0x20, "B");
     add(b[2], 0x40, "Back");
-    add(b[2], 0x80, "Y");
-    add(b[3], 0x01, "X");
+    add(b[2], 0x80, "X");
+    add(b[3], 0x01, "Y");
     add(b[3], 0x02, "Start");
     add(b[3], 0x04, "LB");
     add(b[3], 0x08, "RB");

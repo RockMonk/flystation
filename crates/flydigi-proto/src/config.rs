@@ -212,6 +212,17 @@ impl ConfigWriteSession {
         self.attempts += 1;
         self.attempts < WRITE_MAX_RETRIES
     }
+
+    /// Пропустить пакет, ACK на который так и не пришёл, и продолжить
+    /// запись остальных. Нужно для LED: устройство применяет пакет, но
+    /// иногда теряет все ACK; фактическое состояние всё равно проверяется
+    /// read-back, а при несовпадении выполняется откат.
+    pub fn skip_unacked(&mut self) {
+        if !self.is_finished() {
+            self.index += 1;
+            self.attempts = 0;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -634,13 +645,29 @@ impl LedConfig {
         }
     }
     /// Режим Streamlined (аналог `SetStreamlined`): скорость 0..=100 →
-    /// loop_time = 100 − speed, палитра flydigictl для режима 0.
+    /// loop_time = 100 − speed. Палитра — радуга по 5 активным группам
+    /// (красный, жёлтый, зелёный, голубой, синий), каждая группа залита
+    /// своим цветом целиком: без этого после steady оставался один цвет
+    /// и streamlined выглядел монотонно.
     pub fn set_streamlined(&mut self, speed: u8, brightness: u8) {
         self.mode = 1;
         self.loop_end = 5;
         self.loop_time = 100u8.saturating_sub(speed.min(100));
         self.rgb_num = 5;
         self.light_scale = brightness;
+        const PALETTE: [[u8; 3]; 5] = [
+            [255, 0, 0],
+            [255, 255, 0],
+            [0, 255, 0],
+            [0, 255, 255],
+            [0, 0, 255],
+        ];
+        self.units = vec![[0, 0, 0]; 16 * LED_UNITS_PER_GROUP];
+        for (g, color) in PALETTE.iter().enumerate() {
+            for u in 0..LED_UNITS_PER_GROUP {
+                self.units[g * LED_UNITS_PER_GROUP + u] = *color;
+            }
+        }
     }
 }
 
@@ -796,6 +823,47 @@ mod tests {
         assert_eq!(
             &write_blob[..],
             &serialize_led_config(&cfg2)[..LED_BLOB_LEN]
+        );
+    }
+
+    #[test]
+    fn write_session_can_skip_unacked_packet() {
+        let data: Vec<u8> = (0..25u8).collect();
+        let mut s = ConfigWriteSession::new(&data, 3, false);
+        assert!(s.on_ack(0));
+        assert!(s.on_timeout());
+        assert!(s.on_timeout());
+        assert!(!s.on_timeout());
+        s.skip_unacked();
+        assert_eq!(s.index(), 2);
+        assert_eq!(s.attempts(), 0);
+        assert!(s.on_ack(2));
+        assert_eq!(s.index(), 3);
+    }
+
+    #[test]
+    fn streamlined_replaces_steady_palette_with_rainbow() {
+        let mut d = vec![0u8; LED_BLOB_LEN];
+        d[1] = 1;
+        let mut cfg = parse_led_config(&d).unwrap();
+        cfg.set_steady([10, 20, 30], 50);
+        cfg.set_streamlined(40, 70);
+        assert_eq!(cfg.mode, 1);
+        assert_eq!(cfg.loop_time, 60);
+        assert_eq!(cfg.rgb_num, 5);
+        assert_eq!(cfg.light_scale, 70);
+        assert_eq!(cfg.units[0], [255, 0, 0]);
+        assert_eq!(cfg.units[LED_UNITS_PER_GROUP], [255, 255, 0]);
+        assert_eq!(
+            cfg.units[4 * LED_UNITS_PER_GROUP],
+            [0, 0, 255],
+            "пятая группа должна быть синей"
+        );
+        assert!(
+            cfg.units[5 * LED_UNITS_PER_GROUP..]
+                .iter()
+                .all(|u| *u == [0, 0, 0]),
+            "группы за пределами палитры обязаны остаться чёрными"
         );
     }
 
