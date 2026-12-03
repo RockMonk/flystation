@@ -12,11 +12,13 @@
 - Тесты для всех критичных частей + широкое логирование (tracing) — с первой фазы.
 - Лицензия: GPL-3.0-or-later (предложена, не утверждена).
 
-**Текущий статус (2026-12-02):** фазы 0–4 выполнены и проверены на железе.
+**Текущий статус (2026-12-04):** фазы 0–6 выполнены и проверены на железе.
 Работают passthrough, виртуальный пад, ремап, профили с горячей заменой, активаторы,
-Shift-слои, слоты, комбо, зоны, gyro→mouse/stick, flick stick, stick→mouse и
-mouse→stick. Следующая крупная фаза — 5 (конфигурация устройства); radial menu
-вынесен в 4b, GUI — фаза 6.
+Shift-слои, слоты, комбо, зоны, gyro→mouse/stick, flick stick, stick→mouse,
+mouse→stick, конфигурация устройства (LED, кривые стиков, backup/restore) и GUI на
+iced (профили, раскладка, стики/триггеры, гиро, подсветка, комбо, настройки).
+Следующая крупная фаза — 7 (упаковка и релиз Linux v0.1); radial menu вынесен в 4b,
+per-app профили и tray — в 6b.
 
 ---
 
@@ -276,24 +278,28 @@ name = "aim"
   действие, оверлей не мешает вводу в игре.
 
 
-### Фаза 5 — Конфигурация устройства (2–4 недели) → **M4: Space Station parity**
+### Фаза 5 — Конфигурация устройства (2–4 недели) → **M4: Space Station parity** ✅ Выполнено 2026-12-03
 
-- Формат config-блобов (KeyMapping, JoyMapping/Curve, TriggerMapping/AutoTrigger/TriggerMotor,
-  MotionMapping, Macro, LED, Motor — структуры из flydigictl beans.go).
-- **Safety-модель записи** (как openflydigi): бэкап → модификация → staged chunked write →
-  read-back → сравнение → rollback; подтверждение на destructive-операции.
-- CLI: `led`, `stick-curve`, `device-config backup/restore`.
-- **Тесты**: бэкап/запись/read-back/rollback на mock, затем на железе.
-- **Логирование**: каждая запись конфигов — аудит-событие.
+- [x] Формат config-блобов (LED, JoyMapping/Curve, TriggerMapping; общий разбор
+  KeyMapping/MotionMapping/Macro/Motor из flydigictl beans.go).
+- [x] **Safety-модель записи**: бэкап → модификация → staged chunked write →
+  read-back → сравнение → проверяемый rollback.
+- [x] CLI: `led show/steady/streamlined`, `stick-curve show/set`,
+  `device-config backup/restore`.
+- [x] **Тесты**: бэкап/запись/read-back/rollback на mock и на железе.
+- [x] **Логирование**: каждая запись конфигов — аудит-событие.
+- [x] Живая проверка: LED FF0000 применён и подтверждён read-back; restore вернул
+  mode 6; повторный backup побитово совпал с исходным; stick-curve без изменений.
 
-**Готово, когда:** LED/кривые/вибро/макросы настраиваются на устройстве, переживают
-переподключение; бэкап/восстановление работает.
+**Готово, когда:** LED и кривые настраиваются на устройстве, переживают
+переподключение; бэкап/восстановление работает. — Выполнено. Device-side макросы
+и моторы в GUI не выносились: это отдельное расширение поверх того же safety-слоя.
 
-### Фаза 6 — GUI на iced (3–6 недель)
+### Фаза 6 — GUI на iced (3–6 недель) ✅ Выполнено 2026-12-04
 
-> Статус: 6.0–6.6 реализованы (каркас, профили, раскладка, стики/триггеры/гиро,
-> подсветка и конфиг устройства, комбо, диагностика и настройки приложения);
-> 6.7 — полировка и живой прогон GUI на железе. Per-app автопрофили — 6b.
+> Статус: 6.0–6.7 реализованы (каркас, профили, раскладка, стики/триггеры/гиро,
+> подсветка и конфиг устройства, комбо, диагностика и настройки приложения,
+> полировка и живой прогон). Per-app автопрофили и tray — 6b.
 
 - **iced** (версия зафиксирована в workspace): Elm-архитектура, `Subscription` для
   IPC-стрима состояния, `canvas` для визуализации пада и редактора кривых.
@@ -308,7 +314,10 @@ name = "aim"
 - **Тесты**: update-логика UI (чистые функции Message→State), IPC-клиент на mock.
 
 **Готово, когда:** полный цикл «создал профиль мышкой → применил → играю» без CLI;
-UI собирается и работает на Linux (Windows-сборка в CI).
+UI собирается и работает на Linux (Windows-сборка в CI). — Выполнено: живой прогон
+6.7 на Vader 4 Pro подтверждён пользователем; LED, раскладка, запись клавиши, комбо,
+X/Y и навигация проверены. Tray-иконка не входила в обязательный результат и
+осталась в 6b.
 
 ### Фаза 7 — Упаковка и полировка Linux (1–2 недели)
 
@@ -404,7 +413,7 @@ UI собирается и работает на Linux (Windows-сборка в 
 
 ---
 
-## 7. Структура проекта (состояние после фазы 4)
+## 7. Структура проекта (состояние после фазы 6)
 
 Cargo workspace: крейты `flydigi-proto`, `input-engine`, `vdev`, `platform`,
 `flystationd`, `flystation-cli`, `flystation-ui` (iced), `flystation-ipc`.
@@ -415,11 +424,15 @@ Cargo workspace: крейты `flydigi-proto`, `input-engine`, `vdev`, `platform
   Windows — заглушка (фаза 9).
 - Движок: профили, активаторы, слои/шорткаты/слоты, комбо, зоны, кривые,
   gyro→mouse/stick, flick stick, stick→mouse, mouse→stick; `Clock`/`VirtualClock`.
-- Демон: hotplug, grab, профиль-менеджер, IPC (Unix socket), FF-passthrough с watchdog.
+- Демон: hotplug, grab, профиль-менеджер, IPC (Unix socket), FF-passthrough с watchdog,
+  safety-запись конфигов устройства (бэкап → запись → read-back → проверяемый откат).
 - CLI (clap): `info`, `status`, `dump`, `buttons`, `gyro`, `passthrough`, `fftest`,
-  `apply`, `profiles`, `current-profile`, `rumble`; `led`/`logs` — заглушки.
-- UI (iced) — окно-заглушка до фазы 6.
-- CI (ubuntu + windows), rust-toolchain, udev/systemd/environment.d в `contrib/`.
+  `apply`, `profiles`, `current-profile`, `rumble`, `led`, `stick-curve`,
+  `device-config backup/restore`, `logs`.
+- UI (iced): обзор, профили, раскладка с записью клавиши, стики/триггеры, гиро и мышь,
+  подсветка и конфиг устройства, комбо, настройки, диагностика и логи.
+- CI (ubuntu + windows), rust-toolchain, udev/systemd/environment.d в `contrib/`,
+  `.desktop`-файл GUI.
 
 
 Команды:
@@ -430,19 +443,19 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p flystationd     # демон
 cargo run -p flystation-cli -- status   # состояние демона и метрики
 cargo run -p flystation-cli -- apply profiles/advanced.toml
-cargo run -p flystation-ui   # окно iced (заглушка до фазы 6)
+cargo run -p flystation-ui   # окно iced
 RUST_LOG=flydigi_proto=trace cargo run -p flystation-cli -- info
 ```
 
 ## 8. Ближайшие шаги
 
-1. Вынести инверсию и чувствительность gyro / stick→mouse / mouse→stick в настройки
-   (IPC + CLI, затем UI) — запрос пользователя.
-2. Фаза 5: конфигурация устройства (config-блобы, safety-модель записи, CLI
-   `led`/`stick-curve`/`device-config`).
-3. Фаза 6: GUI на iced (экраны устройства, маппинга, профилей, Space Station).
-4. Radial menu (4b) и виртуальные DS4/Switch через uhid — по запросу.
-5. Фаза 7: упаковка (PKGBUILD, документация, релиз v0.1).
+1. **Фаза 7 (следующая):** PKGBUILD/AUR, systemd user service, udev/environment.d,
+   руководство по профилям и troubleshooting, fuzz парсера, релиз **v0.1 Linux**.
+2. **6b (по запросу):** per-app автопрофили и tray-иконка.
+3. **4b (по запросу):** radial menu на layer-shell/X11.
+4. **Фаза 8:** другие геймпады Flydigi (Vader 3 Pro, Apex 3/4, Direwolf; затем V2 —
+   Apex 5/6, Vader 5 Pro).
+5. **Фаза 9:** порт на Windows (ViGEmBus/HidHide/SendInput, named pipes), релиз v0.2.
 
 
 **Рабочее название** `flystation` — можно поменять до первого релиза.
