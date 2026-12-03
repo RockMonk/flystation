@@ -340,6 +340,35 @@ fn run_session_inner(
     Ok(())
 }
 
+/// Сколько ждать пакеты конфига в одном запросе. Устройство отвечает
+/// за десятки миллисекунд; 5 с давали долгие зависания GUI при сбое.
+#[cfg(target_os = "linux")]
+const CONFIG_READ_TIMEOUT: Duration = Duration::from_millis(1200);
+
+/// Сколько ждать ACK на один пакет записи. Потеря ACK — штатная ситуация
+/// (устройство уже применило пакет), поэтому ждём недолго и проверяем read-back.
+#[cfg(target_os = "linux")]
+const CONFIG_WRITE_ACK_TIMEOUT: Duration = Duration::from_millis(800);
+
+/// Пауза перед чтением конфига после записи/сбоя: устройству нужно время
+/// завершить обработку, а очереди hidraw — отдать накопившиеся отчёты.
+#[cfg(target_os = "linux")]
+const CONFIG_SETTLE: Duration = Duration::from_millis(300);
+
+/// Вычитывает накопившиеся отчёты (поток ввода и хвосты прошлых команд),
+/// чтобы ConfigReader не разбирал устаревшие пакеты.
+#[cfg(target_os = "linux")]
+fn drain_hid(hid: &mut platform::linux::HidRaw, budget: Duration) {
+    let deadline = Instant::now() + budget;
+    let mut buf = [0u8; 64];
+    while Instant::now() < deadline {
+        match hid.read_timeout(&mut buf, 5) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+}
+
 /// Чтение блоба конфига с hidraw сессии (команды 235/229).
 /// Устройство игнорирует запрос сразу после предыдущей передачи,
 /// поэтому при неудаче — пауза 300 мс и повтор, до 3 попыток (как в CLI).
@@ -350,16 +379,17 @@ fn read_blob_from_hid(
     config_id: u8,
 ) -> anyhow::Result<Vec<u8>> {
     use flydigi_proto::config::{read_config_request, ConfigReader};
+    drain_hid(hid, Duration::from_millis(30));
     for attempt in 0..3 {
         if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(CONFIG_SETTLE);
         }
         hid.write(&read_config_request(led, config_id))?;
         let mut reader = ConfigReader::new(led);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + CONFIG_READ_TIMEOUT;
         let mut buf = [0u8; 64];
         while Instant::now() < deadline {
-            let n = hid.read_timeout(&mut buf, 500)?;
+            let n = hid.read_timeout(&mut buf, 100)?;
             if n == 0 {
                 continue;
             }
@@ -392,10 +422,10 @@ fn write_blob_to_hid(
             .next_packet()
             .expect("пакет есть, пока сессия не завершена");
         hid.write(&packet)?;
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + CONFIG_WRITE_ACK_TIMEOUT;
         let mut acked = false;
         while Instant::now() < deadline {
-            let n = hid.read_timeout(&mut buf, 200)?;
+            let n = hid.read_timeout(&mut buf, 100)?;
             if n == 0 {
                 continue;
             }
@@ -406,12 +436,28 @@ fn write_blob_to_hid(
                 }
             }
         }
-        if !acked && !session.on_timeout() {
-            anyhow::bail!(
-                "устройство не подтвердило пакет {} из {} (ACK не пришёл, повторы исчерпаны)",
-                session.index() + 1,
-                session.parcel_count()
-            );
+        if !acked {
+            // Последний пакет LED устройство не подтверждает штатно, хотя
+            // применяет; повторять его три раза бессмысленно — решение
+            // принимает read-back в apply_led_safely.
+            if session.index() + 1 >= session.parcel_count() {
+                tracing::info!("последний пакет LED не подтверждён (штатно), проверяю read-back");
+                return Ok(());
+            }
+            if !session.on_timeout() {
+                // ACK может потеряться, хотя пакет применён. Не обрываем
+                // запись: шлём остальные пакеты, а совпадение проверяем
+                // read-back — при расхождении apply_led_safely откатит бэкап.
+                tracing::warn!(
+                    packet = session.index() + 1,
+                    total = session.parcel_count(),
+                    "ACK не пришёл после повторов — пропускаю пакет, проверю read-back"
+                );
+                session.skip_unacked();
+                // Выбрасываем возможные запоздавшие ACK, чтобы они не были
+                // приняты за подтверждение следующего пакета.
+                drain_hid(hid, Duration::from_millis(30));
+            }
         }
     }
     Ok(())
@@ -441,23 +487,95 @@ fn led_backup_path() -> std::path::PathBuf {
     base.join(format!("led-{stamp}.bin"))
 }
 
-/// Safety-запись LED (Фаза 5): бэкап в файл → запись → read-back →
-/// откат записью бэкапа при несовпадении.
+/// Откат LED к бэкапу с проверкой результата чтением. Возвращает Err,
+/// если откат не подтверждён read-back: молча оставлять устройство
+/// в неизвестном состоянии нельзя.
 #[cfg(target_os = "linux")]
-fn apply_led_safely(hid: &mut platform::linux::HidRaw, new_blob: &[u8]) -> Result<(), String> {
+fn rollback_led(hid: &mut platform::linux::HidRaw, backup: &[u8]) -> Result<(), String> {
+    if let Err(e) = write_blob_to_hid(hid, backup, 0, true) {
+        tracing::warn!(error = %e, "откат LED без ACK, проверяю read-back");
+        std::thread::sleep(CONFIG_SETTLE);
+    }
+    match read_blob_from_hid(hid, true, 0) {
+        Ok(back) if config_blobs_match(backup, &back) => {
+            tracing::info!("откат LED подтверждён read-back");
+            Ok(())
+        }
+        Ok(back) => {
+            tracing::error!(
+                expected = backup.len(),
+                actual = back.len(),
+                "read-back после отката не совпал с бэкапом"
+            );
+            Err("откат записан, но read-back не совпал с бэкапом".to_string())
+        }
+        Err(e) => Err(format!("откат не подтверждён чтением: {e}")),
+    }
+}
+
+/// Safety-запись LED (Фаза 5): бэкап в файл → запись → read-back →
+/// откат записью бэкапа при несовпадении. Потерянный ACK не считается
+/// провалом, если read-back совпал с записанным блобом: устройство
+/// часто применяет пакет, но не успевает подтвердить его.
+#[cfg(target_os = "linux")]
+fn apply_led_safely(hid: &mut platform::linux::HidRaw, new_blob: &[u8]) -> Result<Vec<u8>, String> {
     let backup = read_blob_from_hid(hid, true, 0).map_err(|e| e.to_string())?;
     let path = led_backup_path();
     std::fs::write(&path, &backup)
         .map_err(|e| format!("не удалось сохранить бэкап LED {}: {e}", path.display()))?;
     tracing::info!(path = %path.display(), bytes = backup.len(), "бэкап LED перед записью из GUI");
-    write_blob_to_hid(hid, new_blob, 0, true).map_err(|e| e.to_string())?;
-    let readback = read_blob_from_hid(hid, true, 0).map_err(|e| e.to_string())?;
+
+    if let Err(write_err) = write_blob_to_hid(hid, new_blob, 0, true) {
+        tracing::warn!(
+            error = %write_err,
+            "запись LED не подтверждена ACK, проверяю фактическое состояние"
+        );
+        std::thread::sleep(CONFIG_SETTLE);
+        match read_blob_from_hid(hid, true, 0) {
+            Ok(back) if config_blobs_match(new_blob, &back) => {
+                tracing::info!("read-back совпал: LED применён, несмотря на потерянный ACK");
+                return Ok(back);
+            }
+            Ok(_) => {
+                let rollback = rollback_led(hid, &backup);
+                return Err(match rollback {
+                    Ok(()) => format!(
+                        "запись LED не удалась ({write_err}); выполнен проверенный откат к бэкапу"
+                    ),
+                    Err(re) => {
+                        format!("запись LED не удалась ({write_err}); откат не подтверждён: {re}")
+                    }
+                });
+            }
+            Err(read_err) => {
+                let rollback = rollback_led(hid, &backup);
+                return Err(match rollback {
+                    Ok(()) => format!(
+                        "запись LED не удалась ({write_err}); read-back: {read_err}; откат подтверждён"
+                    ),
+                    Err(re) => format!(
+                        "запись LED не удалась ({write_err}); read-back: {read_err}; откат не подтверждён: {re}"
+                    ),
+                });
+            }
+        }
+    }
+
+    let readback = read_blob_from_hid(hid, true, 0)
+        .map_err(|e| format!("LED записан с ACK, но read-back не удался: {e}"))?;
     if config_blobs_match(new_blob, &readback) {
-        return Ok(());
+        return Ok(readback);
     }
     tracing::warn!("read-back LED не совпал, откат к бэкапу");
-    let _ = write_blob_to_hid(hid, &backup, 0, true);
-    Err("read-back не совпал с записанным LED-блобом; выполнен откат к бэкапу".to_string())
+    match rollback_led(hid, &backup) {
+        Ok(()) => Err(
+            "read-back не совпал с записанным LED-блобом; выполнен проверенный откат к бэкапу"
+                .to_string(),
+        ),
+        Err(e) => Err(format!(
+            "read-back не совпал с записанным LED-блобом; откат не подтверждён: {e}"
+        )),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -555,8 +673,7 @@ fn execute_device_op(hid: &mut platform::linux::HidRaw, shared_state: &Arc<Mutex
                 let mut cfg = flydigi_proto::config::parse_led_config(&blob)?;
                 cfg.set_steady(rgb, brightness.unwrap_or(cfg.light_scale));
                 let new_blob = flydigi_proto::config::serialize_led_write_blob(&cfg);
-                apply_led_safely(hid, &new_blob)?;
-                let back = read_blob_from_hid(hid, true, 0).map_err(|e| e.to_string())?;
+                let back = apply_led_safely(hid, &new_blob)?;
                 let cfg = flydigi_proto::config::parse_led_config(&back)?;
                 Ok(led_summary(&cfg, back.len()))
             })(),
@@ -568,8 +685,7 @@ fn execute_device_op(hid: &mut platform::linux::HidRaw, shared_state: &Arc<Mutex
                 let mut cfg = flydigi_proto::config::parse_led_config(&blob)?;
                 cfg.set_streamlined(speed, brightness.unwrap_or(cfg.light_scale));
                 let new_blob = flydigi_proto::config::serialize_led_write_blob(&cfg);
-                apply_led_safely(hid, &new_blob)?;
-                let back = read_blob_from_hid(hid, true, 0).map_err(|e| e.to_string())?;
+                let back = apply_led_safely(hid, &new_blob)?;
                 let cfg = flydigi_proto::config::parse_led_config(&back)?;
                 Ok(led_summary(&cfg, back.len()))
             })(),
