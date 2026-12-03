@@ -1,0 +1,252 @@
+//! Страница «Комбо» (этап 6.6): редактор комбо/макросов движка
+//! (Фаза 4) поверх `ProfileDraft`. Шаги — press/release кнопки,
+//! клавиши и мыши, pause, rumble и break; repeat 0 — бесконечно.
+//! Правки применяет app.rs через черновик профиля, страница только
+//! показывает состояние и шлёт сообщения.
+
+use iced::widget::{button, column, row, slider, text, text_input};
+use iced::Element;
+use input_engine::combos::{Combo, ComboStep};
+use input_engine::profile::Profile;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepKindChoice {
+    PressButton,
+    ReleaseButton,
+    PressKey,
+    ReleaseKey,
+    PressMouse,
+    ReleaseMouse,
+    Pause,
+    Rumble,
+    Break,
+}
+
+#[derive(Debug, Clone)]
+pub enum CombosMessage {
+    Select(usize),
+    AddCombo,
+    Delete(usize),
+    NameChanged(usize, String),
+    RepeatChanged(usize, u32),
+    AddStep(usize, StepKindChoice),
+    DeleteStep(usize, usize),
+    MoveStepUp(usize, usize),
+    MoveStepDown(usize, usize),
+    StepTargetChanged(usize, usize, String),
+    StepNumberChanged(usize, usize, u64),
+}
+
+/// Шаг по умолчанию для кнопки «добавить шаг»: значения валидны по
+/// `Combo::validate` (кнопка A, KEY_R, BTN_LEFT, пауза 100 мс,
+/// rumble 200 мс).
+pub fn default_step(kind: StepKindChoice) -> ComboStep {
+    match kind {
+        StepKindChoice::PressButton => ComboStep::PressButton { code: "A".into() },
+        StepKindChoice::ReleaseButton => ComboStep::ReleaseButton { code: "A".into() },
+        StepKindChoice::PressKey => ComboStep::PressKey {
+            code: "KEY_R".into(),
+        },
+        StepKindChoice::ReleaseKey => ComboStep::ReleaseKey {
+            code: "KEY_R".into(),
+        },
+        StepKindChoice::PressMouse => ComboStep::PressMouse {
+            button: "BTN_LEFT".into(),
+        },
+        StepKindChoice::ReleaseMouse => ComboStep::ReleaseMouse {
+            button: "BTN_LEFT".into(),
+        },
+        StepKindChoice::Pause => ComboStep::Pause { ms: 100 },
+        StepKindChoice::Rumble => ComboStep::Rumble {
+            left: 255,
+            right: 255,
+            left_trigger: 0,
+            right_trigger: 0,
+            duration_ms: 200,
+        },
+        StepKindChoice::Break => ComboStep::Break,
+    }
+}
+
+/// Короткое описание шага для списка.
+pub fn step_summary(step: &ComboStep) -> String {
+    match step {
+        ComboStep::PressButton { code } => format!("нажать кнопку {code}"),
+        ComboStep::ReleaseButton { code } => format!("отпустить кнопку {code}"),
+        ComboStep::PressKey { code } => format!("нажать клавишу {code}"),
+        ComboStep::ReleaseKey { code } => format!("отпустить клавишу {code}"),
+        ComboStep::PressMouse { button } => format!("нажать мышь {button}"),
+        ComboStep::ReleaseMouse { button } => format!("отпустить мышь {button}"),
+        ComboStep::Pause { ms } => format!("пауза {ms} мс"),
+        ComboStep::Rumble {
+            left,
+            right,
+            left_trigger,
+            right_trigger,
+            duration_ms,
+        } => format!(
+            "вибрация L={left} R={right} LT={left_trigger} RT={right_trigger}, {duration_ms} мс"
+        ),
+        ComboStep::Break => "стоп (break)".to_string(),
+    }
+}
+
+/// Редактируемая строка шага: код кнопки/клавиши/кнопки мыши.
+pub fn step_target(step: &ComboStep) -> Option<&str> {
+    match step {
+        ComboStep::PressButton { code } | ComboStep::ReleaseButton { code } => Some(code),
+        ComboStep::PressKey { code } | ComboStep::ReleaseKey { code } => Some(code),
+        ComboStep::PressMouse { button } | ComboStep::ReleaseMouse { button } => Some(button),
+        ComboStep::Pause { .. } | ComboStep::Rumble { .. } | ComboStep::Break => None,
+    }
+}
+
+/// Редактируемое число шага: пауза или длительность rumble (мс).
+/// Диапазоны по валидации движка применяет app.rs: pause ≤ 60000,
+/// rumble ≤ 10000.
+pub fn step_number(step: &ComboStep) -> Option<u64> {
+    match step {
+        ComboStep::Pause { ms } => Some(*ms),
+        ComboStep::Rumble { duration_ms, .. } => Some(*duration_ms),
+        _ => None,
+    }
+}
+
+pub fn view<'a>(profile: &'a Profile, selected: Option<usize>) -> Element<'a, CombosMessage> {
+    let mut col = column![
+        text("Комбо").size(20),
+        text("Комбо — макросы движка: шаги выполняются по нажатию кнопки с действием Combo. Правки идут в черновик профиля (Apply/Save — панелью внизу)."),
+        button("Добавить комбо").on_press(CombosMessage::AddCombo),
+    ]
+    .spacing(8);
+    if profile.combos.is_empty() {
+        col = col.push(text("В профиле пока нет комбо."));
+    }
+    for (i, combo) in profile.combos.iter().enumerate() {
+        let title = if combo.name.trim().is_empty() {
+            format!("комбо {}", i + 1)
+        } else {
+            combo.name.clone()
+        };
+        col = col.push(
+            row![
+                button(text(title)).on_press(CombosMessage::Select(i)),
+                button("Удалить").on_press(CombosMessage::Delete(i)),
+                text(format!(
+                    "шагов: {}  repeat: {}",
+                    combo.steps.len(),
+                    combo.repeat
+                )),
+            ]
+            .spacing(8),
+        );
+        if selected == Some(i) {
+            col = col.push(combo_editor(i, combo));
+            let status = match combo.validate() {
+                Ok(()) => "комбо валидно".to_string(),
+                Err(e) => format!("ошибка комбо: {e}"),
+            };
+            col = col.push(text(status));
+        }
+    }
+    col.into()
+}
+
+fn combo_editor<'a>(idx: usize, combo: &'a Combo) -> Element<'a, CombosMessage> {
+    let mut col = column![
+        row![
+            text("Имя:"),
+            text_input("combo-name", &combo.name)
+                .on_input(move |s| CombosMessage::NameChanged(idx, s)),
+        ]
+        .spacing(8),
+        row![
+            text(format!("Повторов: {} (0 — бесконечно)", combo.repeat)),
+            slider(0.0..=1000.0, combo.repeat as f32, move |v| {
+                CombosMessage::RepeatChanged(idx, v as u32)
+            })
+            .step(1.0_f32),
+        ]
+        .spacing(8),
+    ]
+    .spacing(8);
+    for (j, step) in combo.steps.iter().enumerate() {
+        let mut r = row![text(format!("{}. {}", j + 1, step_summary(step)))].spacing(8);
+        if let Some(target) = step_target(step) {
+            r = r.push(
+                text_input("код", target)
+                    .on_input(move |s| CombosMessage::StepTargetChanged(idx, j, s)),
+            );
+        }
+        if let Some(num) = step_number(step) {
+            r = r.push(
+                slider(0.0..=60000.0, num as f32, move |v| {
+                    CombosMessage::StepNumberChanged(idx, j, v as u64)
+                })
+                .step(50.0_f32),
+            );
+        }
+        r = r.push(button("↑").on_press(CombosMessage::MoveStepUp(idx, j)));
+        r = r.push(button("↓").on_press(CombosMessage::MoveStepDown(idx, j)));
+        r = r.push(button("×").on_press(CombosMessage::DeleteStep(idx, j)));
+        col = col.push(r);
+    }
+    col = col.push(text("Добавить шаг:"));
+    col = col.push(
+        row![
+            button("кнопка ↓").on_press(CombosMessage::AddStep(idx, StepKindChoice::PressButton)),
+            button("кнопка ↑").on_press(CombosMessage::AddStep(idx, StepKindChoice::ReleaseButton)),
+            button("клавиша ↓").on_press(CombosMessage::AddStep(idx, StepKindChoice::PressKey)),
+            button("клавиша ↑").on_press(CombosMessage::AddStep(idx, StepKindChoice::ReleaseKey)),
+            button("мышь ↓").on_press(CombosMessage::AddStep(idx, StepKindChoice::PressMouse)),
+            button("мышь ↑").on_press(CombosMessage::AddStep(idx, StepKindChoice::ReleaseMouse)),
+        ]
+        .spacing(8),
+    );
+    col = col.push(
+        row![
+            button("пауза").on_press(CombosMessage::AddStep(idx, StepKindChoice::Pause)),
+            button("вибрация").on_press(CombosMessage::AddStep(idx, StepKindChoice::Rumble)),
+            button("break").on_press(CombosMessage::AddStep(idx, StepKindChoice::Break)),
+        ]
+        .spacing(8),
+    );
+    col.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_steps_form_valid_combo() {
+        let combo = Combo {
+            name: "test".into(),
+            steps: vec![
+                default_step(StepKindChoice::PressKey),
+                default_step(StepKindChoice::Pause),
+                default_step(StepKindChoice::ReleaseKey),
+                default_step(StepKindChoice::Rumble),
+                default_step(StepKindChoice::Break),
+            ],
+            repeat: 1,
+        };
+        assert!(combo.validate().is_ok());
+    }
+
+    #[test]
+    fn target_and_number_hit_right_steps() {
+        assert_eq!(
+            step_target(&ComboStep::PressButton { code: "B".into() }),
+            Some("B")
+        );
+        assert_eq!(step_target(&ComboStep::Break), None);
+        assert_eq!(step_number(&ComboStep::Pause { ms: 250 }), Some(250));
+        assert_eq!(
+            step_number(&ComboStep::PressMouse {
+                button: "BTN_LEFT".into()
+            }),
+            None
+        );
+    }
+}
