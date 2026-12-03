@@ -2,7 +2,7 @@
 //! Состояние демона (подключение, метрики, device info, pending rumble)
 //! хранится в SharedState и обновляется из run_session.
 
-use flystation_ipc::{DaemonStatus, DeviceInfo, Request, Response};
+use flystation_ipc::{DaemonStatus, DeviceInfo, MotionSettings, Request, Response};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -24,6 +24,25 @@ pub struct PendingProfile {
     pub toml: String,
 }
 
+/// Операция с конфигом устройства для сессии демона (этап 6.5).
+/// IPC только ставит её в очередь — сессия выполняет чтение/запись
+/// на том же hidraw, что и ввод, чтобы не было двух владельцев HID.
+/// Чтение/запись занимают секунды, поэтому ответ IPC — сразу, а
+/// результат появляется в led_summary/device_summary/device_op_error.
+#[derive(Debug, Clone)]
+pub enum DeviceConfigOp {
+    ReadLed,
+    ReadDevice,
+    SetLedSteady {
+        rgb: [u8; 3],
+        brightness: Option<u8>,
+    },
+    SetLedStreamlined {
+        speed: u8,
+        brightness: Option<u8>,
+    },
+}
+
 #[derive(Debug, Default)]
 pub struct SharedState {
     pub device_connected: bool,
@@ -36,6 +55,12 @@ pub struct SharedState {
     pub pending_rumble: Option<RumbleRequest>,
     pub active_profile_name: Option<String>,
     pub pending_profile: Option<PendingProfile>,
+    pub live_state: Option<flystation_ipc::LiveState>,
+    pub pending_device_op: Option<DeviceConfigOp>,
+    pub led_summary: Option<String>,
+    pub device_summary: Option<String>,
+    pub device_op_error: Option<String>,
+    pub device_op_busy: bool,
 }
 
 pub struct IpcServer {
@@ -175,7 +200,195 @@ impl IpcServer {
                     Err(_) => Response::error("IPC-состояние недоступно"),
                 }
             }
+            Request::SaveProfile { toml } => {
+                let profile = match input_engine::profile::Profile::from_toml(&toml) {
+                    Ok(p) => p,
+                    Err(e) => return Response::error(format!("неверный профиль: {e}")),
+                };
+                if let Err(e) = profile.validate() {
+                    return Response::error(format!("профиль не прошёл валидацию: {e}"));
+                }
+                match save_profile_toml(&profile.name, &toml) {
+                    Ok(()) => Response::profile_name(profile.name),
+                    Err(e) => Response::error(format!("не удалось сохранить профиль: {e}")),
+                }
+            }
+            Request::GetNamedProfile { name } => match read_profile_toml(&name) {
+                Ok((profile_name, toml)) => Response::profile(profile_name, toml),
+                Err(e) => Response::error(e),
+            },
+            Request::DeleteProfile { name } => {
+                let active = self
+                    .state
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.active_profile_name.clone());
+                match delete_profile_toml(&name, active.as_deref()) {
+                    Ok(()) => Response::ok(),
+                    Err(e) => Response::error(e),
+                }
+            }
+            Request::GetLedConfig { force } => match self.state.lock() {
+                Ok(mut s) => {
+                    if force {
+                        s.led_summary = None;
+                        s.device_op_error = None;
+                    }
+                    if let Some(summary) = s.led_summary.clone() {
+                        Response::led_summary(summary)
+                    } else if let Some(e) = s.device_op_error.take() {
+                        Response::error(e)
+                    } else {
+                        if s.pending_device_op.is_none() && !s.device_op_busy {
+                            s.pending_device_op = Some(DeviceConfigOp::ReadLed);
+                        }
+                        Response::error("LED читается из устройства, повторите через секунду")
+                    }
+                }
+                Err(_) => Response::error("IPC-состояние недоступно"),
+            },
+            Request::GetDeviceConfig { force } => match self.state.lock() {
+                Ok(mut s) => {
+                    if force {
+                        s.device_summary = None;
+                        s.device_op_error = None;
+                    }
+                    if let Some(summary) = s.device_summary.clone() {
+                        Response::device_summary(summary)
+                    } else if let Some(e) = s.device_op_error.take() {
+                        Response::error(e)
+                    } else {
+                        if s.pending_device_op.is_none() && !s.device_op_busy {
+                            s.pending_device_op = Some(DeviceConfigOp::ReadDevice);
+                        }
+                        Response::error("конфиг читается из устройства, повторите через секунду")
+                    }
+                }
+                Err(_) => Response::error("IPC-состояние недоступно"),
+            },
+            Request::SetLedSteady { rgb, brightness } => {
+                if let Some(b) = brightness {
+                    if b > 100 {
+                        return Response::error("яркость вне диапазона 0..=100");
+                    }
+                }
+                match self.state.lock() {
+                    Ok(mut s) => {
+                        if s.device_op_busy || s.pending_device_op.is_some() {
+                            Response::error("операция с устройством уже выполняется, подождите")
+                        } else {
+                            s.led_summary = None;
+                            s.device_op_error = None;
+                            s.pending_device_op =
+                                Some(DeviceConfigOp::SetLedSteady { rgb, brightness });
+                            Response::ok()
+                        }
+                    }
+                    Err(_) => Response::error("IPC-состояние недоступно"),
+                }
+            }
+            Request::SetLedStreamlined { speed, brightness } => {
+                if speed > 100 {
+                    return Response::error("скорость вне диапазона 0..=100");
+                }
+                if let Some(b) = brightness {
+                    if b > 100 {
+                        return Response::error("яркость вне диапазона 0..=100");
+                    }
+                }
+                match self.state.lock() {
+                    Ok(mut s) => {
+                        if s.device_op_busy || s.pending_device_op.is_some() {
+                            Response::error("операция с устройством уже выполняется, подождите")
+                        } else {
+                            s.led_summary = None;
+                            s.device_op_error = None;
+                            s.pending_device_op =
+                                Some(DeviceConfigOp::SetLedStreamlined { speed, brightness });
+                            Response::ok()
+                        }
+                    }
+                    Err(_) => Response::error("IPC-состояние недоступно"),
+                }
+            }
+            Request::GetProfile => {
+                let pending = self
+                    .state
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.pending_profile.clone());
+                match pending {
+                    Some(p) => Response::profile(p.name, p.toml),
+                    None => {
+                        Response::error("профиль не применён: сначала примените профиль (apply)")
+                    }
+                }
+            }
+            Request::GetLiveState => {
+                let live = self.state.lock().ok().and_then(|s| s.live_state.clone());
+                match live {
+                    Some(live) => Response::live_state(live),
+                    None => Response::error(
+                        "живое состояние недоступно: устройство не подключено или сессия не активна",
+                    ),
+                }
+            }
+            Request::GetMotionSettings => match self.current_profile() {
+                Ok(profile) => Response::motion_settings(MotionSettings::from(&profile)),
+                Err(e) => Response::error(e),
+            },
+            Request::SetMotionSettings { settings } => {
+                if let Err(e) = settings.validate() {
+                    return Response::error(format!("настройки не прошли валидацию: {e}"));
+                }
+                let mut profile = match self.current_profile() {
+                    Ok(p) => p,
+                    Err(e) => return Response::error(e),
+                };
+                profile.gyro = settings.gyro.clone();
+                profile.stick_to_mouse = settings.stick_to_mouse;
+                profile.mouse_to_stick = settings.mouse_to_stick;
+                if let Err(e) = profile.validate() {
+                    return Response::error(format!("профиль не прошёл валидацию: {e}"));
+                }
+                let toml = match profile.to_toml() {
+                    Ok(t) => t,
+                    Err(e) => {
+                        return Response::error(format!("не удалось сериализовать профиль: {e}"))
+                    }
+                };
+                if let Err(e) = save_profile_toml(&profile.name, &toml) {
+                    return Response::error(format!("не удалось сохранить профиль: {e}"));
+                }
+                match self.state.lock() {
+                    Ok(mut s) => {
+                        s.pending_profile = Some(PendingProfile {
+                            name: profile.name.clone(),
+                            toml,
+                        });
+                        s.active_profile_name = Some(profile.name.clone());
+                        Response::motion_settings(settings)
+                    }
+                    Err(_) => Response::error("IPC-состояние недоступно"),
+                }
+            }
         }
+    }
+
+    /// Активный профиль демона: последний применённый (pending хранит его
+    /// TOML и после горячей замены в сессии).
+    fn current_profile(&self) -> Result<input_engine::profile::Profile, String> {
+        let pending = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|s| s.pending_profile.clone());
+        let pending = pending
+            .ok_or_else(|| "профиль не применён: сначала примените профиль (apply)".to_string())?;
+        let profile = input_engine::profile::Profile::from_toml(&pending.toml)
+            .map_err(|e| format!("активный профиль не парсится: {e}"))?;
+        profile.validate()?;
+        Ok(profile)
     }
 
     pub fn status(&self) -> DaemonStatus {
@@ -224,6 +437,82 @@ pub fn load_slot_profile(slot: usize) -> Option<PendingProfile> {
         name: profile.name,
         toml,
     })
+}
+
+/// Сохранить TOML профиля в каталог профилей. Если файл с таким именем
+/// профиля уже есть — перезаписывается он, иначе создаётся `<name>.toml`
+/// (в имени файла недопустимые символы заменяются на `-`).
+fn save_profile_toml(name: &str, toml: &str) -> std::io::Result<()> {
+    let dir = profiles_dir();
+    std::fs::create_dir_all(&dir)?;
+    let mut target: Option<PathBuf> = None;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if let Ok(p) = input_engine::profile::Profile::from_toml(&text) {
+                    if p.name == name {
+                        target = Some(path);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let path = target.unwrap_or_else(|| {
+        let stem: String = name
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        dir.join(format!("{stem}.toml"))
+    });
+    std::fs::write(path, toml)
+}
+
+/// Путь файла профиля по stem из ListProfiles. Stem приходит от
+/// клиента, поэтому запрещаем разделители путей и `..`: файл всегда
+/// остаётся внутри каталога профилей.
+fn profile_file_path(stem: &str) -> Option<PathBuf> {
+    if stem.is_empty() || stem.contains('/') || stem.contains('\\') || stem.contains("..") {
+        return None;
+    }
+    Some(profiles_dir().join(format!("{stem}.toml")))
+}
+
+/// Прочитать и провалидировать профиль по stem; возвращает имя
+/// профиля из его TOML и сам TOML-текст.
+fn read_profile_toml(stem: &str) -> Result<(String, String), String> {
+    let path =
+        profile_file_path(stem).ok_or_else(|| format!("недопустимое имя профиля: {stem}"))?;
+    let toml = std::fs::read_to_string(&path)
+        .map_err(|e| format!("не удалось прочитать профиль {stem}: {e}"))?;
+    let profile = input_engine::profile::Profile::from_toml(&toml)
+        .map_err(|e| format!("неверный профиль {stem}: {e}"))?;
+    profile.validate()?;
+    Ok((profile.name, toml))
+}
+
+/// Удалить файл профиля по stem. Активный профиль удалять нельзя:
+/// сначала применяется другой.
+fn delete_profile_toml(stem: &str, active_name: Option<&str>) -> Result<(), String> {
+    let (profile_name, _) = read_profile_toml(stem)?;
+    if active_name == Some(profile_name.as_str()) {
+        return Err(format!(
+            "нельзя удалить активный профиль {profile_name}: сначала примените другой"
+        ));
+    }
+    let path =
+        profile_file_path(stem).ok_or_else(|| format!("недопустимое имя профиля: {stem}"))?;
+    std::fs::remove_file(&path).map_err(|e| format!("не удалось удалить профиль {stem}: {e}"))
 }
 
 fn list_profiles() -> std::io::Result<Vec<String>> {

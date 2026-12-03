@@ -4,6 +4,9 @@
 //! Транспорт на Linux — Unix-сокет в XDG_RUNTIME_DIR, сообщения —
 //! newline-delimited JSON: один запрос на соединение, один ответ.
 
+use input_engine::gyro::GyroSettings;
+use input_engine::profile::Profile;
+use input_engine::stick_mouse::{MouseToStickSettings, StickToMouseSettings};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -61,6 +64,98 @@ pub enum Request {
     },
     /// Имя активного профиля.
     CurrentProfile,
+    /// Настройки gyro/mouse активного профиля.
+    GetMotionSettings,
+    /// Заменить настройки gyro/mouse активного профиля: демон валидирует,
+    /// сохраняет TOML и применяет на лету через pending-профиль.
+    SetMotionSettings {
+        settings: MotionSettings,
+    },
+    /// Полный активный профиль демона: имя и TOML-текст. Нужен UI как
+    /// исходник для DraftConfig редакторов фаз 6.2-6.4.
+    GetProfile,
+    /// Последнее живое состояние пада из сессии демона (кнопки, стики,
+    /// триггеры, gyro, активный слой). Только для визуализации в UI:
+    /// опрос 10-20 Гц, никакой логики ремапа на этих данных нет.
+    GetLiveState,
+    /// Сохранить профиль в файл каталога профилей БЕЗ применения:
+    /// демон валидирует TOML и пишет его, активный профиль не меняется.
+    /// Применение — отдельный запрос ApplyProfile.
+    SaveProfile {
+        toml: String,
+    },
+    /// Профиль по имени файла (stem из ListProfiles) из каталога
+    /// профилей: демон читает TOML, парсит и валидирует его и отдаёт
+    /// имя профиля и TOML-текст. Нужен UI для применения, дублирования
+    /// и экспорта профилей из списка.
+    GetNamedProfile {
+        name: String,
+    },
+    /// Удалить профиль по имени файла (stem из ListProfiles). Демон
+    /// отказывает в удалении активного профиля.
+    DeleteProfile {
+        name: String,
+    },
+    /// Текущий LED-конфиг устройства: демон ставит операцию чтения
+    /// в очередь сессии (config_id = 0, как в CLI фазы 5) и отдаёт
+    /// последнее прочитанное состояние в Response::led_summary.
+    /// force=true — перечитать с устройства заново, сбросив кэш.
+    GetLedConfig {
+        force: bool,
+    },
+    /// Основной config-блоб устройства (только чтение): версия,
+    /// кривые, моторы и motion одной сводкой в device_summary.
+    /// force=true — перечитать с устройства заново, сбросив кэш.
+    GetDeviceConfig {
+        force: bool,
+    },
+    /// LED steady одним цветом: запись в сессии демона по
+    /// safety-модели фазы 5 (бэкап → запись → read-back → откат).
+    SetLedSteady {
+        rgb: [u8; 3],
+        brightness: Option<u8>,
+    },
+    /// LED streamlined: скорость 0..=100, запись — та же safety-модель.
+    SetLedStreamlined {
+        speed: u8,
+        brightness: Option<u8>,
+    },
+}
+
+/// Настройки движения активного профиля: gyro, stick→mouse и mouse→stick.
+/// Поля — те же типы, что в модели профиля input-engine, поэтому roundtrip
+/// через TOML профиля не теряет значений.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MotionSettings {
+    pub gyro: GyroSettings,
+    pub stick_to_mouse: StickToMouseSettings,
+    pub mouse_to_stick: MouseToStickSettings,
+}
+
+impl From<&Profile> for MotionSettings {
+    fn from(profile: &Profile) -> Self {
+        Self {
+            gyro: profile.gyro.clone(),
+            stick_to_mouse: profile.stick_to_mouse,
+            mouse_to_stick: profile.mouse_to_stick,
+        }
+    }
+}
+
+impl MotionSettings {
+    /// Валидация диапазонов — та же, что при загрузке профиля.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.gyro.is_valid() {
+            return Err("невалидные настройки gyro".into());
+        }
+        if !self.stick_to_mouse.is_valid() {
+            return Err("невалидные настройки stick_to_mouse".into());
+        }
+        if !self.mouse_to_stick.is_valid() {
+            return Err("невалидные настройки mouse_to_stick".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +172,26 @@ pub struct DaemonStatus {
     pub latency_max_us: u64,
 }
 
+/// Живое состояние пада для монитора ввода в UI. Кнопки — именами из
+/// input_engine::engine::ALL_BUTTONS (A, B, M1, LT и т.д.), без зависимости
+/// IPC-крейта от bitflags flydigi-proto.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveState {
+    pub buttons: Vec<String>,
+    pub hat: String,
+    pub lx: i16,
+    pub ly: i16,
+    pub rx: i16,
+    pub ry: i16,
+    pub lt: u8,
+    pub rt: u8,
+    pub gyro: [f32; 3],
+    pub accel: [f32; 3],
+    pub battery: Option<u8>,
+    pub active_layer: String,
+    pub timestamp_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub device_type: u16,
@@ -88,7 +203,7 @@ pub struct DeviceInfo {
     pub mac: [u8; 4],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Response {
     pub ok: bool,
     pub error: Option<String>,
@@ -98,6 +213,18 @@ pub struct Response {
     pub profiles: Option<Vec<String>>,
     #[serde(default)]
     pub profile_name: Option<String>,
+    #[serde(default)]
+    pub motion_settings: Option<MotionSettings>,
+    #[serde(default)]
+    pub profile_toml: Option<String>,
+    #[serde(default)]
+    pub live_state: Option<LiveState>,
+    /// Человекочитаемая сводка LED-конфига из сессии демона.
+    #[serde(default)]
+    pub led_summary: Option<String>,
+    /// Человекочитаемая сводка основного конфига устройства.
+    #[serde(default)]
+    pub device_summary: Option<String>,
 }
 
 impl Response {
@@ -109,6 +236,11 @@ impl Response {
             device_info: None,
             profiles: None,
             profile_name: None,
+            motion_settings: None,
+            profile_toml: None,
+            live_state: None,
+            led_summary: None,
+            device_summary: None,
         }
     }
 
@@ -120,6 +252,11 @@ impl Response {
             device_info: Some(info),
             profiles: None,
             profile_name: None,
+            motion_settings: None,
+            profile_toml: None,
+            live_state: None,
+            led_summary: None,
+            device_summary: None,
         }
     }
 
@@ -131,6 +268,11 @@ impl Response {
             device_info: None,
             profiles: Some(profiles),
             profile_name: None,
+            motion_settings: None,
+            profile_toml: None,
+            live_state: None,
+            led_summary: None,
+            device_summary: None,
         }
     }
 
@@ -142,6 +284,91 @@ impl Response {
             device_info: None,
             profiles: None,
             profile_name: Some(name),
+            motion_settings: None,
+            profile_toml: None,
+            live_state: None,
+            led_summary: None,
+            device_summary: None,
+        }
+    }
+
+    pub fn motion_settings(settings: MotionSettings) -> Self {
+        Self {
+            ok: true,
+            error: None,
+            status: None,
+            device_info: None,
+            profiles: None,
+            profile_name: None,
+            motion_settings: Some(settings),
+            profile_toml: None,
+            live_state: None,
+            led_summary: None,
+            device_summary: None,
+        }
+    }
+
+    pub fn profile(name: String, toml: String) -> Self {
+        Self {
+            ok: true,
+            error: None,
+            status: None,
+            device_info: None,
+            profiles: None,
+            profile_name: Some(name),
+            motion_settings: None,
+            profile_toml: Some(toml),
+            live_state: None,
+            led_summary: None,
+            device_summary: None,
+        }
+    }
+
+    pub fn live_state(state: LiveState) -> Self {
+        Self {
+            ok: true,
+            error: None,
+            status: None,
+            device_info: None,
+            profiles: None,
+            profile_name: None,
+            motion_settings: None,
+            profile_toml: None,
+            live_state: Some(state),
+            led_summary: None,
+            device_summary: None,
+        }
+    }
+
+    pub fn led_summary(summary: String) -> Self {
+        Self {
+            ok: true,
+            error: None,
+            status: None,
+            device_info: None,
+            profiles: None,
+            profile_name: None,
+            motion_settings: None,
+            profile_toml: None,
+            live_state: None,
+            led_summary: Some(summary),
+            device_summary: None,
+        }
+    }
+
+    pub fn device_summary(summary: String) -> Self {
+        Self {
+            ok: true,
+            error: None,
+            status: None,
+            device_info: None,
+            profiles: None,
+            profile_name: None,
+            motion_settings: None,
+            profile_toml: None,
+            live_state: None,
+            led_summary: None,
+            device_summary: Some(summary),
         }
     }
 
@@ -153,6 +380,11 @@ impl Response {
             device_info: None,
             profiles: None,
             profile_name: None,
+            motion_settings: None,
+            profile_toml: None,
+            live_state: None,
+            led_summary: None,
+            device_summary: None,
         }
     }
 
@@ -164,6 +396,11 @@ impl Response {
             device_info: None,
             profiles: None,
             profile_name: None,
+            motion_settings: None,
+            profile_toml: None,
+            live_state: None,
+            led_summary: None,
+            device_summary: None,
         }
     }
 }
@@ -320,6 +557,80 @@ mod tests {
         assert_eq!(decode_request(&line).unwrap(), request);
 
         let response = Response::error("test error");
+        let line = encode_response(&response).unwrap();
+        assert_eq!(decode_response(&line).unwrap(), response);
+    }
+
+    #[test]
+    fn motion_settings_from_profile_and_validation() {
+        let text = include_str!("../../../profiles/advanced.toml");
+        let profile = Profile::from_toml(text).unwrap();
+        let settings = MotionSettings::from(&profile);
+        assert_eq!(settings.gyro.sensitivity_x, 6.0);
+        assert!(settings.gyro.invert_x);
+        assert!(settings.gyro.invert_y);
+        assert!(settings.stick_to_mouse.enabled);
+        assert!(settings.mouse_to_stick.enabled);
+        assert_eq!(settings.mouse_to_stick.decay_ms, 300);
+        settings.validate().unwrap();
+
+        let mut bad = settings.clone();
+        bad.gyro.sensitivity_x = 1000.0;
+        assert!(bad.validate().is_err());
+        let mut bad = settings.clone();
+        bad.stick_to_mouse.deadzone = 1.5;
+        assert!(bad.validate().is_err());
+        let mut bad = settings.clone();
+        bad.mouse_to_stick.sensitivity = 0.0;
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn motion_settings_request_response_roundtrip() {
+        let text = include_str!("../../../profiles/advanced.toml");
+        let profile = Profile::from_toml(text).unwrap();
+        let settings = MotionSettings::from(&profile);
+        let request = Request::SetMotionSettings {
+            settings: settings.clone(),
+        };
+        let line = encode_request(&request).unwrap();
+        assert_eq!(decode_request(&line).unwrap(), request);
+        let response = Response::motion_settings(settings);
+        let line = encode_response(&response).unwrap();
+        assert_eq!(decode_response(&line).unwrap(), response);
+    }
+
+    #[test]
+    fn profile_and_live_state_roundtrip() {
+        for request in [
+            Request::GetProfile,
+            Request::GetLiveState,
+            Request::SaveProfile {
+                toml: "name = \"advanced\"\n".into(),
+            },
+        ] {
+            let line = encode_request(&request).unwrap();
+            assert_eq!(decode_request(&line).unwrap(), request);
+        }
+        let response = Response::profile("advanced".into(), "name = \"advanced\"\n".into());
+        let line = encode_response(&response).unwrap();
+        assert_eq!(decode_response(&line).unwrap(), response);
+        let live = LiveState {
+            buttons: vec!["A".into(), "M1".into()],
+            hat: "Center".into(),
+            lx: -129,
+            ly: 0,
+            rx: 100,
+            ry: -100,
+            lt: 12,
+            rt: 34,
+            gyro: [1.0, -2.0, 3.5],
+            accel: [0.0, 0.0, 1.0],
+            battery: Some(4),
+            active_layer: "base".into(),
+            timestamp_ms: 42,
+        };
+        let response = Response::live_state(live);
         let line = encode_response(&response).unwrap();
         assert_eq!(decode_response(&line).unwrap(), response);
     }

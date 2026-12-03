@@ -1281,6 +1281,7 @@ name = "flystation-ipc"
 version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
+ "input-engine",
  "libc",
  "serde",
  "serde_json",
@@ -1292,6 +1293,7 @@ version = "0.1.0"
 dependencies = [
  "flystation-ipc",
  "iced",
+ "input-engine",
 ]
 
 [[package]]
