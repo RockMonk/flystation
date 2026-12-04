@@ -88,7 +88,7 @@ impl StickToMouseProcessor {
         ly: i16,
         rx: i16,
         ry: i16,
-        dt_ms: u64,
+        dt_ms: f32,
     ) -> (i32, i32) {
         if !settings.enabled {
             self.remainder_x = 0.0;
@@ -118,7 +118,7 @@ impl StickToMouseProcessor {
         if settings.invert_y {
             y = -y;
         }
-        let dt_s = (dt_ms.clamp(1, 100) as f32) / 1000.0;
+        let dt_s = dt_ms.clamp(0.0, 100.0) / 1000.0;
         let counts_x = x * settings.sensitivity_x * dt_s + self.remainder_x;
         let counts_y = y * settings.sensitivity_y * dt_s + self.remainder_y;
         let dx = counts_x.trunc() as i32;
@@ -200,13 +200,13 @@ impl MouseToStickProcessor {
 
     /// Применить дельту мыши за кадр и вернуть позицию стика.
     /// Ось без дельты возвращается к центру со скоростью полного
-    /// отклонения за `decay_ms`.
+    /// отклонения за `decay_ms`. `dt_ms` — дробный dt кадра в мс.
     pub fn process(
         &mut self,
         settings: &MouseToStickSettings,
         dx: i32,
         dy: i32,
-        dt_ms: u64,
+        dt_ms: f32,
     ) -> (i16, i16) {
         if !settings.enabled {
             self.pos_x = 0.0;
@@ -224,7 +224,7 @@ impl MouseToStickProcessor {
         self.pos_x = (self.pos_x + mx).clamp(-1.0, 1.0);
         self.pos_y = (self.pos_y + my).clamp(-1.0, 1.0);
         if settings.decay_ms > 0 {
-            let step = (dt_ms as f32) / (settings.decay_ms as f32);
+            let step = dt_ms / (settings.decay_ms as f32);
             if dx == 0 {
                 self.pos_x = move_toward_zero(self.pos_x, step);
             }
@@ -257,10 +257,10 @@ mod tests {
         let mut p = StickToMouseProcessor::new();
         // Полное отклонение 32767/32768 даёт 15.999 counts за кадр:
         // первый кадр 15, остаток 0.999 копится и даёт 16 на втором.
-        assert_eq!(p.process(&s, 0, 0, 32767, 0, 16), (15, 0));
-        assert_eq!(p.process(&s, 0, 0, 32767, 0, 16), (16, 0));
+        assert_eq!(p.process(&s, 0, 0, 32767, 0, 16.0), (15, 0));
+        assert_eq!(p.process(&s, 0, 0, 32767, 0, 16.0), (16, 0));
         p.reset();
-        assert_eq!(p.process(&s, 0, 0, 0, 32767, 16), (0, 15));
+        assert_eq!(p.process(&s, 0, 0, 0, 32767, 16.0), (0, 15));
     }
 
     #[test]
@@ -268,13 +268,13 @@ mod tests {
         let mut s = stick_mouse_on();
         s.deadzone = 0.5;
         let mut p = StickToMouseProcessor::new();
-        assert_eq!(p.process(&s, 0, 0, 10000, 0, 16), (0, 0));
+        assert_eq!(p.process(&s, 0, 0, 10000, 0, 16.0), (0, 0));
         let s2 = stick_mouse_on();
         // Половинное отклонение: 0.5 * 1000 * 0.001 = 0.5 counts/кадр,
         // целое смещение — каждый второй кадр.
         let mut total = 0;
         for _ in 0..4 {
-            total += p.process(&s2, 0, 0, 16384, 0, 1).0;
+            total += p.process(&s2, 0, 0, 16384, 0, 1.0).0;
         }
         assert_eq!(total, 2);
     }
@@ -288,8 +288,8 @@ mod tests {
         };
         let mut p = MouseToStickProcessor::new();
         // 100 counts * 0.005 = 0.5 отклонения.
-        assert_eq!(p.process(&s, 100, 0, 16), (16384, 0));
-        assert_eq!(p.process(&s, 1000, 0, 16), (32767, 0));
+        assert_eq!(p.process(&s, 100, 0, 16.0), (16384, 0));
+        assert_eq!(p.process(&s, 1000, 0, 16.0), (32767, 0));
     }
 
     #[test]
@@ -300,24 +300,24 @@ mod tests {
             ..MouseToStickSettings::default()
         };
         let mut p = MouseToStickProcessor::new();
-        assert_eq!(p.process(&s, 100, 0, 16), (16384, 0));
+        assert_eq!(p.process(&s, 100, 0, 16.0), (16384, 0));
         // Шаг возврата за 16 мс: 16/160 = 0.1; 0.5 -> 0.4 -> 0.3.
-        assert_eq!(p.process(&s, 0, 0, 16), (13107, 0));
-        assert_eq!(p.process(&s, 0, 0, 16), (9830, 0));
+        assert_eq!(p.process(&s, 0, 0, 16.0), (13107, 0));
+        assert_eq!(p.process(&s, 0, 0, 16.0), (9830, 0));
         for _ in 0..3 {
-            p.process(&s, 0, 0, 16);
+            p.process(&s, 0, 0, 16.0);
         }
-        assert_eq!(p.process(&s, 0, 0, 16), (0, 0));
+        assert_eq!(p.process(&s, 0, 0, 16.0), (0, 0));
     }
 
     #[test]
     fn disabled_converters_give_zero() {
         let sm = StickToMouseSettings::default();
         let mut p = StickToMouseProcessor::new();
-        assert_eq!(p.process(&sm, 0, 0, 32767, 32767, 16), (0, 0));
+        assert_eq!(p.process(&sm, 0, 0, 32767, 32767, 16.0), (0, 0));
         let ms = MouseToStickSettings::default();
         let mut p = MouseToStickProcessor::new();
-        assert_eq!(p.process(&ms, 500, 500, 16), (0, 0));
+        assert_eq!(p.process(&ms, 500, 500, 16.0), (0, 0));
     }
 
     #[test]

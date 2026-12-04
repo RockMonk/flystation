@@ -134,93 +134,12 @@ pub fn parse_key_code(name: &str) -> Option<KeyCode> {
 }
 
 /// Все коды, которые виртуальная клавиатура объявляет ядру.
+/// Список — канонический vdev::KEY_NAMES (общий с валидацией профилей).
 fn keyboard_codes() -> Vec<KeyCode> {
-    const NAMES: &[&str] = &[
-        "KEY_ESC",
-        "KEY_1",
-        "KEY_2",
-        "KEY_3",
-        "KEY_4",
-        "KEY_5",
-        "KEY_6",
-        "KEY_7",
-        "KEY_8",
-        "KEY_9",
-        "KEY_0",
-        "KEY_MINUS",
-        "KEY_EQUAL",
-        "KEY_BACKSPACE",
-        "KEY_TAB",
-        "KEY_Q",
-        "KEY_W",
-        "KEY_E",
-        "KEY_R",
-        "KEY_T",
-        "KEY_Y",
-        "KEY_U",
-        "KEY_I",
-        "KEY_O",
-        "KEY_P",
-        "KEY_LEFTBRACE",
-        "KEY_RIGHTBRACE",
-        "KEY_ENTER",
-        "KEY_LEFTCTRL",
-        "KEY_A",
-        "KEY_S",
-        "KEY_D",
-        "KEY_F",
-        "KEY_G",
-        "KEY_H",
-        "KEY_J",
-        "KEY_K",
-        "KEY_L",
-        "KEY_SEMICOLON",
-        "KEY_APOSTROPHE",
-        "KEY_GRAVE",
-        "KEY_LEFTSHIFT",
-        "KEY_BACKSLASH",
-        "KEY_Z",
-        "KEY_X",
-        "KEY_C",
-        "KEY_V",
-        "KEY_B",
-        "KEY_N",
-        "KEY_M",
-        "KEY_COMMA",
-        "KEY_DOT",
-        "KEY_SLASH",
-        "KEY_RIGHTSHIFT",
-        "KEY_LEFTALT",
-        "KEY_SPACE",
-        "KEY_CAPSLOCK",
-        "KEY_F1",
-        "KEY_F2",
-        "KEY_F3",
-        "KEY_F4",
-        "KEY_F5",
-        "KEY_F6",
-        "KEY_F7",
-        "KEY_F8",
-        "KEY_F9",
-        "KEY_F10",
-        "KEY_F11",
-        "KEY_F12",
-        "KEY_RIGHTCTRL",
-        "KEY_RIGHTALT",
-        "KEY_HOME",
-        "KEY_UP",
-        "KEY_PAGEUP",
-        "KEY_LEFT",
-        "KEY_RIGHT",
-        "KEY_END",
-        "KEY_DOWN",
-        "KEY_PAGEDOWN",
-        "KEY_INSERT",
-        "KEY_DELETE",
-        "KEY_LEFTMETA",
-        "KEY_RIGHTMETA",
-    ];
-    NAMES.iter().filter_map(|n| parse_key_code(n)).collect()
+    vdev::KEY_NAMES
+        .iter()
+        .filter_map(|n| parse_key_code(n))
+        .collect()
 }
 
 /// Строковый код кнопки мыши движка ("BTN_*") -> evdev KeyCode.
@@ -542,14 +461,26 @@ impl FfTracker {
         }
     }
 
-    /// Срабатывает, когда дедлайн хотя бы одного играющего эффекта истёк:
-    /// все эффекты считаются остановленными, наружу — один STOP.
+    /// Срабатывает, когда дедлайн хотя бы одного играющего эффекта истёк.
+    /// Останавливаются ТОЛЬКО истёкшие эффекты; остальные продолжают
+    /// играть, наружу — пересчитанная команда (или STOP, если не осталось).
     pub fn poll_watchdog(&mut self, now: Instant) -> Option<RumbleCommand> {
-        if self.playing.values().any(|deadline| *deadline <= now) {
-            self.playing.clear();
+        let expired: Vec<i16> = self
+            .playing
+            .iter()
+            .filter(|(_, deadline)| **deadline <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        if expired.is_empty() {
+            return None;
+        }
+        for id in expired {
+            self.playing.remove(&id);
+        }
+        if self.playing.is_empty() {
             Some(RumbleCommand::STOP)
         } else {
-            None
+            Some(self.current())
         }
     }
 }
@@ -801,8 +732,9 @@ impl HidRaw {
             .open(path)?;
         // Grab — best-effort: в новых ядрах (7.x) HIDIOCGRAB удалён, скрытие
         // физического устройства от SDL/Steam тогда через environment.d.
-        let arg: libc::c_int = 1;
-        let rc = unsafe { libc::ioctl(file.as_raw_fd(), HIDIOCGRAB, &arg) };
+        // Аргумент ioctl — ЗНАЧЕНИЕ int (не указатель): ядро трактует arg
+        // как 0/1, адрес переменной всегда != 0 и ungrab не работал бы.
+        let rc = unsafe { libc::ioctl(file.as_raw_fd(), HIDIOCGRAB, 1 as libc::c_int) };
         let grabbed = rc >= 0;
         if grabbed {
             tracing::info!(path, "hidraw захвачен (exclusive grab)");
@@ -848,9 +780,8 @@ impl Drop for HidRaw {
     fn drop(&mut self) {
         if self.grabbed {
             use std::os::fd::AsRawFd;
-            let arg: libc::c_int = 0;
             unsafe {
-                libc::ioctl(self.file.as_raw_fd(), HIDIOCGRAB, &arg);
+                libc::ioctl(self.file.as_raw_fd(), HIDIOCGRAB, 0 as libc::c_int);
             }
             tracing::info!("hidraw освобождён (ungrab)");
         }
@@ -1153,5 +1084,41 @@ mod tests {
         assert_eq!((rest.left, rest.right), (0x1111, 0x2222));
         assert_eq!(t.stop_playing(1), Some(RumbleCommand::STOP));
         assert_eq!(t.stop_playing(1), None);
+    }
+
+    #[test]
+    fn ff_watchdog_expires_only_deadlined_effect() {
+        let mut t = FfTracker::default();
+        let now = Instant::now();
+        t.upload(1, 0x1111, 0x1111, 100);
+        t.upload(2, 0x8000, 0x8000, 5000);
+        t.play(1, now);
+        t.play(2, now);
+        // Истёк короткий эффект — длинный продолжает играть.
+        let cmd = t
+            .poll_watchdog(now + Duration::from_millis(150))
+            .expect("короткий эффект истёк");
+        assert_eq!((cmd.left, cmd.right), (0x8000, 0x8000));
+        assert_eq!(t.poll_watchdog(now + Duration::from_millis(200)), None);
+        // Истёк и длинный — STOP.
+        assert_eq!(
+            t.poll_watchdog(now + Duration::from_millis(6000)),
+            Some(RumbleCommand::STOP)
+        );
+    }
+
+    #[test]
+    fn keyboard_codes_cover_canonical_vdev_list() {
+        // Канонический список vdev и parse_key_code не должны расходиться:
+        // валидация профилей опирается на vdev, вывод — на parse_key_code.
+        for name in vdev::KEY_NAMES {
+            assert!(
+                parse_key_code(name).is_some(),
+                "vdev-клавиша не поддержана parse_key_code: {name}"
+            );
+        }
+        for name in vdev::MOUSE_BUTTON_NAMES {
+            assert!(parse_mouse_button(name).is_some());
+        }
     }
 }

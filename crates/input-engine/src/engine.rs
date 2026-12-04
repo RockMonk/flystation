@@ -1,7 +1,16 @@
-//! Движок ремапа Фаза 3: кнопка->кнопка/клавиша/мышь, mute, swap, Turbo/Toggle.
+//! Движок ремапа: кнопка->кнопка/клавиша/мышь, mute, swap, Turbo/Toggle,
+//! активаторы, Shift-слои, шорткаты, слоты, комбо, зоны, gyro, stick/mouse.
 //!
 //! Чистая логика, без ОС и I/O. Время передаётся явно (now_ms) — тесты
-//! детерминированы без VirtualClock. Аналог применяется из профиля.
+//! детерминированы без VirtualClock. Горячий путь (до 1000 Гц) не делает
+//! аллокаций в установившемся режиме: слои и настройки берутся по ссылке,
+//! состояние кнопок — массивы по индексу ALL_BUTTONS, строки создаются
+//! только в моменты нажатий/отпусканий.
+//!
+//! Нажатые клавиши/кнопки мыши хранятся с владельцами (слой, зона, комбо):
+//! код отпускается, когда его отпустили ВСЕ владельцы. Смена слоя и смена
+//! профиля обязательно досылают release — иначе клавиши залипали бы в
+//! виртуальной клавиатуре (аудит 2026-12-04, P1).
 
 use crate::activators::{Activator, ActivatorKind};
 use crate::combos::{ComboEvent, ComboPlayer};
@@ -10,7 +19,7 @@ use crate::layers::{LayerStack, ShortcutDetector, SlotHotkeyDetector};
 use crate::profile::{Action, Profile};
 use crate::stick_mouse::{MouseToStickProcessor, StickSide, StickToMouseProcessor};
 use flydigi_proto::{Buttons, DeviceState};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub const ALL_BUTTONS: [(&str, Buttons); 19] = [
     ("A", Buttons::A),
@@ -33,6 +42,8 @@ pub const ALL_BUTTONS: [(&str, Buttons); 19] = [
     ("LT", Buttons::LT_DIGITAL),
     ("RT", Buttons::RT_DIGITAL),
 ];
+
+const N: usize = ALL_BUTTONS.len();
 
 pub fn parse_button(name: &str) -> Option<Buttons> {
     match name {
@@ -80,6 +91,14 @@ pub struct RumbleEvent {
     pub duration_ms: u64,
 }
 
+/// Release-события, которые обязан дослать вызывающий (демон) перед
+/// горячей заменой профиля: всё, что было зажато старым профилем.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ReleaseBatch {
+    pub key_events: Vec<KeyEvent>,
+    pub mouse_events: Vec<MouseEvent>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineOutput {
     pub pad: DeviceState,
@@ -93,23 +112,88 @@ pub struct EngineOutput {
     pub shortcut_action: Option<String>,
 }
 
+/// Владелец зажатой клавиши/кнопки мыши. Код отпускается, когда его
+/// отпустили все владельцы (например, KEY_W могут держать и зона стика,
+/// и ремап кнопки — отпускание одного не должно гасить другой).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Layer,
+    Zone(usize),
+    Combo(usize),
+}
+
+type HeldMap = HashMap<String, Vec<Owner>>;
+
+/// Нажать код от имени владельца; событие press — только если код
+/// до этого никто не держал. Lookup без аллокаций в установившемся режиме.
+fn press_held(owners: &mut HeldMap, code: &str, owner: Owner, pressed: &mut Vec<String>) {
+    if let Some(set) = owners.get_mut(code) {
+        if !set.contains(&owner) {
+            set.push(owner);
+            if set.len() == 1 {
+                pressed.push(code.to_string());
+            }
+        }
+    } else {
+        owners.insert(code.to_string(), vec![owner]);
+        pressed.push(code.to_string());
+    }
+}
+
+/// Отпустить код от имени владельца; событие release — только когда
+/// не осталось ни одного владельца.
+fn release_held(owners: &mut HeldMap, code: &str, owner: Owner, released: &mut Vec<String>) {
+    if let Some(set) = owners.get_mut(code) {
+        if let Some(pos) = set.iter().position(|o| *o == owner) {
+            set.swap_remove(pos);
+            if set.is_empty() {
+                owners.remove(code);
+                released.push(code.to_string());
+            }
+        }
+    }
+}
+
+/// Отпустить все коды конкретного владельца (смена слоя, конец комбо).
+fn release_owner(owners: &mut HeldMap, owner: Owner, released: &mut Vec<String>) {
+    owners.retain(|code, set| {
+        if let Some(pos) = set.iter().position(|o| *o == owner) {
+            set.swap_remove(pos);
+            if set.is_empty() {
+                released.push(code.clone());
+                return false;
+            }
+        }
+        true
+    });
+}
+
+/// Отпустить всё (смена профиля): вызывающий досылает эти release в PAL.
+fn drain_held(owners: &mut HeldMap, released: &mut Vec<String>) {
+    for (code, set) in owners.drain() {
+        if !set.is_empty() {
+            released.push(code);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Engine {
     profile: Profile,
     prev_buttons: Buttons,
-    toggle_latched: HashMap<String, bool>,
-    turbo_on: HashMap<String, bool>,
-    turbo_last_flip: HashMap<String, u64>,
-    active_keys: HashSet<String>,
-    active_mouse: HashSet<String>,
-    activators: HashMap<String, Activator>,
-    pulse_until: HashMap<String, u64>,
-    prev_effective: HashMap<String, bool>,
+    prev_layer: String,
+    toggle_latched: [bool; N],
+    turbo_on: [bool; N],
+    turbo_last_flip: [u64; N],
+    activators: [Option<Activator>; N],
+    pulse_until: [u64; N],
+    prev_effective: [bool; N],
+    key_owners: HeldMap,
+    mouse_owners: HeldMap,
     layer_stack: LayerStack,
     shortcut_detector: ShortcutDetector,
     slot_detector: SlotHotkeyDetector,
-    combo_players: HashMap<String, ComboPlayer>,
-    zone_active: std::collections::HashSet<String>,
+    combo_players: Vec<Option<ComboPlayer>>,
     gyro_processor: GyroProcessor,
     prev_now_ms: Option<u64>,
     stick_mouse_processor: StickToMouseProcessor,
@@ -128,12 +212,13 @@ impl Engine {
             .unwrap_or_else(|_| ShortcutDetector::new(Vec::new()).unwrap());
         let slot_detector = SlotHotkeyDetector::new(profile.slot_hotkeys.clone())
             .unwrap_or_else(|_| SlotHotkeyDetector::new(Vec::new()).unwrap());
+        let combo_players = vec![None; profile.combos.len()];
         Self {
-            layer_stack: LayerStack::new(base),
+            layer_stack: LayerStack::new(base.clone()),
+            prev_layer: base,
             shortcut_detector,
             slot_detector,
-            combo_players: HashMap::new(),
-            zone_active: std::collections::HashSet::new(),
+            combo_players,
             gyro_processor: GyroProcessor::new(),
             prev_now_ms: None,
             stick_mouse_processor: StickToMouseProcessor::new(),
@@ -141,30 +226,50 @@ impl Engine {
             pending_mouse_delta: (0, 0),
             profile,
             prev_buttons: Buttons::empty(),
-            toggle_latched: HashMap::new(),
-            turbo_on: HashMap::new(),
-            turbo_last_flip: HashMap::new(),
-            active_keys: HashSet::new(),
-            active_mouse: HashSet::new(),
-            activators: HashMap::new(),
-            pulse_until: HashMap::new(),
-            prev_effective: HashMap::new(),
+            toggle_latched: [false; N],
+            turbo_on: [false; N],
+            turbo_last_flip: [0; N],
+            activators: std::array::from_fn(|_| None),
+            pulse_until: [0; N],
+            prev_effective: [false; N],
+            key_owners: HashMap::new(),
+            mouse_owners: HashMap::new(),
         }
     }
 
-    pub fn set_profile(&mut self, profile: Profile) {
+    /// Горячая замена профиля. Возвращает release-события для всего, что
+    /// было зажато старым профилем — вызывающий ОБЯЗАН дослать их в
+    /// виртуальные клавиатуру/мышь, иначе коды залипнут.
+    pub fn set_profile(&mut self, profile: Profile) -> ReleaseBatch {
+        let mut batch = ReleaseBatch::default();
+        let mut keys = Vec::new();
+        let mut mouse = Vec::new();
+        drain_held(&mut self.key_owners, &mut keys);
+        drain_held(&mut self.mouse_owners, &mut mouse);
+        batch.key_events = keys
+            .into_iter()
+            .map(|code| KeyEvent {
+                code,
+                pressed: false,
+            })
+            .collect();
+        batch.mouse_events = mouse
+            .into_iter()
+            .map(|button| MouseEvent {
+                button,
+                pressed: false,
+            })
+            .collect();
+
         self.profile = profile;
         self.prev_buttons = Buttons::empty();
-        self.toggle_latched.clear();
-        self.turbo_on.clear();
-        self.turbo_last_flip.clear();
-        self.active_keys.clear();
-        self.active_mouse.clear();
-        self.activators.clear();
-        self.pulse_until.clear();
-        self.prev_effective.clear();
-        self.combo_players.clear();
-        self.zone_active.clear();
+        self.toggle_latched = [false; N];
+        self.turbo_on = [false; N];
+        self.turbo_last_flip = [0; N];
+        self.activators = std::array::from_fn(|_| None);
+        self.pulse_until = [0; N];
+        self.prev_effective = [false; N];
+        self.combo_players = vec![None; self.profile.combos.len()];
         self.gyro_processor.reset();
         self.prev_now_ms = None;
         self.stick_mouse_processor.reset();
@@ -176,11 +281,13 @@ impl Engine {
             .first()
             .map(|l| l.name.clone())
             .unwrap_or_else(|| "base".into());
+        self.prev_layer = base.clone();
         self.layer_stack = LayerStack::new(base);
         self.shortcut_detector = ShortcutDetector::new(self.profile.shortcuts.clone())
             .unwrap_or_else(|_| ShortcutDetector::new(Vec::new()).unwrap());
         self.slot_detector = SlotHotkeyDetector::new(self.profile.slot_hotkeys.clone())
             .unwrap_or_else(|_| SlotHotkeyDetector::new(Vec::new()).unwrap());
+        batch
     }
 
     pub fn profile(&self) -> &Profile {
@@ -195,7 +302,23 @@ impl Engine {
         self.pending_mouse_delta.1 = self.pending_mouse_delta.1.saturating_add(dy);
     }
 
+    /// Кадр с целым dt из разницы now_ms (совместимость с тестами).
     pub fn process(&mut self, input: &DeviceState, now_ms: u64) -> EngineOutput {
+        let dt_ms = self
+            .prev_now_ms
+            .map(|prev| now_ms.saturating_sub(prev))
+            .unwrap_or(16) as f32;
+        self.process_with_dt(input, now_ms, dt_ms)
+    }
+
+    /// Кадр с явным дробным dt (мс). Демон передаёт dt по Instant между
+    /// кадрами — без квантования в целые миллисекунды на 1000 Гц.
+    pub fn process_with_dt(
+        &mut self,
+        input: &DeviceState,
+        now_ms: u64,
+        dt_ms: f32,
+    ) -> EngineOutput {
         let mut pad = *input;
         let (lx, ly) = self.profile.analog.left_stick.process(input.lx, input.ly);
         let (rx, ry) = self.profile.analog.right_stick.process(input.rx, input.ry);
@@ -205,8 +328,17 @@ impl Engine {
         pad.ry = ry;
         pad.lt = self.profile.analog.left_trigger.process(input.lt);
         pad.rt = self.profile.analog.right_trigger.process(input.rt);
+
+        let mut key_events = Vec::new();
+        let mut mouse_events = Vec::new();
+        let mut rumble_events = Vec::new();
+        let mut pressed_keys = Vec::new();
+        let mut released_keys = Vec::new();
+        let mut pressed_mouse = Vec::new();
+        let mut released_mouse = Vec::new();
+
         // Shift (p4-2): Shift-кнопки базового слоя удерживают целевой слой.
-        if let Some(base) = self.profile.layers.first().cloned() {
+        if let Some(base) = self.profile.layers.first() {
             for (name, action) in &base.map {
                 if let Action::Shift { layer: target } = action {
                     if let Some(flag) = parse_button(name) {
@@ -226,19 +358,30 @@ impl Engine {
                 .and_then(|a| a.strip_prefix("slot:"))
                 .and_then(|n| n.parse::<usize>().ok())
         });
-        let active_layer_name = self.layer_stack.current().to_string();
+
+        // Смена слоя: всё, что держал ремап прежнего слоя, обязательно
+        // отпускаем — источник может быть не замаплен в новом слое, и
+        // edge-отпускание до него уже не дойдёт (аудит P1).
+        let active_name = self.layer_stack.current();
+        if active_name != self.prev_layer {
+            release_owner(&mut self.key_owners, Owner::Layer, &mut released_keys);
+            release_owner(&mut self.mouse_owners, Owner::Layer, &mut released_mouse);
+            self.toggle_latched = [false; N];
+            self.turbo_on = [false; N];
+            self.turbo_last_flip = [0; N];
+            self.pulse_until = [0; N];
+            self.prev_effective = [false; N];
+            self.prev_layer = active_name.to_string();
+        }
         let layer_opt = self
             .profile
             .layers
             .iter()
-            .find(|l| l.name == active_layer_name)
-            .cloned()
-            .or_else(|| self.profile.layers.first().cloned());
+            .find(|l| l.name == active_name)
+            .or_else(|| self.profile.layers.first());
+
         let mut out_buttons = input.buttons;
-        let mut key_events = Vec::new();
-        let mut mouse_events = Vec::new();
-        let mut rumble_events = Vec::new();
-        if let Some(layer) = layer_opt.as_ref() {
+        if let Some(layer) = layer_opt {
             // Двухфазный ремап: сначала убираем все замапленные источники,
             // иначе swap A<->B сломается — цель первой записи будет удалена
             // при обработке второй (тест swap_a_b).
@@ -247,37 +390,33 @@ impl Engine {
                     out_buttons.remove(flag);
                 }
             }
-            for (name, flag) in ALL_BUTTONS {
-                let pressed = input.buttons.contains(flag);
-                let was_pressed = self.prev_buttons.contains(flag);
-                let Some(action) = layer.map.get(name) else {
+            for (i, (name, flag)) in ALL_BUTTONS.iter().enumerate() {
+                let pressed = input.buttons.contains(*flag);
+                let was_pressed = self.prev_buttons.contains(*flag);
+                let Some(action) = layer.map.get(*name) else {
                     continue;
                 };
                 // Активатор (Фаза 4): не-Start активаторы дают импульс,
-                // который превращается в виртуальное нажатие на 50 мс,
-                // чтобы Button/Key/MouseButton успели сработать и отпуститься.
+                // который превращается в виртуальное нажатие на 50 мс.
                 let mut eff_pressed = pressed;
                 let mut eff_was = was_pressed;
-                if let Some(cfg) = layer.activators.get(name) {
+                if let Some(cfg) = layer.activators.get(*name) {
                     if cfg.kind != ActivatorKind::Start {
-                        let fired = self
-                            .activators
-                            .entry(name.to_string())
-                            .or_insert_with(|| Activator::new(*cfg))
+                        let slot = &mut self.activators[i];
+                        if slot.as_ref().map(|a| a.config() != *cfg).unwrap_or(true) {
+                            *slot = Some(Activator::new(*cfg));
+                        }
+                        let fired = slot
+                            .as_mut()
+                            .expect("активатор только что создан")
                             .update(pressed, now_ms);
                         if fired {
-                            self.pulse_until.insert(name.to_string(), now_ms + 50);
+                            self.pulse_until[i] = now_ms + 50;
                         }
-                        eff_pressed = fired
-                            || self
-                                .pulse_until
-                                .get(name)
-                                .map(|&until| now_ms < until)
-                                .unwrap_or(false);
-                        eff_was = self
-                            .prev_effective
-                            .insert(name.to_string(), eff_pressed)
-                            .unwrap_or(false);
+                        eff_pressed =
+                            fired || (self.pulse_until[i] != 0 && now_ms < self.pulse_until[i]);
+                        eff_was = self.prev_effective[i];
+                        self.prev_effective[i] = eff_pressed;
                     }
                 }
                 match action {
@@ -294,103 +433,99 @@ impl Engine {
                     }
                     Action::Key { code } => {
                         if eff_pressed && !eff_was {
-                            key_events.push(KeyEvent {
-                                code: code.clone(),
-                                pressed: true,
-                            });
-                            self.active_keys.insert(code.clone());
+                            press_held(&mut self.key_owners, code, Owner::Layer, &mut pressed_keys);
                         } else if !eff_pressed && eff_was {
-                            key_events.push(KeyEvent {
-                                code: code.clone(),
-                                pressed: false,
-                            });
-                            self.active_keys.remove(code);
+                            release_held(
+                                &mut self.key_owners,
+                                code,
+                                Owner::Layer,
+                                &mut released_keys,
+                            );
                         }
                     }
                     Action::MouseButton { button } => {
                         if eff_pressed && !eff_was {
-                            mouse_events.push(MouseEvent {
-                                button: button.clone(),
-                                pressed: true,
-                            });
-                            self.active_mouse.insert(button.clone());
+                            press_held(
+                                &mut self.mouse_owners,
+                                button,
+                                Owner::Layer,
+                                &mut pressed_mouse,
+                            );
                         } else if !eff_pressed && eff_was {
-                            mouse_events.push(MouseEvent {
-                                button: button.clone(),
-                                pressed: false,
-                            });
-                            self.active_mouse.remove(button);
+                            release_held(
+                                &mut self.mouse_owners,
+                                button,
+                                Owner::Layer,
+                                &mut released_mouse,
+                            );
                         }
                     }
                     Action::Turbo { code, rate_hz } => {
                         let rate = (*rate_hz).clamp(1, 50) as u64;
                         let half = (1000 / rate / 2).max(1);
                         if pressed && !was_pressed {
-                            self.turbo_on.insert(name.to_string(), true);
-                            self.turbo_last_flip.insert(name.to_string(), now_ms);
+                            self.turbo_on[i] = true;
+                            self.turbo_last_flip[i] = now_ms;
                         }
                         if pressed {
-                            let last = *self.turbo_last_flip.get(name).unwrap_or(&now_ms);
-                            if now_ms.saturating_sub(last) >= half {
-                                let on = !*self.turbo_on.get(name).unwrap_or(&true);
-                                self.turbo_on.insert(name.to_string(), on);
-                                self.turbo_last_flip.insert(name.to_string(), now_ms);
+                            if now_ms.saturating_sub(self.turbo_last_flip[i]) >= half {
+                                self.turbo_on[i] = !self.turbo_on[i];
+                                self.turbo_last_flip[i] = now_ms;
                             }
-                            let on = *self.turbo_on.get(name).unwrap_or(&true);
-                            if on {
+                            if self.turbo_on[i] {
                                 if let Some(target) = parse_button(code) {
                                     out_buttons.insert(target);
-                                } else if code.starts_with("KEY_")
-                                    && !self.active_keys.contains(code)
-                                {
-                                    key_events.push(KeyEvent {
-                                        code: code.clone(),
-                                        pressed: true,
-                                    });
-                                    self.active_keys.insert(code.clone());
+                                } else if code.starts_with("KEY_") {
+                                    press_held(
+                                        &mut self.key_owners,
+                                        code,
+                                        Owner::Layer,
+                                        &mut pressed_keys,
+                                    );
                                 }
-                            } else if code.starts_with("KEY_") && self.active_keys.contains(code) {
-                                key_events.push(KeyEvent {
-                                    code: code.clone(),
-                                    pressed: false,
-                                });
-                                self.active_keys.remove(code);
+                            } else if code.starts_with("KEY_") {
+                                release_held(
+                                    &mut self.key_owners,
+                                    code,
+                                    Owner::Layer,
+                                    &mut released_keys,
+                                );
                             }
                         } else {
-                            if code.starts_with("KEY_") && self.active_keys.contains(code) {
-                                key_events.push(KeyEvent {
-                                    code: code.clone(),
-                                    pressed: false,
-                                });
-                                self.active_keys.remove(code);
+                            if code.starts_with("KEY_") {
+                                release_held(
+                                    &mut self.key_owners,
+                                    code,
+                                    Owner::Layer,
+                                    &mut released_keys,
+                                );
                             }
-                            self.turbo_on.remove(name);
-                            self.turbo_last_flip.remove(name);
+                            self.turbo_on[i] = false;
+                            self.turbo_last_flip[i] = 0;
                         }
                     }
                     Action::Toggle { code } => {
                         if pressed && !was_pressed {
-                            let latched =
-                                self.toggle_latched.entry(name.to_string()).or_insert(false);
-                            *latched = !*latched;
+                            self.toggle_latched[i] = !self.toggle_latched[i];
                             if code.starts_with("KEY_") {
-                                if *latched {
-                                    key_events.push(KeyEvent {
-                                        code: code.clone(),
-                                        pressed: true,
-                                    });
-                                    self.active_keys.insert(code.clone());
+                                if self.toggle_latched[i] {
+                                    press_held(
+                                        &mut self.key_owners,
+                                        code,
+                                        Owner::Layer,
+                                        &mut pressed_keys,
+                                    );
                                 } else {
-                                    key_events.push(KeyEvent {
-                                        code: code.clone(),
-                                        pressed: false,
-                                    });
-                                    self.active_keys.remove(code);
+                                    release_held(
+                                        &mut self.key_owners,
+                                        code,
+                                        Owner::Layer,
+                                        &mut released_keys,
+                                    );
                                 }
                             }
                         }
-                        let latched = *self.toggle_latched.get(name).unwrap_or(&false);
-                        if latched {
+                        if self.toggle_latched[i] {
                             if let Some(target) = parse_button(code) {
                                 out_buttons.insert(target);
                             }
@@ -399,17 +534,15 @@ impl Engine {
                     Action::Shift { .. } => {}
                     Action::Combo { name } => {
                         if eff_pressed && !eff_was {
-                            if let Some(combo) = self
-                                .profile
-                                .combos
-                                .iter()
-                                .find(|c| &c.name == name)
-                                .cloned()
+                            if let Some(idx) =
+                                self.profile.combos.iter().position(|c| &c.name == name)
                             {
-                                let player = self
-                                    .combo_players
-                                    .entry(name.clone())
-                                    .or_insert_with(|| ComboPlayer::new(combo));
+                                let slot = &mut self.combo_players[idx];
+                                if slot.is_none() {
+                                    *slot =
+                                        Some(ComboPlayer::new(self.profile.combos[idx].clone()));
+                                }
+                                let player = slot.as_mut().expect("плеер только что создан");
                                 if !player.is_running() {
                                     player.start(now_ms);
                                 }
@@ -419,15 +552,17 @@ impl Engine {
                 }
             }
         }
+
         // Комбо (p4-3): плееры обновляются каждый кадр, их события
-        // применяются поверх обычного ремапа.
-        let combo_names: Vec<String> = self.combo_players.keys().cloned().collect();
-        let mut finished_combos = Vec::new();
-        for cname in combo_names {
-            let (events, running) = match self.combo_players.get_mut(&cname) {
-                Some(player) => (player.update(now_ms), player.is_running()),
-                None => continue,
+        // применяются поверх обычного ремапа. Завершившееся комбо
+        // отпускает свои клавиши/кнопки мыши, даже если шагов release
+        // в нём не было — залипание недопустимо.
+        for idx in 0..self.combo_players.len() {
+            let Some(player) = self.combo_players[idx].as_mut() else {
+                continue;
             };
+            let events = player.update(now_ms);
+            let running = player.is_running();
             for ev in events {
                 match ev {
                     ComboEvent::PressButton { code } => {
@@ -441,36 +576,36 @@ impl Engine {
                         }
                     }
                     ComboEvent::PressKey { code } => {
-                        if self.active_keys.insert(code.clone()) {
-                            key_events.push(KeyEvent {
-                                code,
-                                pressed: true,
-                            });
-                        }
+                        press_held(
+                            &mut self.key_owners,
+                            &code,
+                            Owner::Combo(idx),
+                            &mut pressed_keys,
+                        );
                     }
                     ComboEvent::ReleaseKey { code } => {
-                        if self.active_keys.remove(&code) {
-                            key_events.push(KeyEvent {
-                                code,
-                                pressed: false,
-                            });
-                        }
+                        release_held(
+                            &mut self.key_owners,
+                            &code,
+                            Owner::Combo(idx),
+                            &mut released_keys,
+                        );
                     }
                     ComboEvent::PressMouse { button } => {
-                        if self.active_mouse.insert(button.clone()) {
-                            mouse_events.push(MouseEvent {
-                                button,
-                                pressed: true,
-                            });
-                        }
+                        press_held(
+                            &mut self.mouse_owners,
+                            &button,
+                            Owner::Combo(idx),
+                            &mut pressed_mouse,
+                        );
                     }
                     ComboEvent::ReleaseMouse { button } => {
-                        if self.active_mouse.remove(&button) {
-                            mouse_events.push(MouseEvent {
-                                button,
-                                pressed: false,
-                            });
-                        }
+                        release_held(
+                            &mut self.mouse_owners,
+                            &button,
+                            Owner::Combo(idx),
+                            &mut released_mouse,
+                        );
                     }
                     ComboEvent::Rumble {
                         left,
@@ -490,105 +625,73 @@ impl Engine {
                 }
             }
             if !running {
-                finished_combos.push(cname);
+                release_owner(&mut self.key_owners, Owner::Combo(idx), &mut released_keys);
+                release_owner(
+                    &mut self.mouse_owners,
+                    Owner::Combo(idx),
+                    &mut released_mouse,
+                );
+                self.combo_players[idx] = None;
             }
         }
-        for cname in finished_combos {
-            self.combo_players.remove(&cname);
-        }
-        // Зоны стиков/триггеров (p4-4): величина считается по сырому
-        // вводу, до deadzone и кривой. Вход в зону = нажатие маппингов,
-        // выход = отпускание; до 3 маппингов на зону (analog.rs).
+
+        // Зоны стиков/триггеров (p4-4): величина по сырому вводу, до
+        // deadzone и кривой. Вход в зону = нажатие маппингов, выход =
+        // отпускание. Владелец — глобальный индекс зоны; повторные
+        // press/release отсекаются владельцами без аллокаций.
         let stick_mag = |x: i16, y: i16| -> f32 {
             ((x as f32 / 32768.0).powi(2) + (y as f32 / 32768.0).powi(2))
                 .sqrt()
                 .clamp(0.0, 1.0)
         };
-        let zone_defs: Vec<(String, f32, Vec<crate::analog::AnalogZone>)> = vec![
-            (
-                "ls".into(),
-                stick_mag(input.lx, input.ly),
-                self.profile.analog.left_stick.zones.clone(),
-            ),
-            (
-                "rs".into(),
-                stick_mag(input.rx, input.ry),
-                self.profile.analog.right_stick.zones.clone(),
-            ),
-            (
-                "lt".into(),
-                input.lt as f32 / 255.0,
-                self.profile.analog.left_trigger.zones.clone(),
-            ),
-            (
-                "rt".into(),
-                input.rt as f32 / 255.0,
-                self.profile.analog.right_trigger.zones.clone(),
-            ),
+        let mags = [
+            stick_mag(input.lx, input.ly),
+            stick_mag(input.rx, input.ry),
+            input.lt as f32 / 255.0,
+            input.rt as f32 / 255.0,
         ];
-        for (src, mag, zones) in &zone_defs {
-            for zone in zones {
-                let active = zone.contains(*mag);
+        let zone_lists = [
+            &self.profile.analog.left_stick.zones,
+            &self.profile.analog.right_stick.zones,
+            &self.profile.analog.left_trigger.zones,
+            &self.profile.analog.right_trigger.zones,
+        ];
+        let mut zone_idx = 0usize;
+        for (src, zones) in zone_lists.iter().enumerate() {
+            for zone in zones.iter() {
+                let active = zone.contains(mags[src]);
+                let owner = Owner::Zone(zone_idx);
                 for mapping in &zone.mappings {
-                    let id = format!("{src}:{}:{mapping}", zone.name);
-                    if active {
-                        // Кнопки пада живут в покадровом out_buttons и должны
-                        // вставляться каждый кадр, пока зона активна; для
-                        // клавиш/мыши повторное нажатие отсекают active_*.
-                        self.zone_active.insert(id);
-                        if let Some(code) = mapping.strip_prefix("key:") {
-                            let code = code.to_string();
-                            if self.active_keys.insert(code.clone()) {
-                                key_events.push(KeyEvent {
-                                    code,
-                                    pressed: true,
-                                });
-                            }
-                        } else if let Some(code) = mapping.strip_prefix("button:") {
+                    if let Some(code) = mapping.strip_prefix("key:") {
+                        if active {
+                            press_held(&mut self.key_owners, code, owner, &mut pressed_keys);
+                        } else {
+                            release_held(&mut self.key_owners, code, owner, &mut released_keys);
+                        }
+                    } else if let Some(code) = mapping.strip_prefix("button:") {
+                        // Кнопки пада живут в покадровом out_buttons:
+                        // вставляем каждый кадр, пока зона активна.
+                        if active {
                             if let Some(flag) = parse_button(code) {
                                 out_buttons.insert(flag);
                             }
-                        } else if let Some(btn) = mapping.strip_prefix("mouse:") {
-                            let btn = btn.to_string();
-                            if self.active_mouse.insert(btn.clone()) {
-                                mouse_events.push(MouseEvent {
-                                    button: btn,
-                                    pressed: true,
-                                });
-                            }
                         }
-                    } else if self.zone_active.remove(&id) {
-                        if let Some(code) = mapping.strip_prefix("key:") {
-                            if self.active_keys.remove(code) {
-                                key_events.push(KeyEvent {
-                                    code: code.to_string(),
-                                    pressed: false,
-                                });
-                            }
-                        } else if let Some(code) = mapping.strip_prefix("button:") {
-                            if let Some(flag) = parse_button(code) {
-                                out_buttons.remove(flag);
-                            }
-                        } else if let Some(btn) = mapping.strip_prefix("mouse:") {
-                            if self.active_mouse.remove(btn) {
-                                mouse_events.push(MouseEvent {
-                                    button: btn.to_string(),
-                                    pressed: false,
-                                });
-                            }
+                    } else if let Some(btn) = mapping.strip_prefix("mouse:") {
+                        if active {
+                            press_held(&mut self.mouse_owners, btn, owner, &mut pressed_mouse);
+                        } else {
+                            release_held(&mut self.mouse_owners, btn, owner, &mut released_mouse);
                         }
                     }
                 }
+                zone_idx += 1;
             }
         }
-        // Gyro (p4-5): dt — из явного времени кадра; активация — по
-        // кнопке из настроек (или инвертированно), без кнопки — всегда.
-        let dt_ms = self
-            .prev_now_ms
-            .map(|prev| now_ms.saturating_sub(prev))
-            .unwrap_or(16);
+
+        // Gyro (p4-5): активация по кнопке из настроек (или инвертированно),
+        // без кнопки — всегда. Настройки берём по ссылке, без клона.
         self.prev_now_ms = Some(now_ms);
-        let gyro_settings = self.profile.gyro.clone();
+        let gyro_settings = &self.profile.gyro;
         let gyro_active = match &gyro_settings.activation_button {
             None => true,
             Some(name) => {
@@ -600,7 +703,7 @@ impl Engine {
         };
         let gyro_out =
             self.gyro_processor
-                .process(&gyro_settings, input.gyro, dt_ms, now_ms, gyro_active);
+                .process(gyro_settings, input.gyro, dt_ms, now_ms, gyro_active);
         let mut mouse_move = (gyro_out.mouse_dx, gyro_out.mouse_dy);
         if let Some((sx, sy)) = gyro_out.stick {
             pad.rx = sx;
@@ -617,8 +720,8 @@ impl Engine {
             pad.ry,
             dt_ms,
         );
-        mouse_move.0 += sdx;
-        mouse_move.1 += sdy;
+        mouse_move.0 = mouse_move.0.saturating_add(sdx);
+        mouse_move.1 = mouse_move.1.saturating_add(sdy);
         // Mouse→stick (p4-6): накопленные дельты физической мыши
         // двигают виртуальный стик-цель поверх остальных источников.
         let (mdx, mdy) = std::mem::take(&mut self.pending_mouse_delta);
@@ -641,6 +744,34 @@ impl Engine {
         if gyro_settings.virtual_gyro.enabled {
             pad.gyro = virtual_gyro(&gyro_settings.virtual_gyro, pad.lx, pad.ly, pad.rx, pad.ry);
         }
+
+        // Собираем события из списков кодов (аллокации только здесь,
+        // в моменты реальных нажатий/отпусканий).
+        for code in pressed_keys {
+            key_events.push(KeyEvent {
+                code,
+                pressed: true,
+            });
+        }
+        for code in released_keys {
+            key_events.push(KeyEvent {
+                code,
+                pressed: false,
+            });
+        }
+        for button in pressed_mouse {
+            mouse_events.push(MouseEvent {
+                button,
+                pressed: true,
+            });
+        }
+        for button in released_mouse {
+            mouse_events.push(MouseEvent {
+                button,
+                pressed: false,
+            });
+        }
+
         pad.buttons = out_buttons;
         self.prev_buttons = input.buttons;
         EngineOutput {
@@ -930,8 +1061,7 @@ mod tests {
             .contains(Buttons::A));
     }
 
-    #[test]
-    fn shift_layer_activates_while_held() {
+    fn two_layer_profile() -> Profile {
         let mut base_map = BTreeMap::new();
         base_map.insert(
             "M1".into(),
@@ -946,7 +1076,7 @@ mod tests {
                 code: "KEY_R".into(),
             },
         );
-        let p = Profile {
+        Profile {
             name: "test".into(),
             device: "vader4pro".into(),
             layers: vec![
@@ -968,7 +1098,12 @@ mod tests {
             gyro: Default::default(),
             stick_to_mouse: Default::default(),
             mouse_to_stick: Default::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn shift_layer_activates_while_held() {
+        let p = two_layer_profile();
         assert!(p.validate().is_ok());
         let mut e = Engine::new(p);
         let out = e.process(&state(Buttons::M1 | Buttons::A), 0);
@@ -977,6 +1112,153 @@ mod tests {
         assert_eq!(out.key_events[0].code, "KEY_R");
         let out = e.process(&state(Buttons::A), 10);
         assert_eq!(out.active_layer, "base");
+        // Возврат в base обязан отпустить клавишу, зажатую в aim-слое:
+        // в base кнопка A не замаплена, edge-отпускание до неё не дойдёт.
+        assert_eq!(out.key_events.len(), 1);
+        assert_eq!(out.key_events[0].code, "KEY_R");
+        assert!(!out.key_events[0].pressed);
+    }
+
+    #[test]
+    fn layer_change_releases_held_key_of_unmapped_source() {
+        // Баг аудита P1: M1->KEY_R в base; C->Shift aim (без M1).
+        // Зажали M1, затем C — KEY_R обязан отпуститься при входе в aim.
+        let mut base_map = BTreeMap::new();
+        base_map.insert(
+            "M1".into(),
+            Action::Key {
+                code: "KEY_R".into(),
+            },
+        );
+        base_map.insert(
+            "C".into(),
+            Action::Shift {
+                layer: "aim".into(),
+            },
+        );
+        let p = Profile {
+            layers: vec![
+                Layer {
+                    name: "base".into(),
+                    map: base_map,
+                    activators: Default::default(),
+                },
+                Layer {
+                    name: "aim".into(),
+                    map: Default::default(),
+                    activators: Default::default(),
+                },
+            ],
+            ..profile_with(BTreeMap::new())
+        };
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let out = e.process(&state(Buttons::M1), 0);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(out.key_events[0].pressed);
+        let out = e.process(&state(Buttons::M1 | Buttons::C), 10);
+        assert_eq!(out.active_layer, "aim");
+        assert_eq!(out.key_events.len(), 1);
+        assert_eq!(out.key_events[0].code, "KEY_R");
+        assert!(!out.key_events[0].pressed);
+        // Отпускание M1 в aim-слое не создаёт фантомных событий.
+        let out = e.process(&state(Buttons::C), 20);
+        assert!(out.key_events.is_empty());
+        // Возврат в base с отпущенной M1 — тоже без событий.
+        let out = e.process(&state(Buttons::empty()), 30);
+        assert!(out.key_events.is_empty());
+    }
+
+    #[test]
+    fn profile_swap_drains_held_keys_and_mouse() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::Key {
+                code: "KEY_R".into(),
+            },
+        );
+        map.insert(
+            "M3".into(),
+            Action::MouseButton {
+                button: "BTN_LEFT".into(),
+            },
+        );
+        let mut e = Engine::new(profile_with(map));
+        e.process(&state(Buttons::M1 | Buttons::M3), 0);
+        let batch = e.set_profile(profile_with(BTreeMap::new()));
+        assert_eq!(batch.key_events.len(), 1);
+        assert_eq!(batch.key_events[0].code, "KEY_R");
+        assert!(!batch.key_events[0].pressed);
+        assert_eq!(batch.mouse_events.len(), 1);
+        assert_eq!(batch.mouse_events[0].button, "BTN_LEFT");
+        assert!(!batch.mouse_events[0].pressed);
+        // После замены состояния нет: кадры пусты.
+        let out = e.process(&state(Buttons::empty()), 16);
+        assert!(out.key_events.is_empty());
+        assert!(out.mouse_events.is_empty());
+    }
+
+    #[test]
+    fn shared_key_held_by_zone_and_layer_releases_once() {
+        // KEY_W держат и зона левого стика, и ремап M1: отпускание
+        // одного владельца не гасит код, пока держит второй.
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::Key {
+                code: "KEY_W".into(),
+            },
+        );
+        let mut p = profile_with(map);
+        p.analog.left_stick.zones = vec![crate::analog::AnalogZone {
+            name: "walk".into(),
+            min: 0.2,
+            max: 0.7,
+            mappings: vec!["key:KEY_W".into()],
+        }];
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::M1);
+        s.lx = 20000;
+        let out = e.process(&s, 0);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(out.key_events[0].pressed);
+        // Отпустили M1 — зона ещё держит KEY_W.
+        let mut s = state(Buttons::empty());
+        s.lx = 20000;
+        let out = e.process(&s, 16);
+        assert!(out.key_events.is_empty());
+        // Вышли из зоны — теперь KEY_W отпускается.
+        let out = e.process(&state(Buttons::empty()), 32);
+        assert_eq!(out.key_events.len(), 1);
+        assert_eq!(out.key_events[0].code, "KEY_W");
+        assert!(!out.key_events[0].pressed);
+    }
+
+    #[test]
+    fn combo_finish_releases_unreleased_key() {
+        let mut map = BTreeMap::new();
+        map.insert("M1".into(), Action::Combo { name: "c".into() });
+        let combo = crate::combos::Combo {
+            name: "c".into(),
+            steps: vec![crate::combos::ComboStep::PressKey {
+                code: "KEY_R".into(),
+            }],
+            repeat: 1,
+        };
+        let mut p = profile_with(map);
+        p.combos.push(combo);
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        // Комбо из одного PressKey завершается в том же кадре и обязано
+        // отпустить клавишу (press+release), а не оставить её залипшей.
+        let out = e.process(&state(Buttons::M1), 0);
+        assert_eq!(out.key_events.len(), 2);
+        assert!(out.key_events[0].pressed);
+        assert_eq!(out.key_events[1].code, "KEY_R");
+        assert!(!out.key_events[1].pressed);
+        let out = e.process(&state(Buttons::empty()), 16);
         assert!(out.key_events.is_empty());
     }
 
@@ -1234,6 +1516,28 @@ mod tests {
         };
         let out = e.process(&s, 0);
         assert_eq!(out.pad.lx, 0);
+    }
+
+    #[test]
+    fn fractional_dt_scales_gyro_mouse() {
+        let mut p = profile_with(BTreeMap::new());
+        p.gyro = crate::gyro::GyroSettings {
+            enabled: true,
+            smoothing: 0.0,
+            deadzone_dps: 0.0,
+            ..crate::gyro::GyroSettings::default()
+        };
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::empty());
+        s.gyro = [0.0, 100.0, 0.0];
+        // 100 °/с * 0.0005 с * 2 = 0.1 counts — дробный dt не теряется.
+        let out = e.process_with_dt(&s, 0, 0.5);
+        assert_eq!(out.mouse_move, (0, 0));
+        let mut total = 0;
+        for k in 1..=10 {
+            total += e.process_with_dt(&s, k, 0.5).mouse_move.0;
+        }
+        assert_eq!(total, 1);
     }
 
     #[test]

@@ -172,33 +172,38 @@ impl Profile {
                 }
                 match action {
                     Action::Button { code } => {
+                        // none/mute/пусто — глушение источника (как в движке).
                         if !code.eq_ignore_ascii_case("none")
+                            && !code.eq_ignore_ascii_case("mute")
+                            && !code.is_empty()
                             && crate::engine::parse_button(code).is_none()
                         {
                             return Err(format!("неизвестная кнопка-цель: {code}"));
                         }
                     }
                     Action::Key { code } => {
-                        if !code.starts_with("KEY_") {
-                            return Err(format!("код клавиши должен начинаться с KEY_: {code}"));
+                        if !vdev::is_supported_key(code) {
+                            return Err(format!("неподдерживаемый код клавиши: {code}"));
                         }
                     }
                     Action::MouseButton { button } => {
-                        if !button.starts_with("BTN_") {
-                            return Err(format!("кнопка мыши должна начинаться с BTN_: {button}"));
+                        if !vdev::is_supported_mouse_button(button) {
+                            return Err(format!("неподдерживаемая кнопка мыши: {button}"));
                         }
                     }
                     Action::Turbo { code, rate_hz } => {
                         if *rate_hz == 0 || *rate_hz > 50 {
                             return Err("Turbo rate_hz должен быть 1..=50".into());
                         }
-                        if crate::engine::parse_button(code).is_none() && !code.starts_with("KEY_")
+                        if crate::engine::parse_button(code).is_none()
+                            && !vdev::is_supported_key(code)
                         {
                             return Err(format!("неизвестная цель Turbo: {code}"));
                         }
                     }
                     Action::Toggle { code } => {
-                        if crate::engine::parse_button(code).is_none() && !code.starts_with("KEY_")
+                        if crate::engine::parse_button(code).is_none()
+                            && !vdev::is_supported_key(code)
                         {
                             return Err(format!("неизвестная цель Toggle: {code}"));
                         }

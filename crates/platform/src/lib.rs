@@ -51,6 +51,84 @@ impl RumbleCommand {
     pub fn is_stop(&self) -> bool {
         *self == Self::STOP
     }
+
+    /// Покомпонентный максимум двух команд (микширование источников).
+    pub fn max(self, other: Self) -> Self {
+        Self {
+            left: self.left.max(other.left),
+            right: self.right.max(other.right),
+            left_trigger: self.left_trigger.max(other.left_trigger),
+            right_trigger: self.right_trigger.max(other.right_trigger),
+        }
+    }
+}
+
+/// Единый арбитр вибрации: FF из игры, IPC-rumble (CLI/UI) и rumble комбо
+/// пишут в один физический канал устройства. Итог — покомпонентный максимум
+/// активных источников; стоп одного источника не гасит остальные
+/// (аудит 2026-12-04, P1). Чистая логика без I/O, время передаётся явно.
+#[derive(Debug)]
+pub struct RumbleMixer {
+    ff: RumbleCommand,
+    ipc: RumbleCommand,
+    ipc_until: Option<std::time::Instant>,
+    combo: RumbleCommand,
+    combo_until: Option<std::time::Instant>,
+    last_sent: RumbleCommand,
+}
+
+impl Default for RumbleMixer {
+    fn default() -> Self {
+        Self {
+            ff: RumbleCommand::STOP,
+            ipc: RumbleCommand::STOP,
+            ipc_until: None,
+            combo: RumbleCommand::STOP,
+            combo_until: None,
+            // Устройство при старте не вибрирует — первый poll не шлёт
+            // лишний стоп-пакет.
+            last_sent: RumbleCommand::STOP,
+        }
+    }
+}
+
+impl RumbleMixer {
+    /// Новая команда FF-трекера (play/stop/watchdog/erase).
+    pub fn set_ff(&mut self, cmd: RumbleCommand) {
+        self.ff = cmd;
+    }
+
+    /// IPC-rumble с дедлайном авто-стопа.
+    pub fn set_ipc(&mut self, cmd: RumbleCommand, until: std::time::Instant) {
+        self.ipc = cmd;
+        self.ipc_until = Some(until);
+    }
+
+    /// Rumble шага комбо с дедлайном авто-стопа.
+    pub fn set_combo(&mut self, cmd: RumbleCommand, until: std::time::Instant) {
+        self.combo = cmd;
+        self.combo_until = Some(until);
+    }
+
+    /// Истёкшие источники гасятся; если итог изменился — вернуть команду
+    /// для записи в устройство, иначе None (лишних пакетов нет).
+    pub fn poll(&mut self, now: std::time::Instant) -> Option<RumbleCommand> {
+        if self.ipc_until.map(|u| now >= u).unwrap_or(false) {
+            self.ipc = RumbleCommand::STOP;
+            self.ipc_until = None;
+        }
+        if self.combo_until.map(|u| now >= u).unwrap_or(false) {
+            self.combo = RumbleCommand::STOP;
+            self.combo_until = None;
+        }
+        let mix = self.ff.max(self.ipc).max(self.combo);
+        if mix != self.last_sent {
+            self.last_sent = mix;
+            Some(mix)
+        } else {
+            None
+        }
+    }
 }
 
 /// Виртуальный геймпад вывода.
@@ -129,3 +207,75 @@ pub trait ForegroundApp: Send {
 pub mod linux;
 #[cfg(target_os = "windows")]
 pub mod windows;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn cmd(left: u16, right: u16) -> RumbleCommand {
+        RumbleCommand {
+            left,
+            right,
+            left_trigger: 0,
+            right_trigger: 0,
+        }
+    }
+
+    #[test]
+    fn mixer_idle_sends_nothing() {
+        let mut m = RumbleMixer::default();
+        let now = Instant::now();
+        assert_eq!(m.poll(now), None);
+    }
+
+    #[test]
+    fn mixer_ff_stop_does_not_kill_ipc_rumble() {
+        let mut m = RumbleMixer::default();
+        let now = Instant::now();
+        m.set_ipc(cmd(0x8000, 0x8000), now + Duration::from_secs(2));
+        assert_eq!(m.poll(now), Some(cmd(0x8000, 0x8000)));
+        // FF-watchdog прислал STOP, пока IPC-rumble ещё активен.
+        m.set_ff(RumbleCommand::STOP);
+        assert_eq!(m.poll(now), None);
+        // Стоп FF не должен был уйти в устройство: итог не изменился.
+        m.set_ff(cmd(0x1000, 0));
+        assert_eq!(m.poll(now), None);
+        // IPC истёк — остался только FF.
+        assert_eq!(m.poll(now + Duration::from_secs(3)), Some(cmd(0x1000, 0)));
+    }
+
+    #[test]
+    fn mixer_takes_max_and_expires_sources_independently() {
+        let mut m = RumbleMixer::default();
+        let now = Instant::now();
+        m.set_ff(cmd(0x4000, 0x1000));
+        m.set_combo(cmd(0x1000, 0x9000), now + Duration::from_millis(100));
+        assert_eq!(m.poll(now), Some(cmd(0x4000, 0x9000)));
+        // Комбо истекло — остаётся FF.
+        assert_eq!(
+            m.poll(now + Duration::from_millis(150)),
+            Some(cmd(0x4000, 0x1000))
+        );
+        // FF остановился — полный стоп.
+        m.set_ff(RumbleCommand::STOP);
+        assert_eq!(
+            m.poll(now + Duration::from_millis(200)),
+            Some(RumbleCommand::STOP)
+        );
+        assert_eq!(m.poll(now + Duration::from_millis(300)), None);
+    }
+
+    #[test]
+    fn mixer_ipc_expiry_stops_only_ipc() {
+        let mut m = RumbleMixer::default();
+        let now = Instant::now();
+        m.set_ff(cmd(0x2000, 0x2000));
+        m.set_ipc(cmd(0xF000, 0), now + Duration::from_millis(50));
+        assert_eq!(m.poll(now), Some(cmd(0xF000, 0x2000)));
+        assert_eq!(
+            m.poll(now + Duration::from_millis(60)),
+            Some(cmd(0x2000, 0x2000))
+        );
+    }
+}
