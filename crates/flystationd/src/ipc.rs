@@ -9,6 +9,44 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Максимальный размер одного IPC-запроса (TOML профиля помещается
+/// с большим запасом); защита от неограниченной аллокации (аудит P3).
+const MAX_REQUEST_BYTES: usize = 64 * 1024;
+
+/// read_line с лимитом размера: строка длиннее cap — ошибка, а не
+/// неограниченный рост буфера.
+fn read_line_capped(
+    reader: &mut BufReader<UnixStream>,
+    cap: usize,
+) -> std::io::Result<Option<String>> {
+    let mut out: Vec<u8> = Vec::new();
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(if out.is_empty() {
+                None
+            } else {
+                String::from_utf8(out).ok()
+            });
+        }
+        if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+            out.extend_from_slice(&buf[..pos]);
+            reader.consume(pos + 1);
+            break;
+        }
+        if out.len() + buf.len() > cap {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "IPC-запрос слишком длинный",
+            ));
+        }
+        out.extend_from_slice(buf);
+        let n = buf.len();
+        reader.consume(n);
+    }
+    Ok(String::from_utf8(out).ok())
+}
+
 #[derive(Debug, Clone)]
 pub struct RumbleRequest {
     pub left: u8,
@@ -89,16 +127,23 @@ impl IpcServer {
     /// IPC живёт в отдельном потоке: главный цикл демона блокируется
     /// в run_session на всё время сессии, и poll оттуда не вызывался бы.
     pub fn spawn(self) {
+        let server = Arc::new(self);
+        let s = server.clone();
         std::thread::spawn(move || loop {
-            self.poll();
+            s.poll();
             std::thread::sleep(Duration::from_millis(10));
         });
     }
 
-    pub fn poll(&self) {
+    /// Каждое соединение — в отдельном потоке: медленный клиент (таймаут
+    /// чтения до 2 с) не блокирует запросы остальных клиентов (аудит P3).
+    pub fn poll(self: &Arc<Self>) {
         loop {
             match self.listener.accept() {
-                Ok((stream, _)) => self.handle(stream),
+                Ok((stream, _)) => {
+                    let server = self.clone();
+                    std::thread::spawn(move || server.handle(stream));
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) => {
                     tracing::warn!(error = %e, "IPC accept");
@@ -115,14 +160,20 @@ impl IpcServer {
             Ok(c) => BufReader::new(c),
             Err(_) => return,
         };
-        let mut line = String::new();
-        let response = match reader.read_line(&mut line) {
-            Ok(0) => return,
-            Ok(_) => match flystation_ipc::decode_request(&line) {
-                Ok(req) => self.dispatch(req),
-                Err(e) => Response::error(format!("неверный IPC-запрос: {e}")),
-            },
-            Err(e) => Response::error(format!("ошибка чтения IPC: {e}")),
+        let line = match read_line_capped(&mut reader, MAX_REQUEST_BYTES) {
+            Ok(Some(line)) => line,
+            Ok(None) => return,
+            Err(e) => {
+                let response = Response::error(format!("ошибка чтения IPC: {e}"));
+                if let Ok(payload) = flystation_ipc::encode_response(&response) {
+                    let _ = stream.write_all(payload.as_bytes());
+                }
+                return;
+            }
+        };
+        let response = match flystation_ipc::decode_request(&line) {
+            Ok(req) => self.dispatch(req),
+            Err(e) => Response::error(format!("неверный IPC-запрос: {e}")),
         };
         if let Ok(payload) = flystation_ipc::encode_response(&response) {
             let _ = stream.write_all(payload.as_bytes());
@@ -320,7 +371,15 @@ impl IpcServer {
                 match pending {
                     Some(p) => Response::profile(p.name, p.toml),
                     None => {
-                        Response::error("профиль не применён: сначала примените профиль (apply)")
+                        // Ничего не применялось — активен passthrough-default;
+                        // UI может редактировать и применить его (аудит P3).
+                        let p = input_engine::profile::Profile::default();
+                        match p.to_toml() {
+                            Ok(toml) => Response::profile(p.name, toml),
+                            Err(e) => Response::error(format!(
+                                "не удалось сериализовать default-профиль: {e}"
+                            )),
+                        }
                     }
                 }
             }
@@ -416,27 +475,51 @@ pub fn profiles_dir() -> PathBuf {
         .join("profiles")
 }
 
-/// Профиль слота 1..=4: файлы *.toml в каталоге профилей, отсортированные
-/// по имени; слот — позиция в этом списке. Невалидный или отсутствующий
-/// профиль возвращает None, демон при этом продолжает работу.
+/// Профиль слота 1..=4. Приоритет — явное сопоставление в
+/// ~/.config/flystation/slots.toml (`slot1 = "stem"` и т.д., аудит P3:
+/// позиция в списке молча сдвигалась при добавлении профиля). Без
+/// записи/файла — fallback: позиция в отсортированном списке *.toml
+/// (обратная совместимость). Невалидный или отсутствующий профиль
+/// возвращает None, демон при этом продолжает работу.
 pub fn load_slot_profile(slot: usize) -> Option<PendingProfile> {
     if !(1..=4).contains(&slot) {
         return None;
     }
     let dir = profiles_dir();
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("toml"))
-        .collect();
-    paths.sort();
-    let toml = std::fs::read_to_string(paths.get(slot - 1)?).ok()?;
+    let path = resolve_slot_path(&dir, slot)?;
+    let toml = std::fs::read_to_string(path).ok()?;
     let profile = input_engine::profile::Profile::from_toml(&toml).ok()?;
     profile.validate().ok()?;
     Some(PendingProfile {
         name: profile.name,
         toml,
     })
+}
+
+/// Файл профиля для слота: явный маппинг slots.toml, иначе позиция
+/// в отсортированном списке. Чистая функция от каталога — тестируема.
+fn resolve_slot_path(dir: &std::path::Path, slot: usize) -> Option<PathBuf> {
+    let slots_file = dir.parent()?.join("slots.toml");
+    if let Ok(text) = std::fs::read_to_string(&slots_file) {
+        if let Ok(table) = text.parse::<toml::Table>() {
+            if let Some(stem) = table.get(&format!("slot{slot}")).and_then(|v| v.as_str()) {
+                if !stem.is_empty()
+                    && !stem.contains('/')
+                    && !stem.contains('\\')
+                    && !stem.contains("..")
+                {
+                    return Some(dir.join(format!("{stem}.toml")));
+                }
+            }
+        }
+    }
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("toml"))
+        .collect();
+    paths.sort();
+    paths.get(slot - 1).cloned()
 }
 
 /// Сохранить TOML профиля в каталог профилей. Если файл с таким именем
@@ -531,4 +614,67 @@ fn list_profiles() -> std::io::Result<Vec<String>> {
     }
     names.sort();
     Ok(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_base(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "flystation-ipc-test-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(d.join("profiles")).unwrap();
+        d
+    }
+
+    #[test]
+    fn slot_mapping_explicit_over_position() {
+        let base = tmp_base("slots");
+        let dir = base.join("profiles");
+        for name in ["a", "b", "c"] {
+            std::fs::write(dir.join(format!("{name}.toml")), "x").unwrap();
+        }
+        // Без slots.toml — позиция в отсортированном списке.
+        assert_eq!(resolve_slot_path(&dir, 1), Some(dir.join("a.toml")));
+        assert_eq!(resolve_slot_path(&dir, 3), Some(dir.join("c.toml")));
+        // Явный маппинг важнее позиции; добавление профиля не сдвигает слоты.
+        std::fs::write(base.join("slots.toml"), "slot1 = \"c\"\nslot2 = \"a\"\n").unwrap();
+        std::fs::write(dir.join("0-new.toml"), "x").unwrap();
+        assert_eq!(resolve_slot_path(&dir, 1), Some(dir.join("c.toml")));
+        assert_eq!(resolve_slot_path(&dir, 2), Some(dir.join("a.toml")));
+        // Слот без записи — fallback на позицию.
+        assert_eq!(resolve_slot_path(&dir, 4), Some(dir.join("c.toml")));
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn slot_mapping_rejects_path_traversal() {
+        let base = tmp_base("traversal");
+        let dir = base.join("profiles");
+        std::fs::write(dir.join("a.toml"), "x").unwrap();
+        std::fs::write(base.join("slots.toml"), "slot1 = \"../evil\"\n").unwrap();
+        assert_eq!(resolve_slot_path(&dir, 1), Some(dir.join("a.toml")));
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn read_line_capped_limits_size() {
+        let (writer, reader) = UnixStream::pair().unwrap();
+        let mut writer = writer;
+        let mut reader = BufReader::new(reader);
+        writer.write_all(b"{\"type\":\"ping\"}\n").unwrap();
+        assert_eq!(
+            read_line_capped(&mut reader, 1024).unwrap().unwrap(),
+            "{\"type\":\"ping\"}"
+        );
+        // Строка без newline длиннее лимита — ошибка, не рост буфера.
+        writer.write_all(&vec![b'x'; 2048]).unwrap();
+        assert!(read_line_capped(&mut reader, 1024).is_err());
+    }
 }

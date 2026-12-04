@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// Разрешить прямой доступ к hidraw при работающем демоне
+    /// (конфликтует с сессией демона; только для отладки).
+    #[arg(long, global = true)]
+    force_direct: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -387,6 +391,7 @@ fn main() -> anyhow::Result<()> {
             count,
             path,
         } => {
+            guard_direct_hid(cli.force_direct)?;
             let dev = open_device(path)?;
             tracing::info!(count, "reading reports");
 
@@ -433,6 +438,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
         Command::Buttons { secs } => {
+            guard_direct_hid(cli.force_direct)?;
             let dev = open_device(None)?;
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
             let mut buf = [0u8; 64];
@@ -469,20 +475,27 @@ fn main() -> anyhow::Result<()> {
         } => {
             let lt = left_trigger.unwrap_or(left);
             let rt = right_trigger.unwrap_or(right);
-            if try_ipc_rumble(left, right, lt, rt, secs) {
-                println!(
-                    "вибрация {secs}с через демон (left={left} right={right} lt={lt} rt={rt})"
-                );
-                std::thread::sleep(Duration::from_secs(secs));
-            } else {
-                let dev = open_device(None)?;
-                dev.write(&flydigi_proto::v1::rumble_packet(left, right, lt, rt))?;
-                println!("вибрация {secs}с напрямую (left={left} right={right} lt={lt} rt={rt})");
-                std::thread::sleep(Duration::from_secs(secs));
-                dev.write(&flydigi_proto::v1::rumble_packet(0, 0, 0, 0))?;
+            match try_ipc_rumble(left, right, lt, rt, secs) {
+                Ok(true) => {
+                    println!(
+                        "вибрация {secs}с через демон (left={left} right={right} lt={lt} rt={rt})"
+                    );
+                    std::thread::sleep(Duration::from_secs(secs));
+                }
+                Ok(false) => {
+                    let dev = open_device(None)?;
+                    dev.write(&flydigi_proto::v1::rumble_packet(left, right, lt, rt))?;
+                    println!(
+                        "вибрация {secs}с напрямую (left={left} right={right} lt={lt} rt={rt})"
+                    );
+                    std::thread::sleep(Duration::from_secs(secs));
+                    dev.write(&flydigi_proto::v1::rumble_packet(0, 0, 0, 0))?;
+                }
+                Err(e) => anyhow::bail!(e),
             }
         }
         Command::Gyro { secs, angle } => {
+            guard_direct_hid(cli.force_direct)?;
             let dev = open_device(None)?;
             let mut buf = [0u8; 64];
             let start = Instant::now();
@@ -536,6 +549,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
         Command::Passthrough { secs } => {
+            guard_direct_hid(cli.force_direct)?;
             #[cfg(target_os = "linux")]
             let backend = platform::linux::LinuxOutput;
             #[cfg(target_os = "windows")]
@@ -755,166 +769,175 @@ fn main() -> anyhow::Result<()> {
                 Err(e) => println!("{e}"),
             },
         },
-        Command::DeviceConfig { action } => match action {
-            DeviceConfigCommand::Show { config_id, path } => {
-                match read_device_blob(path, false, config_id) {
-                    Ok(blob) => {
-                        println!("прочитано байт: {}", blob.len());
-                        match flydigi_proto::config::parse_config(&blob) {
-                            Ok(cfg) => {
-                                println!("{cfg:#?}");
-                                let back = flydigi_proto::config::serialize_config(&cfg);
-                                println!(
-                                    "roundtrip: {}",
-                                    if back == blob {
-                                        "OK (бит-в-бит)"
-                                    } else {
-                                        "НЕ СОВПАДАЕТ"
-                                    }
-                                );
-                            }
-                            Err(e) => println!("разбор не удался: {e}"),
-                        }
-                    }
-                    Err(e) => println!("{e}"),
-                }
-            }
-            DeviceConfigCommand::Dump {
-                config_id,
-                file,
-                path,
-            } => match read_device_blob(path, false, config_id) {
-                Ok(blob) => match std::fs::write(&file, &blob) {
-                    Ok(()) => println!("блоб сохранён: {} ({} байт)", file.display(), blob.len()),
-                    Err(e) => println!("не удалось записать файл: {e}"),
-                },
-                Err(e) => println!("{e}"),
-            },
-            DeviceConfigCommand::Backup {
-                config_id,
-                file,
-                path,
-            } => match read_device_blob(path.clone(), false, config_id) {
-                Ok(blob) => match std::fs::write(&file, &blob) {
-                    Ok(()) => {
-                        println!("бэкап конфига: {} ({} байт)", file.display(), blob.len());
-                        let mut led_file = file.clone();
-                        led_file.set_extension("led.bin");
-                        match read_device_blob(path, true, config_id) {
-                            Ok(led_blob) => match std::fs::write(&led_file, &led_blob) {
-                                Ok(()) => println!(
-                                    "бэкап LED: {} ({} байт)",
-                                    led_file.display(),
-                                    led_blob.len()
-                                ),
-                                Err(e) => println!("не удалось записать LED-бэкап: {e}"),
-                            },
-                            Err(e) => println!("LED-бэкап не сделан: {e}"),
-                        }
-                    }
-                    Err(e) => println!("не удалось записать файл: {e}"),
-                },
-                Err(e) => println!("{e}"),
-            },
-            DeviceConfigCommand::Restore {
-                config_id,
-                file,
-                path,
-                backup,
-                led,
-            } => match std::fs::read(&file) {
-                Ok(new_blob) => {
-                    let valid: Result<(), String> = if led {
-                        flydigi_proto::config::parse_led_config(&new_blob).map(|_| ())
-                    } else {
-                        flydigi_proto::config::parse_config(&new_blob).map(|_| ())
-                    };
-                    if let Err(e) = valid {
-                        println!(
-                            "файл не похож на {}-блоб: {e}",
-                            if led { "LED" } else { "config" }
-                        );
-                    } else {
-                        match open_device(path) {
-                            Ok(dev) => {
-                                let backup_file = backup.unwrap_or_else(|| {
-                                    PathBuf::from(if led {
-                                        "flystation-led-backup.bin"
-                                    } else {
-                                        "flystation-config-backup.bin"
-                                    })
-                                });
-                                match apply_blob_safely(
-                                    &dev,
-                                    &new_blob,
-                                    led,
-                                    config_id,
-                                    Some(&backup_file),
-                                ) {
-                                    Ok(_) => println!(
-                                        "{} восстановлен из {} и подтверждён read-back",
-                                        if led {
-                                            "LED-конфиг"
+        Command::DeviceConfig { action } => {
+            guard_direct_hid(cli.force_direct)?;
+            match action {
+                DeviceConfigCommand::Show { config_id, path } => {
+                    match read_device_blob(path, false, config_id) {
+                        Ok(blob) => {
+                            println!("прочитано байт: {}", blob.len());
+                            match flydigi_proto::config::parse_config(&blob) {
+                                Ok(cfg) => {
+                                    println!("{cfg:#?}");
+                                    let back = flydigi_proto::config::serialize_config(&cfg);
+                                    println!(
+                                        "roundtrip: {}",
+                                        if back == blob {
+                                            "OK (бит-в-бит)"
                                         } else {
-                                            "конфиг"
-                                        },
-                                        file.display()
-                                    ),
-                                    Err(e) => println!("{e}"),
+                                            "НЕ СОВПАДАЕТ"
+                                        }
+                                    );
                                 }
+                                Err(e) => println!("разбор не удался: {e}"),
                             }
-                            Err(e) => println!("{e}"),
                         }
+                        Err(e) => println!("{e}"),
                     }
                 }
-                Err(e) => println!("не удалось прочитать файл: {e}"),
-            },
-            DeviceConfigCommand::LedShow { config_id, path } => {
-                match read_device_blob(path, true, config_id) {
-                    Ok(blob) => {
-                        println!("прочитано байт: {}", blob.len());
-                        match flydigi_proto::config::parse_led_config(&blob) {
-                            Ok(cfg) => println!("{cfg:#?}"),
-                            Err(e) => println!("разбор не удался: {e}"),
+                DeviceConfigCommand::Dump {
+                    config_id,
+                    file,
+                    path,
+                } => match read_device_blob(path, false, config_id) {
+                    Ok(blob) => match std::fs::write(&file, &blob) {
+                        Ok(()) => {
+                            println!("блоб сохранён: {} ({} байт)", file.display(), blob.len())
                         }
-                    }
+                        Err(e) => println!("не удалось записать файл: {e}"),
+                    },
                     Err(e) => println!("{e}"),
-                }
-            }
-        },
-        Command::Led { action } => match action {
-            LedCommand::Show { config_id, path } => match read_device_blob(path, true, config_id) {
-                Ok(blob) => {
-                    println!("прочитано байт: {}", blob.len());
-                    match flydigi_proto::config::parse_led_config(&blob) {
-                        Ok(cfg) => println!("{cfg:#?}"),
-                        Err(e) => println!("разбор не удался: {e}"),
-                    }
-                }
-                Err(e) => println!("{e}"),
-            },
-            LedCommand::Steady {
-                color,
-                brightness,
-                config_id,
-                path,
-                backup,
-            } => match parse_hex_color(&color) {
-                Ok(rgb) => match open_device(path) {
-                    Ok(dev) => match read_blob_from(&dev, true, config_id) {
-                        Ok(blob) => match flydigi_proto::config::parse_led_config(&blob) {
-                            Ok(mut cfg) => {
-                                let brightness = brightness.unwrap_or(cfg.light_scale);
-                                if brightness > 100 {
-                                    println!("яркость вне диапазона 0..=100");
-                                } else {
-                                    cfg.set_steady(rgb, brightness);
-                                    let new_blob =
-                                        flydigi_proto::config::serialize_led_write_blob(&cfg);
+                },
+                DeviceConfigCommand::Backup {
+                    config_id,
+                    file,
+                    path,
+                } => match read_device_blob(path.clone(), false, config_id) {
+                    Ok(blob) => match std::fs::write(&file, &blob) {
+                        Ok(()) => {
+                            println!("бэкап конфига: {} ({} байт)", file.display(), blob.len());
+                            let mut led_file = file.clone();
+                            led_file.set_extension("led.bin");
+                            match read_device_blob(path, true, config_id) {
+                                Ok(led_blob) => match std::fs::write(&led_file, &led_blob) {
+                                    Ok(()) => println!(
+                                        "бэкап LED: {} ({} байт)",
+                                        led_file.display(),
+                                        led_blob.len()
+                                    ),
+                                    Err(e) => println!("не удалось записать LED-бэкап: {e}"),
+                                },
+                                Err(e) => println!("LED-бэкап не сделан: {e}"),
+                            }
+                        }
+                        Err(e) => println!("не удалось записать файл: {e}"),
+                    },
+                    Err(e) => println!("{e}"),
+                },
+                DeviceConfigCommand::Restore {
+                    config_id,
+                    file,
+                    path,
+                    backup,
+                    led,
+                } => match std::fs::read(&file) {
+                    Ok(new_blob) => {
+                        let valid: Result<(), String> = if led {
+                            flydigi_proto::config::parse_led_config(&new_blob).map(|_| ())
+                        } else {
+                            flydigi_proto::config::parse_config(&new_blob).map(|_| ())
+                        };
+                        if let Err(e) = valid {
+                            println!(
+                                "файл не похож на {}-блоб: {e}",
+                                if led { "LED" } else { "config" }
+                            );
+                        } else {
+                            match open_device(path) {
+                                Ok(dev) => {
                                     let backup_file = backup.unwrap_or_else(|| {
-                                        PathBuf::from("flystation-led-backup.bin")
+                                        PathBuf::from(if led {
+                                            "flystation-led-backup.bin"
+                                        } else {
+                                            "flystation-config-backup.bin"
+                                        })
                                     });
                                     match apply_blob_safely(
+                                        &dev,
+                                        &new_blob,
+                                        led,
+                                        config_id,
+                                        Some(&backup_file),
+                                    ) {
+                                        Ok(_) => println!(
+                                            "{} восстановлен из {} и подтверждён read-back",
+                                            if led {
+                                                "LED-конфиг"
+                                            } else {
+                                                "конфиг"
+                                            },
+                                            file.display()
+                                        ),
+                                        Err(e) => println!("{e}"),
+                                    }
+                                }
+                                Err(e) => println!("{e}"),
+                            }
+                        }
+                    }
+                    Err(e) => println!("не удалось прочитать файл: {e}"),
+                },
+                DeviceConfigCommand::LedShow { config_id, path } => {
+                    match read_device_blob(path, true, config_id) {
+                        Ok(blob) => {
+                            println!("прочитано байт: {}", blob.len());
+                            match flydigi_proto::config::parse_led_config(&blob) {
+                                Ok(cfg) => println!("{cfg:#?}"),
+                                Err(e) => println!("разбор не удался: {e}"),
+                            }
+                        }
+                        Err(e) => println!("{e}"),
+                    }
+                }
+            }
+        }
+        Command::Led { action } => {
+            guard_direct_hid(cli.force_direct)?;
+            match action {
+                LedCommand::Show { config_id, path } => {
+                    match read_device_blob(path, true, config_id) {
+                        Ok(blob) => {
+                            println!("прочитано байт: {}", blob.len());
+                            match flydigi_proto::config::parse_led_config(&blob) {
+                                Ok(cfg) => println!("{cfg:#?}"),
+                                Err(e) => println!("разбор не удался: {e}"),
+                            }
+                        }
+                        Err(e) => println!("{e}"),
+                    }
+                }
+                LedCommand::Steady {
+                    color,
+                    brightness,
+                    config_id,
+                    path,
+                    backup,
+                } => match parse_hex_color(&color) {
+                    Ok(rgb) => match open_device(path) {
+                        Ok(dev) => match read_blob_from(&dev, true, config_id) {
+                            Ok(blob) => match flydigi_proto::config::parse_led_config(&blob) {
+                                Ok(mut cfg) => {
+                                    let brightness = brightness.unwrap_or(cfg.light_scale);
+                                    if brightness > 100 {
+                                        println!("яркость вне диапазона 0..=100");
+                                    } else {
+                                        cfg.set_steady(rgb, brightness);
+                                        let new_blob =
+                                            flydigi_proto::config::serialize_led_write_blob(&cfg);
+                                        let backup_file = backup.unwrap_or_else(|| {
+                                            PathBuf::from("flystation-led-backup.bin")
+                                        });
+                                        match apply_blob_safely(
                                         &dev,
                                         &new_blob,
                                         true,
@@ -927,41 +950,43 @@ fn main() -> anyhow::Result<()> {
                                         ),
                                         Err(e) => println!("{e}"),
                                     }
+                                    }
                                 }
-                            }
-                            Err(e) => println!("разбор LED-конфига не удался: {e}"),
+                                Err(e) => println!("разбор LED-конфига не удался: {e}"),
+                            },
+                            Err(e) => println!("{e}"),
                         },
                         Err(e) => println!("{e}"),
                     },
                     Err(e) => println!("{e}"),
                 },
-                Err(e) => println!("{e}"),
-            },
-            LedCommand::Streamlined {
-                speed,
-                brightness,
-                config_id,
-                path,
-                backup,
-            } => {
-                if speed > 100 {
-                    println!("скорость вне диапазона 0..=100");
-                } else {
-                    match open_device(path) {
-                        Ok(dev) => match read_blob_from(&dev, true, config_id) {
-                            Ok(blob) => match flydigi_proto::config::parse_led_config(&blob) {
-                                Ok(mut cfg) => {
-                                    let brightness = brightness.unwrap_or(cfg.light_scale);
-                                    if brightness > 100 {
-                                        println!("яркость вне диапазона 0..=100");
-                                    } else {
-                                        cfg.set_streamlined(speed, brightness);
-                                        let new_blob =
-                                            flydigi_proto::config::serialize_led_write_blob(&cfg);
-                                        let backup_file = backup.unwrap_or_else(|| {
-                                            PathBuf::from("flystation-led-backup.bin")
-                                        });
-                                        match apply_blob_safely(
+                LedCommand::Streamlined {
+                    speed,
+                    brightness,
+                    config_id,
+                    path,
+                    backup,
+                } => {
+                    if speed > 100 {
+                        println!("скорость вне диапазона 0..=100");
+                    } else {
+                        match open_device(path) {
+                            Ok(dev) => match read_blob_from(&dev, true, config_id) {
+                                Ok(blob) => match flydigi_proto::config::parse_led_config(&blob) {
+                                    Ok(mut cfg) => {
+                                        let brightness = brightness.unwrap_or(cfg.light_scale);
+                                        if brightness > 100 {
+                                            println!("яркость вне диапазона 0..=100");
+                                        } else {
+                                            cfg.set_streamlined(speed, brightness);
+                                            let new_blob =
+                                                flydigi_proto::config::serialize_led_write_blob(
+                                                    &cfg,
+                                                );
+                                            let backup_file = backup.unwrap_or_else(|| {
+                                                PathBuf::from("flystation-led-backup.bin")
+                                            });
+                                            match apply_blob_safely(
                                             &dev,
                                             &new_blob,
                                             true,
@@ -973,18 +998,20 @@ fn main() -> anyhow::Result<()> {
                                             ),
                                             Err(e) => println!("{e}"),
                                         }
+                                        }
                                     }
-                                }
-                                Err(e) => println!("разбор LED-конфига не удался: {e}"),
+                                    Err(e) => println!("разбор LED-конфига не удался: {e}"),
+                                },
+                                Err(e) => println!("{e}"),
                             },
                             Err(e) => println!("{e}"),
-                        },
-                        Err(e) => println!("{e}"),
+                        }
                     }
                 }
             }
-        },
+        }
         Command::StickCurve { action } => {
+            guard_direct_hid(cli.force_direct)?;
             match action {
                 StickCurveCommand::Show { config_id, path } => {
                     match read_device_blob(path, false, config_id) {
@@ -1084,6 +1111,21 @@ fn main() -> anyhow::Result<()> {
             }
         }
         cmd => tracing::info!(?cmd, "команда ещё не реализована (каркас)"),
+    }
+    Ok(())
+}
+
+/// Прямой доступ к hidraw конфликтует с сессией демона (второй владелец
+/// HID; устройство игнорирует команды во время чужого трафика — сбои
+/// чтения конфига зафиксированы в FIXES.txt). Команды, открывающие
+/// vendor-интерфейс, при работающем демоне отказывают, кроме --force-direct.
+fn guard_direct_hid(force: bool) -> anyhow::Result<()> {
+    if !force && flystation_ipc::daemon_available() {
+        anyhow::bail!(
+            "flystationd запущен: прямой доступ к hidraw конфликтует с сессией.\n\
+             Используйте GUI или IPC-команды (status/apply/rumble/settings),\n\
+             остановите демон или укажите --force-direct (отладка, на свой риск)."
+        );
     }
     Ok(())
 }
@@ -1277,8 +1319,16 @@ fn parse_hex_color(s: &str) -> anyhow::Result<[u8; 3]> {
     ])
 }
 
-/// Rumble через демона, если он запущен. Возвращает true при успехе IPC.
-fn try_ipc_rumble(left: u8, right: u8, left_trigger: u8, right_trigger: u8, secs: u64) -> bool {
+/// Rumble через демона. Ok(true) — выполнено через IPC; Ok(false) —
+/// демон не запущен, можно напрямую; Err — демон запущен, но отказал:
+/// напрямую нельзя, второй владелец hidraw конфликтует с сессией.
+fn try_ipc_rumble(
+    left: u8,
+    right: u8,
+    left_trigger: u8,
+    right_trigger: u8,
+    secs: u64,
+) -> Result<bool, String> {
     let req = Request::Rumble {
         left,
         right,
@@ -1287,23 +1337,25 @@ fn try_ipc_rumble(left: u8, right: u8, left_trigger: u8, right_trigger: u8, secs
         duration_ms: secs.saturating_mul(1000),
     };
     match flystation_ipc::request(&req, Duration::from_secs(2)) {
-        Ok(resp) if resp.ok => true,
-        Ok(resp) => {
-            tracing::warn!(error = ?resp.error, "демон отклонил rumble, пробую напрямую");
-            false
-        }
+        Ok(resp) if resp.ok => Ok(true),
+        Ok(resp) => Err(format!(
+            "демон отклонил rumble: {}",
+            resp.error.unwrap_or_default()
+        )),
         Err(e) => {
             tracing::debug!(error = %e, "IPC недоступен, rumble напрямую");
-            false
+            Ok(false)
         }
     }
 }
 
 /// Запрашивает device info (0xEC) и печатает ответ.
-/// Сначала пробует IPC к демону, при его отсутствии — напрямую по hidraw.
+/// Через IPC к демону; напрямую по hidraw — только когда демон НЕ
+/// запущен (при работающем демоне второй владелец HID конфликтует
+/// с сессией, а ответ 0xEC уже ловит основной цикл демона).
 fn query_device_info() {
-    if let Ok(resp) = flystation_ipc::request(&Request::DeviceInfo, Duration::from_secs(2)) {
-        if resp.ok {
+    match flystation_ipc::request(&Request::DeviceInfo, Duration::from_secs(2)) {
+        Ok(resp) if resp.ok => {
             if let Some(i) = resp.device_info {
                 println!(
                     "DeviceType={} fw={:04x} battery={} cpu={} connection={} sensor={} mac={:02x?} (через демон)",
@@ -1315,10 +1367,19 @@ fn query_device_info() {
                     i.sensor,
                     i.mac
                 );
-                return;
             }
-        } else if let Some(err) = resp.error {
-            tracing::warn!(error = %err, "IPC device info недоступна, пробую напрямую");
+            return;
+        }
+        Ok(resp) => {
+            println!(
+                "демон: {}",
+                resp.error
+                    .unwrap_or_else(|| "device info недоступна".into())
+            );
+            return;
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, "IPC недоступен, device info напрямую");
         }
     }
     let dev = match open_device(None) {
