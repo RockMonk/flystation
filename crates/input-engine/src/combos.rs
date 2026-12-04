@@ -104,17 +104,13 @@ impl Combo {
                     }
                 }
                 ComboStep::PressKey { code } | ComboStep::ReleaseKey { code } => {
-                    if !code.starts_with("KEY_") {
-                        return Err(format!(
-                            "код клавиши в комбо должен начинаться с KEY_: {code}"
-                        ));
+                    if !vdev::is_supported_key(code) {
+                        return Err(format!("неподдерживаемый код клавиши в комбо: {code}"));
                     }
                 }
                 ComboStep::PressMouse { button } | ComboStep::ReleaseMouse { button } => {
-                    if !button.starts_with("BTN_") {
-                        return Err(format!(
-                            "кнопка мыши в комбо должна начинаться с BTN_: {button}"
-                        ));
+                    if !vdev::is_supported_mouse_button(button) {
+                        return Err(format!("неподдерживаемая кнопка мыши в комбо: {button}"));
                     }
                 }
                 ComboStep::Pause { ms } => {

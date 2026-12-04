@@ -783,3 +783,86 @@ FlyStation — журнал исправлений
   - Живой прогон 2026-12-03/04: LED steady/streamlined, X/Y, запись клавиши, комбо, навигация и узкое окно — пользователь подтвердил: «Проверил, стало хорошо».
   - По логу живого прогона: 10 LED-записей, 8 успешны (включая потерянный ACK и неподтверждённый последний пакет, принятые по read-back), 2 откатились при потере ACK в середине записи с подтверждённым откатом. После этого добавлен пропуск неподтверждённого пакета с продолжением записи и проверкой read-back; покрыто unit-тестом.
 Статус задач: [x] p6-7; фаза 6 завершена. Следующая — фаза 7 (упаковка и релиз Linux); опционально 4b (radial menu), 6b (per-app профили, tray), 8 (другие геймпады), 9 (Windows).
+
+2026-12-04 — Аудит P1: залипание клавиш при смене слоя/профиля, HIDIOCGRAB, микшер вибрации
+Файлы:
+  - crates/input-engine/src/engine.rs
+  - crates/platform/src/linux.rs, crates/platform/src/lib.rs
+  - crates/flystationd/src/main.rs
+Изменение:
+  - Баг: отпускание клавиши/кнопки мыши обрабатывалось только если источник
+    есть в map АКТИВНОГО слоя. Зажали M1->KEY_R в base, перешли в Shift-слой
+    без M1, отпустили M1 — KEY_R залипал навсегда. Та же проблема при горячей
+    смене профиля: set_profile очищал active_keys/active_mouse без release.
+  - Исправление: введены владельцы зажатых кодов (Owner::Layer/Zone/Combo).
+    Код отпускается, когда его отпустили ВСЕ владельцы (KEY_W могут держать
+    и зона стика, и ремап кнопки). Смена слоя досылает release всего, что
+    держал ремап прежнего слоя; set_profile возвращает ReleaseBatch, и демон
+    ОБЯЗАНО досылает эти release в виртуальные клавиатуру/мышь. Завершившееся
+    комбо отпускает свои коды, даже если шагов release в нём не было.
+  - HIDIOCGRAB вызывался с указателем (&arg) вместо значения: ядро трактует
+    arg как 0/1, адрес всегда != 0 — на старых ядрах ungrab в Drop не работал.
+    Теперь аргумент передаётся по значению (на ядре 7.x ioctl удалён, EINVAL).
+  - Три источника вибрации (FF игры, IPC-rumble, комбо) писали в устройство
+    независимо: стоп одного гасил остальные. Добавлен RumbleMixer (PAL, чистая
+    логика): покомпонентный максимум активных источников, авто-стоп IPC/комбо
+    по дедлайнам, запись только при изменении итога. Демон переведён на микшер.
+Проверка:
+  - Новые тесты: layer_change_releases_held_key_of_unmapped_source,
+    profile_swap_drains_held_keys_and_mouse, shared_key_held_by_zone_and_layer_releases_once,
+    combo_finish_releases_unreleased_key; 4 теста RumbleMixer (стоп FF не гасит
+    IPC, максимум и независимые дедлайны, истечение IPC).
+  - Тест shift_layer_activates_while_held обновлён: возврат в base теперь
+    ОБЯЗАН отпускать KEY_R (раньше тест закреплял поведение с залипанием).
+  - cargo test --workspace, fmt, clippy -D warnings — зелёные.
+  - Живая проверка на железе — по чек-листу с пользователем (пад не подключён
+    на момент правок).
+
+2026-12-04 — Аудит P2: горячий путь без аллокаций, LiveState 30 Гц, асинхронный IPC в UI
+Файлы:
+  - crates/input-engine/src/engine.rs, gyro.rs, stick_mouse.rs
+  - crates/flystationd/src/main.rs
+  - crates/flystation-ui/src/ipc_client.rs, app.rs, Cargo.toml
+Изменение:
+  - Engine::process больше не клонирует слои/зоны/настройки gyro каждый кадр:
+    слои и зоны берутся по ссылке, состояние кнопок (turbo/toggle/активаторы/
+    импульсы) — массивы [; 19] по индексу ALL_BUTTONS вместо HashMap<String,_>,
+    ID зон — целочисленные владельцы вместо format! каждый кадр. Строки
+    создаются только в моменты реальных нажатий/отпусканий. Комбо-плееры —
+    Vec<Option<ComboPlayer>> по индексу комбо вместо HashMap<String,_>.
+  - Демон: LiveState (имена кнопок, hat, слой — строковые аллокации) собирается
+    раз в 33 мс (~30 Гц, частота монитора UI), а не каждый кадр на 1000 Гц.
+    apply_pending_profile клонирует TOML только при фактической смене;
+    отклонённый pending помечается обработанным (без warn каждый кадр).
+  - UI: все синхронные IPC-вызовы обёрнуты в tokio::task::spawn_blocking —
+    потоки рантайма iced больше не блокируются сокетами; ожидание LED-записи
+    (до 60 с) — асинхронный tokio::time::sleep вместо std::thread::sleep;
+    чтение хвоста лога и импорт/экспорт профилей — тоже spawn_blocking.
+  - Дробный dt кадра: Engine::process_with_dt(input, now_ms, dt_ms: f32),
+    процессоры gyro/stick→mouse/mouse→stick принимают f32 dt (clamp 0..100 мс);
+    демон считает dt по Instant между кадрами — без квантования в целые мс
+    на 1000 Гц. process(now_ms) сохранён для совместимости с тестами.
+Проверка:
+  - Новый тест fractional_dt_scales_gyro_mouse (0.5 мс кадры не теряются).
+  - cargo test --workspace — 137 passed, 0 failed (flydigi-proto 28,
+    flystation-ipc 6, flystation-ui 14, input-engine 71, platform 17, vdev 1);
+    cargo fmt --all -- --check — OK; clippy --workspace --all-targets
+    -D warnings — OK.
+
+2026-12-04 — Аудит P3 (часть 1): канонические коды клавиш/мыши в валидации
+Файлы:
+  - crates/vdev/src/lib.rs, crates/input-engine/Cargo.toml
+  - crates/input-engine/src/profile.rs, combos.rs, analog.rs
+  - crates/platform/src/linux.rs
+Изменение:
+  - Валидация проверяла только префикс KEY_/BTN_: неподдерживаемые коды
+    (KEY_VOLUMEUP, BTN_FOO, button:что-угодно в зонах) проходили валидацию
+    и молча не работали в рантайме. Введён канонический список vdev::KEY_NAMES
+    / MOUSE_BUTTON_NAMES — единственный источник правды для валидации
+    профилей/комбо/зон, объявленных кодов uinput (platform) и списков UI.
+  - Пустой код цели Button теперь валиден как mute (движок и раньше трактовал
+    пусто/none/mute как глушение — валидация противоречила рантайму).
+  - platform::linux::keyboard_codes берёт список из vdev (дубликат удалён);
+    тест keyboard_codes_cover_canonical_vdev_list гарантирует синхронность.
+Проверка:
+  - cargo test --workspace, fmt, clippy -D warnings — зелёные.

@@ -390,45 +390,49 @@ fn daemon_log_dir() -> std::path::PathBuf {
 }
 
 /// Последние 40 строк самого свежего файла лога демона. Чтение файла —
-/// в Task, не в update/view.
+/// в spawn_blocking внутри Task, не в update/view и не в потоке рантайма.
 fn load_log_task() -> Task<Message> {
     Task::perform(
         async move {
-            let dir = daemon_log_dir();
-            let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
-            let entries = std::fs::read_dir(&dir)
-                .map_err(|e| format!("не удалось открыть {}: {e}", dir.display()))?;
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let is_log = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.starts_with("flystation.log"))
-                    .unwrap_or(false);
-                if !is_log {
-                    continue;
+            tokio::task::spawn_blocking(|| {
+                let dir = daemon_log_dir();
+                let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+                let entries = std::fs::read_dir(&dir)
+                    .map_err(|e| format!("не удалось открыть {}: {e}", dir.display()))?;
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let is_log = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.starts_with("flystation.log"))
+                        .unwrap_or(false);
+                    if !is_log {
+                        continue;
+                    }
+                    let Ok(meta) = entry.metadata() else { continue };
+                    let Ok(modified) = meta.modified() else {
+                        continue;
+                    };
+                    if newest.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
+                        newest = Some((modified, path));
+                    }
                 }
-                let Ok(meta) = entry.metadata() else { continue };
-                let Ok(modified) = meta.modified() else {
-                    continue;
+                let Some((_, path)) = newest else {
+                    return Err(format!("в {} нет файлов flystation.log*", dir.display()));
                 };
-                if newest.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
-                    newest = Some((modified, path));
-                }
-            }
-            let Some((_, path)) = newest else {
-                return Err(format!("в {} нет файлов flystation.log*", dir.display()));
-            };
-            let text = std::fs::read_to_string(&path)
-                .map_err(|e| format!("не удалось прочитать {}: {e}", path.display()))?;
-            let lines: Vec<&str> = text.lines().collect();
-            let start = lines.len().saturating_sub(40);
-            Ok(format!(
-                "{} (последние {} строк)\n{}",
-                path.display(),
-                lines.len() - start,
-                lines[start..].join("\n")
-            ))
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("не удалось прочитать {}: {e}", path.display()))?;
+                let lines: Vec<&str> = text.lines().collect();
+                let start = lines.len().saturating_sub(40);
+                Ok(format!(
+                    "{} (последние {} строк)\n{}",
+                    path.display(),
+                    lines.len() - start,
+                    lines[start..].join("\n")
+                ))
+            })
+            .await
+            .map_err(|e| format!("задача чтения лога прервана: {e}"))?
         },
         Message::LogLoaded,
     )

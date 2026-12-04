@@ -233,11 +233,12 @@ impl GyroProcessor {
     }
 
     /// `active` решает вызывающий по activation_button/invert.
+    /// `dt_ms` — дробный dt кадра в мс (демон считает по Instant).
     pub fn process(
         &mut self,
         settings: &GyroSettings,
         gyro: [f32; 3],
-        dt_ms: u64,
+        dt_ms: f32,
         now_ms: u64,
         active: bool,
     ) -> GyroOutput {
@@ -249,7 +250,7 @@ impl GyroProcessor {
             self.remainder_y = 0.0;
             return out;
         }
-        let dt_s = (dt_ms.clamp(1, 100) as f32) / 1000.0;
+        let dt_s = dt_ms.clamp(0.0, 100.0) / 1000.0;
         let pitch = apply_deadzone(gyro[0], settings.deadzone_dps);
         let yaw = apply_deadzone(gyro[1], settings.deadzone_dps);
         let alpha = 1.0 - settings.smoothing.clamp(0.0, 0.95);
@@ -353,7 +354,7 @@ mod tests {
             ..GyroSettings::default()
         };
         let mut p = GyroProcessor::new();
-        let out = p.process(&s, [2.0, -2.0, 0.0], 16, 0, true);
+        let out = p.process(&s, [2.0, -2.0, 0.0], 16.0, 0, true);
         assert_eq!(out.mouse_dx, 0);
         assert_eq!(out.mouse_dy, 0);
     }
@@ -367,7 +368,7 @@ mod tests {
         let mut total = 0;
         for frame in 0..4 {
             total += p
-                .process(&s, [0.0, 10.0, 0.0], 16, frame * 16, true)
+                .process(&s, [0.0, 10.0, 0.0], 16.0, frame * 16, true)
                 .mouse_dx;
         }
         assert_eq!(total, 1);
@@ -379,10 +380,10 @@ mod tests {
         s.target = GyroTarget::Stick;
         s.stick_full_scale_dps = 600.0;
         let mut p = GyroProcessor::new();
-        let out = p.process(&s, [0.0, 300.0, 0.0], 16, 0, true);
+        let out = p.process(&s, [0.0, 300.0, 0.0], 16.0, 0, true);
         // 300/600 * sensitivity 2.0 = 1.0 — полное отклонение.
         assert_eq!(out.stick, Some((32767, 0)));
-        let out = p.process(&s, [0.0, 150.0, 0.0], 16, 16, true);
+        let out = p.process(&s, [0.0, 150.0, 0.0], 16.0, 16, true);
         assert_eq!(out.stick, Some((16384, 0)));
     }
 
@@ -397,12 +398,12 @@ mod tests {
             magnitude: 1.0,
         };
         let mut p = GyroProcessor::new();
-        let out = p.process(&s, [0.0, 400.0, 0.0], 16, 0, true);
+        let out = p.process(&s, [0.0, 400.0, 0.0], 16.0, 0, true);
         assert!(out.flick_active);
         assert_eq!(out.stick, Some((32767, 0)));
-        let out = p.process(&s, [0.0, 0.0, 0.0], 16, 100, true);
+        let out = p.process(&s, [0.0, 0.0, 0.0], 16.0, 100, true);
         assert!(out.flick_active);
-        let out = p.process(&s, [0.0, 0.0, 0.0], 16, 121, true);
+        let out = p.process(&s, [0.0, 0.0, 0.0], 16.0, 121, true);
         assert!(!out.flick_active);
     }
 
@@ -410,7 +411,7 @@ mod tests {
     fn inactive_or_disabled_gives_no_output() {
         let s = mouse_settings();
         let mut p = GyroProcessor::new();
-        let out = p.process(&s, [0.0, 500.0, 0.0], 16, 0, false);
+        let out = p.process(&s, [0.0, 500.0, 0.0], 16.0, 0, false);
         assert_eq!(out, GyroOutput::default());
     }
 

@@ -158,16 +158,41 @@ fn run_session_inner(
     // Метрики латентности: report ts (hidraw read) → pad.send выполнен.
     // Раз в секунду: p50/p95/max, частота, максимальный размер батча.
     const METRICS_INTERVAL: Duration = Duration::from_secs(1);
+    // LiveState для UI собирается с частотой монитора (~30 Гц), а не
+    // каждый кадр: имена кнопок/слой — строковые аллокации, ни к чему
+    // делать их на 1000 Гц (аудит P2).
+    const LIVE_INTERVAL: Duration = Duration::from_millis(33);
     let mut metrics = platform::linux::LatencyMetrics::new();
     let mut last_input = Instant::now();
     let mut last_metrics = Instant::now();
-    let mut ipc_rumble_active = false;
+    let mut last_live: Option<Instant> = None;
+    let mut last_frame: Option<Instant> = None;
     let mut ipc_rumble_until: Option<Instant> = None;
-    let mut combo_rumble_active = false;
-    let mut combo_rumble_until: Option<Instant> = None;
+    // Единый арбитр вибрации: FF/IPC/комбо микшируются, стоп одного
+    // источника не гасит остальные (аудит P1).
+    let mut mixer = platform::RumbleMixer::default();
     let mut buf = [0u8; 64];
     while !shutdown.load(Ordering::SeqCst) {
-        apply_pending_profile(&mut engine, &mut applied_profile_toml, shared_state);
+        if let Some(batch) =
+            apply_pending_profile(&mut engine, &mut applied_profile_toml, shared_state)
+        {
+            // Горячая замена обязана дослать release всего, что держал
+            // старый профиль, иначе клавиши/кнопки залипнут (аудит P1).
+            if let Some(kb) = keyboard.as_mut() {
+                for ev in &batch.key_events {
+                    if let Err(e) = kb.send_key(&ev.code, ev.pressed) {
+                        tracing::warn!(error = %e, code = %ev.code, "release при смене профиля не отправлен");
+                    }
+                }
+            }
+            if let Some(mouse) = mouse.as_mut() {
+                for ev in &batch.mouse_events {
+                    if let Err(e) = mouse.send_button(&ev.button, ev.pressed) {
+                        tracing::warn!(error = %e, button = %ev.button, "release мыши при смене профиля не отправлен");
+                    }
+                }
+            }
+        }
         execute_device_op(&mut hid, shared_state);
         let n = hid.read_timeout(&mut buf, 5)?;
         if n > 0 {
@@ -189,27 +214,39 @@ fn run_session_inner(
                         }
                     }
                 }
-                let out = engine.process(&s, s.timestamp_ms);
-                if let Ok(mut shared) = shared_state.lock() {
-                    shared.live_state = Some(flystation_ipc::LiveState {
-                        buttons: input_engine::engine::ALL_BUTTONS
-                            .iter()
-                            .filter(|(_, flag)| s.buttons.contains(*flag))
-                            .map(|(name, _)| name.to_string())
-                            .collect(),
-                        hat: format!("{:?}", s.hat),
-                        lx: s.lx,
-                        ly: s.ly,
-                        rx: s.rx,
-                        ry: s.ry,
-                        lt: s.lt,
-                        rt: s.rt,
-                        gyro: s.gyro,
-                        accel: s.accel,
-                        battery: s.battery,
-                        active_layer: out.active_layer.clone(),
-                        timestamp_ms: s.timestamp_ms,
-                    });
+                // Дробный dt по Instant между кадрами — без квантования
+                // в целые мс на 1000 Гц (аудит P3).
+                let dt_ms = last_frame
+                    .map(|t| t.elapsed().as_secs_f32() * 1000.0)
+                    .unwrap_or(16.0);
+                last_frame = Some(Instant::now());
+                let out = engine.process_with_dt(&s, s.timestamp_ms, dt_ms);
+                if last_live
+                    .map(|t| t.elapsed() >= LIVE_INTERVAL)
+                    .unwrap_or(true)
+                {
+                    last_live = Some(Instant::now());
+                    if let Ok(mut shared) = shared_state.lock() {
+                        shared.live_state = Some(flystation_ipc::LiveState {
+                            buttons: input_engine::engine::ALL_BUTTONS
+                                .iter()
+                                .filter(|(_, flag)| s.buttons.contains(*flag))
+                                .map(|(name, _)| name.to_string())
+                                .collect(),
+                            hat: format!("{:?}", s.hat),
+                            lx: s.lx,
+                            ly: s.ly,
+                            rx: s.rx,
+                            ry: s.ry,
+                            lt: s.lt,
+                            rt: s.rt,
+                            gyro: s.gyro,
+                            accel: s.accel,
+                            battery: s.battery,
+                            active_layer: out.active_layer.clone(),
+                            timestamp_ms: s.timestamp_ms,
+                        });
+                    }
                 }
                 pad.send(&out.pad)?;
                 if let Some(slot) = out.slot_request {
@@ -226,15 +263,15 @@ fn run_session_inner(
                     }
                 }
                 for ev in &out.rumble_events {
-                    hid.write(&flydigi_proto::v1::rumble_packet(
-                        ev.left,
-                        ev.right,
-                        ev.left_trigger,
-                        ev.right_trigger,
-                    ))?;
-                    combo_rumble_active = true;
-                    combo_rumble_until =
-                        Some(Instant::now() + Duration::from_millis(ev.duration_ms));
+                    mixer.set_combo(
+                        platform::RumbleCommand {
+                            left: (ev.left as u16) << 8,
+                            right: (ev.right as u16) << 8,
+                            left_trigger: (ev.left_trigger as u16) << 8,
+                            right_trigger: (ev.right_trigger as u16) << 8,
+                        },
+                        Instant::now() + Duration::from_millis(ev.duration_ms),
+                    );
                 }
                 if let Some(kb) = keyboard.as_mut() {
                     for ev in &out.key_events {
@@ -273,51 +310,49 @@ fn run_session_inner(
         } else if last_input.elapsed() > STALL_TIMEOUT {
             anyhow::bail!("поток ввода завис: нет входных репортов дольше {STALL_TIMEOUT:?}");
         }
-        // IPC-rumble от CLI/UI: применяем один раз, останавливаем по истечении срока.
+        // IPC-rumble от CLI/UI: ставим в микшер с дедлайном; стоп по
+        // истечении срока делает микшер, а не отдельный пакет.
         let pending_rumble = shared_state
             .lock()
             .ok()
             .and_then(|s| s.pending_rumble.clone());
-        if let Some(req) = pending_rumble {
-            if Instant::now() >= req.until {
-                if ipc_rumble_active {
-                    hid.write(&flydigi_proto::v1::rumble_packet(0, 0, 0, 0))?;
-                    ipc_rumble_active = false;
-                    ipc_rumble_until = None;
-                }
+        match pending_rumble {
+            Some(req) if Instant::now() >= req.until => {
                 if let Ok(mut s) = shared_state.lock() {
                     if s.pending_rumble.as_ref().map(|r| r.until) == Some(req.until) {
                         s.pending_rumble = None;
                     }
                 }
-            } else if !ipc_rumble_active || ipc_rumble_until != Some(req.until) {
-                hid.write(&flydigi_proto::v1::rumble_packet(
-                    req.left,
-                    req.right,
-                    req.left_trigger,
-                    req.right_trigger,
-                ))?;
-                ipc_rumble_active = true;
-                ipc_rumble_until = Some(req.until);
+                ipc_rumble_until = None;
             }
-        }
-        // Rumble от комбо (p4-3/p4-7): стоп по истечении длительности шага.
-        if combo_rumble_active {
-            if let Some(until) = combo_rumble_until {
-                if Instant::now() >= until {
-                    hid.write(&flydigi_proto::v1::rumble_packet(0, 0, 0, 0))?;
-                    combo_rumble_active = false;
-                    combo_rumble_until = None;
+            Some(req) => {
+                if ipc_rumble_until != Some(req.until) {
+                    mixer.set_ipc(
+                        platform::RumbleCommand {
+                            left: (req.left as u16) << 8,
+                            right: (req.right as u16) << 8,
+                            left_trigger: (req.left_trigger as u16) << 8,
+                            right_trigger: (req.right_trigger as u16) << 8,
+                        },
+                        req.until,
+                    );
+                    ipc_rumble_until = Some(req.until);
                 }
+            }
+            None => {
+                ipc_rumble_until = None;
             }
         }
         if let Some(cmd) = pad.poll_ff()? {
-            // Каналы раздельные: триггеры — не копия основных моторов.
-            let l = (cmd.left >> 8) as u8;
-            let r = (cmd.right >> 8) as u8;
-            let lt = (cmd.left_trigger >> 8) as u8;
-            let rt = (cmd.right_trigger >> 8) as u8;
-            hid.write(&flydigi_proto::v1::rumble_packet(l, r, lt, rt))?;
+            mixer.set_ff(cmd);
+        }
+        if let Some(cmd) = mixer.poll(Instant::now()) {
+            hid.write(&flydigi_proto::v1::rumble_packet(
+                (cmd.left >> 8) as u8,
+                (cmd.right >> 8) as u8,
+                (cmd.left_trigger >> 8) as u8,
+                (cmd.right_trigger >> 8) as u8,
+            ))?;
         }
         if last_metrics.elapsed() >= METRICS_INTERVAL {
             last_metrics = Instant::now();
@@ -741,28 +776,31 @@ fn apply_pending_profile(
     engine: &mut Engine,
     applied_toml: &mut Option<String>,
     shared_state: &Arc<Mutex<SharedState>>,
-) {
-    let pending = shared_state
-        .lock()
-        .ok()
-        .and_then(|s| s.pending_profile.clone());
-    let Some(p) = pending else {
-        return;
+) -> Option<input_engine::engine::ReleaseBatch> {
+    // Клонируем TOML только когда он реально сменился: в установившемся
+    // режиме кадр не делает аллокаций (аудит P2).
+    let pending = {
+        let s = shared_state.lock().ok()?;
+        if s.pending_profile.as_ref().map(|p| p.toml.as_str()) == applied_toml.as_deref() {
+            return None;
+        }
+        s.pending_profile.clone()?
     };
-    if applied_toml.as_deref() == Some(p.toml.as_str()) {
-        return;
-    }
-    match Profile::from_toml(&p.toml) {
+    match Profile::from_toml(&pending.toml) {
         Ok(profile) if profile.validate().is_ok() => {
             tracing::info!(profile = %profile.name, "горячая замена профиля в сессии");
             if let Ok(mut s) = shared_state.lock() {
                 s.active_profile_name = Some(profile.name.clone());
             }
-            engine.set_profile(profile);
-            *applied_toml = Some(p.toml);
+            let batch = engine.set_profile(profile);
+            *applied_toml = Some(pending.toml);
+            Some(batch)
         }
         _ => {
-            tracing::warn!(profile = %p.name, "pending-профиль отклонён при горячей замене");
+            tracing::warn!(profile = %pending.name, "pending-профиль отклонён при горячей замене");
+            // Помечаем обработанным, чтобы не логировать отказ каждый кадр.
+            *applied_toml = Some(pending.toml);
+            None
         }
     }
 }

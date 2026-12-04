@@ -144,10 +144,19 @@ impl AnalogZone {
             ));
         }
         for m in &self.mappings {
-            if !(m.starts_with("key:KEY_")
-                || m.starts_with("button:")
-                || m.starts_with("mouse:BTN_"))
-            {
+            if let Some(code) = m.strip_prefix("key:") {
+                if !vdev::is_supported_key(code) {
+                    return Err(format!("неверный маппинг зоны {}: {m}", self.name));
+                }
+            } else if let Some(code) = m.strip_prefix("button:") {
+                if crate::engine::parse_button(code).is_none() {
+                    return Err(format!("неверный маппинг зоны {}: {m}", self.name));
+                }
+            } else if let Some(btn) = m.strip_prefix("mouse:") {
+                if !vdev::is_supported_mouse_button(btn) {
+                    return Err(format!("неверный маппинг зоны {}: {m}", self.name));
+                }
+            } else {
                 return Err(format!("неверный маппинг зоны {}: {m}", self.name));
             }
         }
