@@ -6,6 +6,7 @@
 //! и профилей, UI — тонкий IPC-клиент.
 
 mod app;
+mod daemon_launch;
 mod draft;
 mod ipc_client;
 mod keymap;
