@@ -10,6 +10,7 @@
 //! без применения, Revert/Undo/Redo управляют черновиком. Тосты —
 //! неблокирующие уведомления о результате.
 
+use crate::daemon_launch;
 use crate::draft::ProfileDraft;
 use crate::ipc_client::{self, DaemonSnapshot};
 use crate::keymap;
@@ -24,7 +25,7 @@ use crate::pages::settings::{self as settings_page, AppSettings, SettingsMessage
 use crate::theme;
 use crate::widgets::pad_diagram::{PadDiagram, PadLive, PadView, PAD_HEIGHT, PAD_WIDTH};
 use flystation_ipc::{DaemonStatus, DeviceInfo, LiveState, MotionSettings};
-use iced::widget::{button, canvas, column, container, row, scrollable, text};
+use iced::widget::{button, canvas, column, container, row, scrollable, text, vertical_space};
 use iced::{Alignment, Element, Length, Subscription, Task};
 use input_engine::activators::{ActivatorConfig, ActivatorKind};
 use input_engine::analog::Curve;
@@ -97,6 +98,8 @@ pub struct FlyStation {
     app_settings_loaded: bool,
     app_log: Option<String>,
     app_log_error: Option<String>,
+    daemon_starting: bool,
+    daemon_autostart_done: bool,
 }
 
 impl Default for FlyStation {
@@ -146,6 +149,8 @@ impl Default for FlyStation {
             app_settings_loaded: false,
             app_log: None,
             app_log_error: None,
+            daemon_starting: false,
+            daemon_autostart_done: false,
         }
     }
 }
@@ -200,6 +205,8 @@ pub enum Message {
     LedLoaded(Result<String, String>),
     DeviceConfigLoaded(Result<String, String>),
     LedWriteDone(Result<(), String>),
+    StartDaemon,
+    DaemonStarted(Result<bool, String>),
 }
 
 pub fn theme(state: &FlyStation) -> iced::Theme {
@@ -279,6 +286,10 @@ fn hotkey_event(
 
 fn snapshot_task() -> Task<Message> {
     Task::perform(ipc_client::load_snapshot(), Message::SnapshotLoaded)
+}
+
+fn daemon_task() -> Task<Message> {
+    Task::perform(daemon_launch::ensure_daemon(), Message::DaemonStarted)
 }
 
 fn motion_task() -> Task<Message> {
@@ -489,6 +500,14 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             if !state.app_settings_loaded {
                 tasks.push(load_app_settings_task());
             }
+            // Первый запуск приложения: если демон не отвечает —
+            // поднимаем его сами (один раз за сессию UI). ensure_daemon
+            // сам проверяет IPC, поэтому гонка с первым snapshot безопасна.
+            if state.status.is_none() && !state.daemon_autostart_done && !state.daemon_starting {
+                state.daemon_autostart_done = true;
+                state.daemon_starting = true;
+                tasks.push(daemon_task());
+            }
             if state.page == Page::Device && !state.device_busy {
                 if state.led_summary.is_none() {
                     tasks.push(led_task(false));
@@ -582,6 +601,37 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             state.live_state = snap.live_state;
             state.live_error = snap.live_error;
             Task::none()
+        }
+        Message::StartDaemon => {
+            if state.daemon_starting {
+                return Task::none();
+            }
+            state.daemon_starting = true;
+            state.daemon_autostart_done = true;
+            daemon_task()
+        }
+        Message::DaemonStarted(result) => {
+            state.daemon_starting = false;
+            match result {
+                Ok(spawned) => {
+                    if spawned {
+                        push_toast(state, "демон запущен".into());
+                    }
+                    state.draft_error = None;
+                    state.profiles_error = None;
+                    state.motion_error = None;
+                    Task::batch([
+                        snapshot_task(),
+                        motion_task(),
+                        profile_task(),
+                        profiles_task(),
+                    ])
+                }
+                Err(e) => {
+                    push_toast(state, format!("не удалось запустить демон: {e}"));
+                    snapshot_task()
+                }
+            }
         }
         Message::MotionLoaded(result) => {
             match result {
@@ -2249,6 +2299,33 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
     .style(theme::card_style)
     .padding(10)
     .width(Length::Fill);
+    // Низ сайдбара: кнопка запуска демона, когда он не отвечает;
+    // при работе — тихий индикатор, при запуске — текст ожидания.
+    let daemon_block: Element<'_, Message> = if state.status.is_some() {
+        row![
+            text("●")
+                .size(12)
+                .style(move |_| iced::widget::text::Style {
+                    color: Some(theme::SUCCESS),
+                }),
+            text("демон работает").size(12).style(theme::muted_style),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    } else if state.daemon_starting {
+        text("запуск демона…")
+            .size(12)
+            .style(theme::muted_style)
+            .into()
+    } else {
+        button(text("Запустить демон").size(13))
+            .style(theme::primary_style)
+            .padding([6, 12])
+            .width(Length::Fill)
+            .on_press(Message::StartDaemon)
+            .into()
+    };
     let nav = column![
         text("FlyStation").size(22).style(theme::accent_style),
         device_card,
@@ -2257,6 +2334,8 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
         nav_button("Профили", Page::Profiles, state.page == Page::Profiles),
         nav_button("Устройство", Page::Device, state.page == Page::Device),
         nav_button("Настройки", Page::Settings, state.page == Page::Settings),
+        vertical_space().height(Length::Fill),
+        daemon_block,
     ]
     .spacing(6)
     .padding(14)
@@ -2588,5 +2667,64 @@ mod tests {
         assert!(state.zones_open);
         let _ = update(&mut state, Message::ToggleGyroAdvanced);
         assert!(state.gyro_advanced_open);
+    }
+
+    #[test]
+    fn first_tick_autostarts_daemon_only_once() {
+        let mut state = FlyStation::default();
+        let _ = update(&mut state, Message::Tick);
+        assert!(state.daemon_autostart_done);
+        assert!(state.daemon_starting);
+        let _ = update(&mut state, Message::DaemonStarted(Ok(false)));
+        assert!(!state.daemon_starting);
+        // Демон так и не ответил, но повторного автозапуска нет.
+        let _ = update(&mut state, Message::Tick);
+        assert!(!state.daemon_starting);
+    }
+
+    #[test]
+    fn start_daemon_button_ignores_double_press() {
+        let mut state = FlyStation::default();
+        let _ = update(&mut state, Message::StartDaemon);
+        assert!(state.daemon_starting);
+        assert!(state.daemon_autostart_done);
+        let _ = update(&mut state, Message::StartDaemon);
+        assert!(state.daemon_starting);
+    }
+
+    #[test]
+    fn daemon_started_success_clears_errors_and_toasts() {
+        let mut state = FlyStation {
+            draft_error: Some("демон недоступен".into()),
+            profiles_error: Some("демон недоступен".into()),
+            motion_error: Some("демон недоступен".into()),
+            daemon_starting: true,
+            ..Default::default()
+        };
+        let _ = update(&mut state, Message::DaemonStarted(Ok(true)));
+        assert!(!state.daemon_starting);
+        assert!(state.draft_error.is_none());
+        assert!(state.profiles_error.is_none());
+        assert!(state.motion_error.is_none());
+        assert!(state.toasts.iter().any(|t| t.contains("демон запущен")));
+    }
+
+    #[test]
+    fn daemon_started_failure_toasts_and_keeps_errors() {
+        let mut state = FlyStation {
+            draft_error: Some("демон недоступен".into()),
+            daemon_starting: true,
+            ..Default::default()
+        };
+        let _ = update(
+            &mut state,
+            Message::DaemonStarted(Err("бинарник не найден".into())),
+        );
+        assert!(!state.daemon_starting);
+        assert!(state.draft_error.is_some());
+        assert!(state
+            .toasts
+            .iter()
+            .any(|t| t.contains("не удалось запустить демон")));
     }
 }
