@@ -1,6 +1,8 @@
-//! Страница «Gyro и мышь»: прежний экран настроек движения, вынесенный
-//! из main.rs без изменения логики и диапазонов.
+//! Панель «Gyro и мышь» в маппинге (UI 2.0): essentials движения —
+//! gyro, stick→mouse, mouse→stick. Логика и диапазоны прежние;
+//! применение идёт через глобальную кнопку «Применить» (черновик).
 
+use crate::theme;
 use flystation_ipc::MotionSettings;
 use iced::widget::{button, checkbox, column, row, text, text_input};
 use iced::Element;
@@ -25,7 +27,6 @@ pub enum MotionMessage {
     MouseStickInvertY(bool),
     MouseStickSensitivity(String),
     MouseStickDecay(String),
-    Save,
     ResetVader4Pro,
 }
 
@@ -35,8 +36,7 @@ pub fn view<'a>(
     decay_text: &'a str,
 ) -> Element<'a, MotionMessage> {
     column![
-        text("Gyro и мышь").size(20),
-        text("Gyro").size(16),
+        text("Gyro").size(14),
         checkbox("Gyro включён", m.gyro.enabled).on_toggle(MotionMessage::GyroEnabled),
         checkbox("Инверсия X", m.gyro.invert_x).on_toggle(MotionMessage::GyroInvertX),
         checkbox("Инверсия Y", m.gyro.invert_y).on_toggle(MotionMessage::GyroInvertY),
@@ -72,7 +72,7 @@ pub fn view<'a>(
                 .step(0.05_f32),
         ]
         .spacing(8),
-        text("Stick в мышь").size(16),
+        text("Stick в мышь").size(14),
         checkbox("Stick в мышь включён", m.stick_to_mouse.enabled)
             .on_toggle(MotionMessage::StickMouseEnabled),
         checkbox("Инверсия X", m.stick_to_mouse.invert_x)
@@ -115,7 +115,7 @@ pub fn view<'a>(
             .step(0.05_f32),
         ]
         .spacing(8),
-        text("Мышь в стик").size(16),
+        text("Мышь в стик").size(14),
         checkbox("Мышь в стик включён", m.mouse_to_stick.enabled)
             .on_toggle(MotionMessage::MouseStickEnabled),
         checkbox("Инверсия X", m.mouse_to_stick.invert_x)
@@ -134,10 +134,17 @@ pub fn view<'a>(
         ]
         .spacing(8),
         row![
-            button("Сохранить").on_press(MotionMessage::Save),
-            button("Сброс к Vader 4 Pro").on_press(MotionMessage::ResetVader4Pro),
+            button(text("Сброс к Vader 4 Pro").size(13))
+                .style(theme::secondary_style)
+                .padding([5, 12])
+                .on_press(MotionMessage::ResetVader4Pro),
+            text("Применение — кнопкой «Применить» в шапке")
+                .size(12)
+                .style(theme::muted_style),
         ]
-        .spacing(8),
+        .spacing(8)
+        .align_y(iced::Alignment::Center)
+        .wrap(),
     ]
     .spacing(8)
     .into()

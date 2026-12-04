@@ -3,8 +3,9 @@
 //! ~/.config/flystation/ui-settings.toml; чтение/запись файла делает
 //! app.rs внутри Task, страница — только view и сообщения.
 
-use iced::widget::{button, checkbox, column, text};
-use iced::Element;
+use crate::theme;
+use iced::widget::{button, checkbox, column, container, text};
+use iced::{Element, Length};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSettings {
@@ -82,18 +83,45 @@ pub fn view<'a>(
         }
     }
     column![
-        text("Настройки").size(20),
-        checkbox("Тёмная тема", settings.dark_theme).on_toggle(SettingsMessage::DarkTheme),
-        checkbox("Живой монитор (опрос состояния 10 Гц)", settings.live_monitor)
-            .on_toggle(SettingsMessage::LiveMonitor),
-        button("Сохранить настройки").on_press(SettingsMessage::Save),
-        text("Диагностика").size(16),
-        text(diagnostics),
-        text("Лог демона").size(16),
-        iced::widget::column(log_block).spacing(8),
-        text("Подробные логи демона: journalctl --user -u flystationd или файл лога из каталога данных FlyStation. При проблемах с устройством сначала проверьте страницу «Подсветка и устройство» и CLI flystation-cli device-config show."),
+        container(
+            column![
+                text("Приложение").size(15),
+                checkbox("Тёмная тема", settings.dark_theme)
+                    .on_toggle(SettingsMessage::DarkTheme),
+                checkbox("Живой монитор (опрос состояния ~30 Гц)", settings.live_monitor)
+                    .on_toggle(SettingsMessage::LiveMonitor),
+                button(text("Сохранить настройки").size(13))
+                    .style(theme::primary_style)
+                    .padding([5, 12])
+                    .on_press(SettingsMessage::Save),
+            ]
+            .spacing(8),
+        )
+        .style(theme::card_style)
+        .padding(16)
+        .width(Length::Fill),
+        container(
+            column![text("Диагностика").size(15), text(diagnostics).size(13)]
+                .spacing(8),
+        )
+        .style(theme::card_style)
+        .padding(16)
+        .width(Length::Fill),
+        container(
+            column![text("Лог демона").size(15)]
+                .spacing(8)
+                .push(iced::widget::column(log_block).spacing(8))
+                .push(
+                    text("Подробные логи: journalctl --user -u flystationd. При проблемах с устройством проверьте раздел «Устройство» и CLI flystation-cli device-config show.")
+                        .size(12)
+                        .style(theme::muted_style),
+                ),
+        )
+        .style(theme::card_style)
+        .padding(16)
+        .width(Length::Fill),
     ]
-    .spacing(8)
+    .spacing(12)
     .into()
 }
 

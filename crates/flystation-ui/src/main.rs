@@ -10,11 +10,13 @@ mod draft;
 mod ipc_client;
 mod keymap;
 mod pages;
+mod theme;
 mod widgets;
 
 fn main() -> iced::Result {
     iced::application("FlyStation", app::update, app::view)
         .subscription(app::subscription)
         .theme(app::theme)
+        .window_size(iced::Size::new(1280.0, 820.0))
         .run()
 }

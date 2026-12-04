@@ -1,10 +1,10 @@
-//! Страница «Комбо» (этап 6.6): редактор комбо/макросов движка
-//! (Фаза 4) поверх `ProfileDraft`. Шаги — press/release кнопки,
+//! Панель «Комбо» в маппинге (UI 2.0): редактор комбо/макросов
+//! движка поверх `ProfileDraft`. Шаги — press/release кнопки,
 //! клавиши и мыши, pause, rumble и break; repeat 0 — бесконечно.
-//! Правки применяет app.rs через черновик профиля, страница только
-//! показывает состояние и шлёт сообщения.
+//! Правки применяет app.rs через черновик профиля.
 
 use crate::pages::layout::{options_with_current, short_button_name, MOUSE_BUTTONS};
+use crate::theme;
 use iced::widget::{button, column, pick_list, row, slider, text, text_input};
 use iced::Element;
 use input_engine::combos::{Combo, ComboStep};
@@ -116,27 +116,27 @@ pub fn step_number(step: &ComboStep) -> Option<u64> {
 
 pub fn view<'a>(profile: &'a Profile, selected: Option<usize>) -> Element<'a, CombosMessage> {
     let mut col = column![
-        text("Комбо").size(20),
+        text("Комбо").size(16),
         text(
-            "Комбо — макрос, который запускается кнопкой геймпада. Как проверить: \
-             1) создайте комбо и заполните шаги; \
-             2) на странице «Раскладка» выберите кнопку и действие «Комбо», \
-             укажите в списке это комбо; \
-             3) нажмите «Применить в демоне» в панели внизу; \
-             4) нажмите эту кнопку на геймпаде — шаги выполнятся по порядку."
-        ),
-        text(
-            "Шаги идут сверху вниз. «Пауза» — задержка между шагами, \
-             «Повторов» задаёт число повторов (0 — бесконечно), \
-             «Стоп (break)» прерывает повтор. Нажатие и отпускание \
-             кнопки/клавиши лучше добавлять парой, иначе клавиша может залипнуть."
-        ),
-        text("Правки идут в черновик профиля: «Сохранить в файл» не применяет его в демоне."),
-        button("Добавить комбо").on_press(CombosMessage::AddCombo),
+            "Макрос запускается кнопкой геймпада: создайте комбо, затем на схеме \
+             выберите кнопку → действие «Комбо» → «Применить» в шапке. \
+             Шаги идут сверху вниз; нажатие и отпускание добавляйте парой. \
+             Повторов 0 — бесконечно, break прерывает повтор."
+        )
+        .size(12)
+        .style(theme::muted_style),
+        button(text("Добавить комбо").size(13))
+            .style(theme::primary_style)
+            .padding([5, 12])
+            .on_press(CombosMessage::AddCombo),
     ]
     .spacing(8);
     if profile.combos.is_empty() {
-        col = col.push(text("В профиле пока нет комбо."));
+        col = col.push(
+            text("В профиле пока нет комбо — создайте первое")
+                .size(13)
+                .style(theme::muted_style),
+        );
     }
     for (i, combo) in profile.combos.iter().enumerate() {
         let title = if combo.name.trim().is_empty() {
@@ -146,15 +146,24 @@ pub fn view<'a>(profile: &'a Profile, selected: Option<usize>) -> Element<'a, Co
         };
         col = col.push(
             row![
-                button(text(title)).on_press(CombosMessage::Select(i)),
-                button("Удалить").on_press(CombosMessage::Delete(i)),
+                button(text(title).size(13))
+                    .style(theme::chip_style(selected == Some(i)))
+                    .padding([4, 12])
+                    .on_press(CombosMessage::Select(i)),
+                button(text("Удалить").size(12))
+                    .style(theme::danger_style_button)
+                    .padding([4, 10])
+                    .on_press(CombosMessage::Delete(i)),
                 text(format!(
-                    "шагов: {}  repeat: {}",
+                    "шагов: {} · повторов: {}",
                     combo.steps.len(),
                     combo.repeat
-                )),
+                ))
+                .size(12)
+                .style(theme::muted_style),
             ]
             .spacing(8)
+            .align_y(iced::Alignment::Center)
             .wrap(),
         );
         if selected == Some(i) {
