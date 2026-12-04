@@ -1,12 +1,14 @@
-//! Каркас приложения FlyStation на iced (этапы 6.0-6.1): навигация
-//! слева, статус-бар сверху, страницы справа. Все IPC-вызовы — через
-//! Task, update/view не выполняют блокирующего I/O.
+//! Каркас приложения FlyStation (UI 2.0, этапы 6c.2–6c.3):
+//! сайдбар с 5 разделами (Обзор / Маппинг / Профили / Устройство /
+//! Настройки), шапка с профилем и явным «Применить», статус-строка.
+//! Landing — Маппинг: векторный пад + контекстный инспектор.
+//! Все IPC-вызовы — через Task, update/view не выполняют
+//! блокирующего I/O.
 //!
-//! Этап 6.1: черновик профиля (`ProfileDraft`) — единственный источник
-//! правок. Страница «Gyro и мышь» пишет правки в черновик, а панель
-//! черновика внизу — Apply (применить в демоне через ApplyProfile),
-//! Save (сохранить TOML в файл через SaveProfile, без применения),
-//! Revert, Undo/Redo. Тосты — неблокирующие уведомления о результате.
+//! Черновик профиля (`ProfileDraft`) — единственный источник правок:
+//! «Применить» шлёт ApplyProfile в демон, «Сохранить» пишет TOML
+//! без применения, Revert/Undo/Redo управляют черновиком. Тосты —
+//! неблокирующие уведомления о результате.
 
 use crate::draft::ProfileDraft;
 use crate::ipc_client::{self, DaemonSnapshot};
@@ -19,10 +21,11 @@ use crate::pages::motion::{self, MotionMessage};
 use crate::pages::overview;
 use crate::pages::profiles::{self, ProfilesMessage};
 use crate::pages::settings::{self as settings_page, AppSettings, SettingsMessage};
-use crate::widgets::pad_diagram::PadView;
+use crate::theme;
+use crate::widgets::pad_diagram::{PadDiagram, PadLive, PadView, PAD_HEIGHT, PAD_WIDTH};
 use flystation_ipc::{DaemonStatus, DeviceInfo, LiveState, MotionSettings};
-use iced::widget::{button, column, row, scrollable, text};
-use iced::{Element, Length, Subscription, Task};
+use iced::widget::{button, canvas, column, container, row, scrollable, text};
+use iced::{Alignment, Element, Length, Subscription, Task};
 use input_engine::activators::{ActivatorConfig, ActivatorKind};
 use input_engine::analog::Curve;
 use input_engine::profile::{Action, Profile};
@@ -30,15 +33,23 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Page {
-    #[default]
     Overview,
+    #[default]
+    Mapping,
     Profiles,
-    Layout,
-    Analog,
-    Motion,
     Device,
-    Combos,
     Settings,
+}
+
+/// Панель инспектора в маппинге: что показано справа от пада.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MappingPanel {
+    #[default]
+    Button,
+    Analog,
+    Gyro,
+    Combos,
+    Bindings,
 }
 
 pub struct FlyStation {
@@ -53,10 +64,8 @@ pub struct FlyStation {
     motion_error: Option<String>,
     mouse_sensitivity_text: String,
     decay_text: String,
-    saved: Option<String>,
     draft: Option<ProfileDraft>,
     draft_error: Option<String>,
-    apply_after_save: bool,
     toasts: Vec<String>,
     profiles: Vec<String>,
     profiles_error: Option<String>,
@@ -70,6 +79,10 @@ pub struct FlyStation {
     layout_new_layer: String,
     layout_view: PadView,
     layout_key_capture: bool,
+    mapping_panel: MappingPanel,
+    advanced_open: bool,
+    zones_open: bool,
+    gyro_advanced_open: bool,
     analog_control: AnalogControl,
     led_summary: Option<String>,
     led_error: Option<String>,
@@ -100,10 +113,8 @@ impl Default for FlyStation {
             motion_error: None,
             mouse_sensitivity_text: String::new(),
             decay_text: String::new(),
-            saved: None,
             draft: None,
             draft_error: None,
-            apply_after_save: false,
             toasts: Vec::new(),
             profiles: Vec::new(),
             profiles_error: None,
@@ -117,6 +128,10 @@ impl Default for FlyStation {
             layout_new_layer: String::new(),
             layout_view: PadView::default(),
             layout_key_capture: false,
+            mapping_panel: MappingPanel::default(),
+            advanced_open: false,
+            zones_open: false,
+            gyro_advanced_open: false,
             analog_control: AnalogControl::default(),
             led_summary: None,
             led_error: None,
@@ -140,6 +155,8 @@ pub enum Message {
     Tick,
     Refresh,
     Navigate(Page),
+    SetPanel(MappingPanel),
+    ToggleGyroAdvanced,
     SnapshotLoaded(DaemonSnapshot),
     MotionLoaded(Result<MotionSettings, String>),
     ProfileLoaded(Result<(String, String), String>),
@@ -186,11 +203,7 @@ pub enum Message {
 }
 
 pub fn theme(state: &FlyStation) -> iced::Theme {
-    if state.app_settings.dark_theme {
-        iced::Theme::Dark
-    } else {
-        iced::Theme::Light
-    }
+    theme::app_theme(state.app_settings.dark_theme)
 }
 
 pub fn subscription(state: &FlyStation) -> Subscription<Message> {
@@ -487,7 +500,6 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             Task::batch(tasks)
         }
         Message::Refresh => {
-            state.saved = None;
             state.draft_error = None;
             state.profiles_error = None;
             Task::batch([
@@ -500,53 +512,50 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         Message::Navigate(page) => {
             state.layout_key_capture = false;
             state.page = page;
-            if page == Page::Layout || page == Page::Analog {
-                if state.draft.is_none() && state.draft_error.is_none() {
-                    return profile_task();
+            match page {
+                Page::Mapping => {
+                    let mut tasks = Vec::new();
+                    if state.draft.is_none() && state.draft_error.is_none() {
+                        tasks.push(profile_task());
+                    }
+                    if state.motion.is_none() && state.motion_error.is_none() {
+                        tasks.push(motion_task());
+                    }
+                    Task::batch(tasks)
                 }
-                return Task::none();
+                Page::Profiles => {
+                    state.profiles_error = None;
+                    profiles_task()
+                }
+                Page::Device => Task::batch([led_task(false), device_config_task(false)]),
+                Page::Settings => {
+                    let mut tasks = Vec::new();
+                    if !state.app_settings_loaded {
+                        tasks.push(load_app_settings_task());
+                    }
+                    if state.app_log.is_none() {
+                        tasks.push(load_log_task());
+                    }
+                    Task::batch(tasks)
+                }
+                Page::Overview => snapshot_task(),
             }
-            if page == Page::Profiles {
-                state.profiles_error = None;
-                return profiles_task();
-            }
-            if page == Page::Device {
-                return Task::batch([led_task(false), device_config_task(false)]);
-            }
-            if page == Page::Combos {
-                if state.draft.is_none() && state.draft_error.is_none() {
-                    return profile_task();
-                }
-                return Task::none();
-            }
-            if page == Page::Settings {
-                let mut tasks = Vec::new();
-                if !state.app_settings_loaded {
-                    tasks.push(load_app_settings_task());
-                }
-                if state.app_log.is_none() {
-                    tasks.push(load_log_task());
-                }
-                return Task::batch(tasks);
-            }
-            if page == Page::Motion {
-                let mut tasks = Vec::new();
-                if state.motion.is_none() {
-                    state.motion_error = None;
-                    tasks.push(motion_task());
-                }
-                if state.draft.is_none() && state.draft_error.is_none() {
-                    tasks.push(profile_task());
-                }
-                return Task::batch(tasks);
+        }
+        Message::SetPanel(panel) => {
+            state.mapping_panel = panel;
+            state.layout_key_capture = false;
+            if panel == MappingPanel::Gyro && state.motion.is_none() {
+                state.motion_error = None;
+                return motion_task();
             }
             Task::none()
         }
+        Message::ToggleGyroAdvanced => {
+            state.gyro_advanced_open = !state.gyro_advanced_open;
+            Task::none()
+        }
         Message::LiveTick => {
-            if state.page == Page::Overview
-                || state.page == Page::Layout
-                || state.page == Page::Analog
-            {
+            if state.page == Page::Overview || state.page == Page::Mapping {
                 live_state_task()
             } else {
                 Task::none()
@@ -605,13 +614,11 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             match result {
                 Ok(settings) => {
                     apply_motion(state, settings);
-                    state.saved = Some(notice.clone());
                     push_toast(state, notice);
                     return profile_task();
                 }
                 Err(e) => {
                     state.motion_error = Some(e.clone());
-                    state.saved = None;
                     push_toast(state, format!("ошибка сохранения: {e}"));
                 }
             }
@@ -632,7 +639,6 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             }
         }
         Message::DraftSave => {
-            state.apply_after_save = false;
             let Some(draft) = &state.draft else {
                 push_toast(state, "нет загруженного профиля для сохранения".into());
                 return Task::none();
@@ -673,7 +679,8 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::FocusLayoutSearch => {
-            state.page = Page::Layout;
+            state.page = Page::Mapping;
+            state.mapping_panel = MappingPanel::Bindings;
             let focus =
                 iced::widget::text_input::focus(iced::widget::text_input::Id::new("layout-search"));
             if state.draft.is_none() && state.draft_error.is_none() {
@@ -699,17 +706,8 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                         draft.mark_saved();
                     }
                     push_toast(state, format!("профиль сохранён в файл: {name}"));
-                    if state.apply_after_save {
-                        state.apply_after_save = false;
-                        if let Some(draft) = &state.draft {
-                            if let Ok(toml) = draft.current().to_toml() {
-                                return apply_profile_task(toml);
-                            }
-                        }
-                    }
                 }
                 Err(e) => {
-                    state.apply_after_save = false;
                     push_toast(state, format!("не удалось сохранить профиль: {e}"));
                 }
             }
@@ -970,6 +968,11 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
         LayoutMessage::SelectButton(name) => {
             state.layout_key_capture = false;
             state.layout_selected = Some(name);
+            state.mapping_panel = MappingPanel::Button;
+            Task::none()
+        }
+        LayoutMessage::ToggleAdvanced => {
+            state.advanced_open = !state.advanced_open;
             Task::none()
         }
         LayoutMessage::SelectLayer(name) => {
@@ -1372,6 +1375,10 @@ fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<Message> {
     let control = state.analog_control;
     match msg {
         AnalogMessage::Ignore => Task::none(),
+        AnalogMessage::ToggleZones => {
+            state.zones_open = !state.zones_open;
+            Task::none()
+        }
         AnalogMessage::SelectControl(c) => {
             state.analog_control = c;
             Task::none()
@@ -1952,29 +1959,18 @@ fn update_device(state: &mut FlyStation, msg: DeviceMessage) -> Task<Message> {
                 Message::LedWriteDone,
             )
         }
+        DeviceMessage::ApplyOff => {
+            state.device_busy = true;
+            Task::perform(
+                ipc_client::set_led_steady([0, 0, 0], Some(0)),
+                Message::LedWriteDone,
+            )
+        }
     }
 }
 
 fn update_motion(state: &mut FlyStation, msg: MotionMessage) -> Task<Message> {
     match msg {
-        MotionMessage::Save => {
-            if let Some(draft) = &state.draft {
-                return match draft.current().to_toml() {
-                    Ok(toml) => {
-                        state.apply_after_save = true;
-                        save_profile_task(toml)
-                    }
-                    Err(e) => {
-                        push_toast(state, format!("не удалось сериализовать профиль: {e}"));
-                        Task::none()
-                    }
-                };
-            }
-            if let Some(settings) = state.motion.clone() {
-                return save_task(settings, "настройки применены и сохранены в профиль".into());
-            }
-            Task::none()
-        }
         MotionMessage::ResetVader4Pro => {
             if state.draft.is_some() {
                 if let Some(draft) = &mut state.draft {
@@ -2056,7 +2052,7 @@ fn apply_motion_to_settings(m: &mut MotionSettings, msg: MotionMessage) {
                 m.mouse_to_stick.decay_ms = v;
             }
         }
-        MotionMessage::Save | MotionMessage::ResetVader4Pro => {}
+        MotionMessage::ResetVader4Pro => {}
     }
 }
 
@@ -2095,34 +2091,360 @@ fn apply_motion_message(
                 m.mouse_to_stick.decay_ms = v;
             }
         }
-        MotionMessage::Save | MotionMessage::ResetVader4Pro => {}
+        MotionMessage::ResetVader4Pro => {}
     }
 }
 
 /// Кнопка навигации одинаковой ширины: иначе подписи разной длины
 /// выглядят рвано и «прыгают» при переключении страниц.
-fn nav_button(label: &'static str, page: Page) -> iced::widget::Button<'static, Message> {
-    button(text(label))
+fn nav_button(
+    label: &'static str,
+    page: Page,
+    active: bool,
+) -> iced::widget::Button<'static, Message> {
+    button(text(label).size(14))
         .width(Length::Fill)
+        .padding([8, 12])
+        .style(theme::nav_style(active))
         .on_press(Message::Navigate(page))
 }
 
-pub fn view(state: &FlyStation) -> Element<'_, Message> {
-    let nav = column![
-        text("FlyStation").size(24),
-        nav_button("Обзор", Page::Overview),
-        nav_button("Профили", Page::Profiles),
-        nav_button("Раскладка", Page::Layout),
-        nav_button("Стики и триггеры", Page::Analog),
-        nav_button("Gyro и мышь", Page::Motion),
-        nav_button("Подсветка и устройство", Page::Device),
-        nav_button("Комбо", Page::Combos),
-        nav_button("Настройки", Page::Settings),
+fn app_chip(label: String, active: bool, msg: Message) -> Element<'static, Message> {
+    button(text(label).size(13))
+        .style(theme::chip_style(active))
+        .padding([5, 12])
+        .on_press(msg)
+        .into()
+}
+
+/// Шапка: активный профиль, индикатор черновика, Undo/Redo/Revert,
+/// Сохранить и явное «Применить», статус демона.
+fn header(state: &FlyStation) -> Element<'_, Message> {
+    let dirty = state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false);
+    let mut left = row![
+        text("Профиль").size(12).style(theme::muted_style),
+        text(
+            state
+                .profile_name
+                .clone()
+                .unwrap_or_else(|| "не применён".to_string())
+        )
+        .size(14),
     ]
     .spacing(8)
-    .padding(16)
-    .width(Length::Fixed(220.0));
-    let status_bar = status_bar(state);
+    .align_y(Alignment::Center);
+    if dirty {
+        left = left.push(
+            text("● изменён")
+                .size(12)
+                .style(|_| iced::widget::text::Style {
+                    color: Some(theme::WARNING),
+                }),
+        );
+    }
+
+    let mut controls = row![].spacing(6).align_y(Alignment::Center);
+    if let Some(draft) = &state.draft {
+        let mut undo = button(text("↩").size(13))
+            .style(theme::secondary_style)
+            .padding([4, 10]);
+        if draft.can_undo() {
+            undo = undo.on_press(Message::DraftUndo);
+        }
+        let mut redo = button(text("↪").size(13))
+            .style(theme::secondary_style)
+            .padding([4, 10]);
+        if draft.can_redo() {
+            redo = redo.on_press(Message::DraftRedo);
+        }
+        let mut revert = button(text("Сбросить").size(13))
+            .style(theme::secondary_style)
+            .padding([4, 10]);
+        let mut save = button(text("Сохранить").size(13))
+            .style(theme::secondary_style)
+            .padding([4, 12]);
+        let mut apply = button(text("Применить").size(13))
+            .style(theme::primary_style)
+            .padding([4, 14]);
+        if dirty {
+            revert = revert.on_press(Message::DraftRevert);
+            save = save.on_press(Message::DraftSave);
+            apply = apply.on_press(Message::DraftApply);
+        }
+        controls = controls
+            .push(undo)
+            .push(redo)
+            .push(revert)
+            .push(save)
+            .push(apply);
+    }
+    let daemon_color = if state.status.is_some() {
+        theme::SUCCESS
+    } else {
+        theme::DANGER
+    };
+    controls = controls.push(
+        row![
+            text("●")
+                .size(12)
+                .style(move |_| iced::widget::text::Style {
+                    color: Some(daemon_color),
+                }),
+            text(if state.status.is_some() {
+                "демон"
+            } else {
+                "нет демона"
+            })
+            .size(12)
+            .style(theme::muted_style),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    );
+    row![
+        left,
+        iced::widget::horizontal_space().width(Length::Fill),
+        controls,
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// Сайдбар: карточка устройства и 5 разделов.
+fn sidebar(state: &FlyStation) -> Element<'_, Message> {
+    let battery = state
+        .live_state
+        .as_ref()
+        .and_then(|l| l.battery)
+        .map(|b| format!("батарея {b}%"))
+        .unwrap_or_else(|| {
+            state
+                .device_info
+                .as_ref()
+                .map(|i| format!("батарея: код {}", i.battery))
+                .unwrap_or_else(|| "батарея: —".to_string())
+        });
+    let connected = state
+        .status
+        .as_ref()
+        .map(|s| s.device_connected)
+        .unwrap_or(false);
+    let device_card = container(
+        column![
+            text("Vader 4 Pro").size(13),
+            text(format!(
+                "{} · {battery}",
+                if connected {
+                    "подключено"
+                } else {
+                    "не подключено"
+                }
+            ))
+            .size(11)
+            .style(theme::muted_style),
+        ]
+        .spacing(2),
+    )
+    .style(theme::card_style)
+    .padding(10)
+    .width(Length::Fill);
+    let nav = column![
+        text("FlyStation").size(22).style(theme::accent_style),
+        device_card,
+        nav_button("Обзор", Page::Overview, state.page == Page::Overview),
+        nav_button("Маппинг", Page::Mapping, state.page == Page::Mapping),
+        nav_button("Профили", Page::Profiles, state.page == Page::Profiles),
+        nav_button("Устройство", Page::Device, state.page == Page::Device),
+        nav_button("Настройки", Page::Settings, state.page == Page::Settings),
+    ]
+    .spacing(6)
+    .padding(14)
+    .width(Length::Fixed(212.0))
+    .height(Length::Fill);
+    container(nav).style(theme::card_style).into()
+}
+
+/// Маппинг: слева слои + векторный пад + чипы панелей, справа
+/// контекстный инспектор.
+fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
+    let Some(draft) = &state.draft else {
+        return column![
+            text(
+                state
+                    .draft_error
+                    .clone()
+                    .unwrap_or_else(|| "профиль загружается…".to_string())
+            )
+            .size(14),
+            button(text("Обновить").size(13))
+                .style(theme::secondary_style)
+                .padding([5, 12])
+                .on_press(Message::Refresh),
+        ]
+        .spacing(8)
+        .into();
+    };
+    let profile = draft.current();
+    let layer_name = layout_layer_name(state);
+    let layer = profile
+        .layers
+        .iter()
+        .find(|l| l.name == layer_name)
+        .or(profile.layers.first());
+    let pressed: Vec<String> = state
+        .live_state
+        .as_ref()
+        .map(|s| s.buttons.clone())
+        .unwrap_or_default();
+    let mapped: Vec<(String, String)> = layer
+        .map(|l| {
+            l.map
+                .iter()
+                .map(|(name, action)| (name.clone(), layout::action_badge(action)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let diagram = PadDiagram {
+        pressed,
+        selected: state.layout_selected.clone(),
+        view: state.layout_view,
+        mapped,
+        live: state.live_state.as_ref().map(PadLive::from_live),
+    };
+    let pad_canvas: Element<'_, String> = canvas::Canvas::new(diagram)
+        .width(Length::Fixed(PAD_WIDTH))
+        .height(Length::Fixed(PAD_HEIGHT))
+        .into();
+    let pad_canvas = pad_canvas.map(|name| Message::Layout(LayoutMessage::SelectButton(name)));
+
+    let view_row = row![
+        app_chip(
+            "Сверху".to_string(),
+            state.layout_view == PadView::Top,
+            Message::Layout(LayoutMessage::SetView(PadView::Top)),
+        ),
+        app_chip(
+            "Сзади (M1–M4)".to_string(),
+            state.layout_view == PadView::Back,
+            Message::Layout(LayoutMessage::SetView(PadView::Back)),
+        ),
+        text("Нажмите кнопку на геймпаде — она подсветится")
+            .size(12)
+            .style(theme::muted_style),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .wrap();
+
+    let panel_row = row![
+        app_chip(
+            "Кнопки".to_string(),
+            state.mapping_panel == MappingPanel::Button,
+            Message::SetPanel(MappingPanel::Button),
+        ),
+        app_chip(
+            "Стики и триггеры".to_string(),
+            state.mapping_panel == MappingPanel::Analog,
+            Message::SetPanel(MappingPanel::Analog),
+        ),
+        app_chip(
+            "Gyro и мышь".to_string(),
+            state.mapping_panel == MappingPanel::Gyro,
+            Message::SetPanel(MappingPanel::Gyro),
+        ),
+        app_chip(
+            format!("Комбо ({})", profile.combos.len()),
+            state.mapping_panel == MappingPanel::Combos,
+            Message::SetPanel(MappingPanel::Combos),
+        ),
+        app_chip(
+            "Список биндов".to_string(),
+            state.mapping_panel == MappingPanel::Bindings,
+            Message::SetPanel(MappingPanel::Bindings),
+        ),
+    ]
+    .spacing(6)
+    .wrap();
+
+    let left = column![
+        layout::layer_strip(profile, &layer_name, &state.layout_new_layer).map(Message::Layout),
+        container(
+            column![view_row, pad_canvas, panel_row]
+                .spacing(10)
+                .align_x(Alignment::Center),
+        )
+        .style(theme::card_style)
+        .padding(14)
+        .width(Length::Fill),
+    ]
+    .spacing(12)
+    .width(Length::FillPortion(5));
+
+    let inspector_body: Element<'_, Message> = match state.mapping_panel {
+        MappingPanel::Button => layout::button_inspector(
+            profile,
+            state.layout_selected.as_deref(),
+            &layer_name,
+            state.layout_key_capture,
+            state.advanced_open,
+        )
+        .map(Message::Layout),
+        MappingPanel::Analog => analog::control_editor(
+            profile,
+            state.analog_control,
+            state.live_state.as_ref(),
+            state.zones_open,
+        )
+        .map(Message::Analog),
+        MappingPanel::Gyro => {
+            let mut col = column![].spacing(10);
+            match &state.motion {
+                Some(m) => {
+                    col = col.push(
+                        motion::view(m, &state.mouse_sensitivity_text, &state.decay_text)
+                            .map(Message::Motion),
+                    );
+                }
+                None => {
+                    col = col.push(
+                        text(state.motion_error.clone().unwrap_or_else(|| {
+                            "настройки движения недоступны — примените профиль".to_string()
+                        }))
+                        .size(13)
+                        .style(theme::muted_style),
+                    );
+                }
+            }
+            col = col.push(app_chip(
+                if state.gyro_advanced_open {
+                    "Дополнительно: цель, flick, virtual gyro ▾".to_string()
+                } else {
+                    "Дополнительно: цель, flick, virtual gyro ▸".to_string()
+                },
+                state.gyro_advanced_open,
+                Message::ToggleGyroAdvanced,
+            ));
+            if state.gyro_advanced_open {
+                col = col.push(analog::gyro_advanced(profile).map(Message::Analog));
+            }
+            col.into()
+        }
+        MappingPanel::Combos => combos::view(profile, state.combo_selected).map(Message::Combos),
+        MappingPanel::Bindings => {
+            layout::bindings_list(profile, &layer_name, &state.layout_search).map(Message::Layout)
+        }
+    };
+    let right = container(scrollable(inspector_body).height(Length::Fill))
+        .style(theme::card_style)
+        .padding(14)
+        .width(Length::FillPortion(4))
+        .height(Length::Fill);
+
+    row![left, right].spacing(12).into()
+}
+
+pub fn view(state: &FlyStation) -> Element<'_, Message> {
     let diagnostics = diagnostics_text(state);
     let page_content: Element<'_, Message> = match state.page {
         Page::Overview => overview::view(
@@ -2133,6 +2455,7 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
             state.live_state.as_ref(),
             state.live_error.as_deref(),
         ),
+        Page::Mapping => mapping_view(state),
         Page::Profiles => {
             let mut col = column![profiles::view(
                 &state.profiles,
@@ -2144,70 +2467,14 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
             )
             .map(Message::Profiles)];
             if let Some(err) = &state.profiles_error {
-                col = col.push(text(format!("ошибка списка профилей: {err}")));
+                col = col.push(
+                    text(format!("ошибка списка профилей: {err}"))
+                        .size(13)
+                        .style(theme::danger_style),
+                );
             }
             col.into()
         }
-        Page::Layout => match &state.draft {
-            Some(draft) => {
-                let profile = draft.current();
-                let layer_name = state.layout_layer.clone().unwrap_or_else(|| {
-                    profile
-                        .layers
-                        .first()
-                        .map(|l| l.name.clone())
-                        .unwrap_or_else(|| "base".to_string())
-                });
-                let pressed: Vec<String> = state
-                    .live_state
-                    .as_ref()
-                    .map(|s| s.buttons.clone())
-                    .unwrap_or_default();
-                layout::view(
-                    profile,
-                    state.layout_selected.as_deref(),
-                    layer_name,
-                    &state.layout_search,
-                    &state.layout_new_layer,
-                    state.layout_view,
-                    pressed,
-                    state.layout_key_capture,
-                )
-                .map(Message::Layout)
-            }
-            None => column![
-                text("Раскладка").size(20),
-                text(
-                    state
-                        .draft_error
-                        .clone()
-                        .unwrap_or_else(|| "профиль загружается…".to_string())
-                ),
-                button("Обновить").on_press(Message::Refresh),
-            ]
-            .spacing(8)
-            .into(),
-        },
-        Page::Analog => match &state.draft {
-            Some(draft) => analog::view(
-                draft.current(),
-                state.analog_control,
-                state.live_state.as_ref(),
-            )
-            .map(Message::Analog),
-            None => column![
-                text("Стики и триггеры").size(20),
-                text(
-                    state
-                        .draft_error
-                        .clone()
-                        .unwrap_or_else(|| "профиль загружается…".to_string())
-                ),
-                button("Обновить").on_press(Message::Refresh),
-            ]
-            .spacing(8)
-            .into(),
-        },
         Page::Device => device::view(device::DeviceViewState {
             led_summary: state.led_summary.as_deref(),
             led_error: state.led_error.as_deref(),
@@ -2219,21 +2486,6 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
             busy: state.device_busy,
         })
         .map(Message::Device),
-        Page::Combos => match &state.draft {
-            Some(draft) => combos::view(draft.current(), state.combo_selected).map(Message::Combos),
-            None => column![
-                text("Комбо").size(20),
-                text(
-                    state
-                        .draft_error
-                        .clone()
-                        .unwrap_or_else(|| "профиль загружается…".to_string())
-                ),
-                button("Обновить").on_press(Message::Refresh)
-            ]
-            .spacing(8)
-            .into(),
-        },
         Page::Settings => settings_page::view(
             &state.app_settings,
             diagnostics,
@@ -2241,131 +2493,100 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
             state.app_log_error.as_deref(),
         )
         .map(Message::Settings),
-        Page::Motion => match &state.motion {
-            Some(m) => motion::view(m, &state.mouse_sensitivity_text, &state.decay_text)
-                .map(Message::Motion),
-            None => column![
-                text("Gyro и мышь").size(20),
-                text(
-                    state
-                        .motion_error
-                        .clone()
-                        .unwrap_or_else(|| "настройки недоступны — примените профиль".to_string())
-                ),
-                button("Обновить").on_press(Message::Refresh),
-            ]
-            .spacing(8)
-            .into(),
-        },
     };
-    let mut main_col = column![status_bar, page_content].spacing(12).padding(16);
-    if state.page == Page::Motion {
-        if let Some(msg) = &state.saved {
-            main_col = main_col.push(text(msg.clone()));
-        }
-        if state.motion.is_some() {
-            if let Some(err) = &state.motion_error {
-                main_col = main_col.push(text(format!("ошибка: {err}")));
-            }
-        }
-    }
-    main_col = main_col.push(draft_bar(state));
-    main_col = main_col.push(toasts_view(state));
-    row![
-        nav,
-        scrollable(main_col)
+    let main_col = column![
+        header(state),
+        scrollable(page_content)
             .width(Length::Fill)
-            .height(Length::Fill)
+            .height(Length::Fill),
+        status_bar(state),
     ]
+    .spacing(10)
+    .padding([12, 16]);
+    row![
+        sidebar(state),
+        main_col.width(Length::Fill).height(Length::Fill),
+    ]
+    .spacing(12)
+    .padding(12)
     .into()
 }
 
-/// Sticky-панель черновика: статус dirty, Apply / Save / Revert,
-/// Undo / Redo. Показывается всегда, чтобы пользователь видел,
-/// сохранён ли профиль, даже на странице обзора.
-fn draft_bar(state: &FlyStation) -> Element<'_, Message> {
-    match &state.draft {
+/// Статус-строка: состояние черновика и тосты последних операций.
+fn status_bar(state: &FlyStation) -> Element<'_, Message> {
+    let draft_status = match &state.draft {
         Some(draft) => {
-            let status = if draft.is_dirty() {
-                "есть несохранённые изменения".to_string()
+            if draft.is_dirty() {
+                "черновик изменён — «Применить» отправит его в демон, «Сохранить» запишет в файл"
             } else {
-                "все изменения сохранены".to_string()
-            };
-            let mut apply_btn = button("Применить в демоне");
-            if draft.is_dirty() {
-                apply_btn = apply_btn.on_press(Message::DraftApply);
+                "все изменения сохранены"
             }
-            let mut save_btn = button("Сохранить в файл");
-            if draft.is_dirty() {
-                save_btn = save_btn.on_press(Message::DraftSave);
-            }
-            let mut revert_btn = button("Отменить изменения");
-            if draft.is_dirty() {
-                revert_btn = revert_btn.on_press(Message::DraftRevert);
-            }
-            let mut undo_btn = button("Отменить (шаг)");
-            if draft.can_undo() {
-                undo_btn = undo_btn.on_press(Message::DraftUndo);
-            }
-            let mut redo_btn = button("Вернуть (шаг)");
-            if draft.can_redo() {
-                redo_btn = redo_btn.on_press(Message::DraftRedo);
-            }
-            row![
-                text(status),
-                apply_btn,
-                save_btn,
-                revert_btn,
-                undo_btn,
-                redo_btn,
-            ]
-            .spacing(8)
-            .wrap()
-            .into()
         }
-        None => {
-            let msg = state
-                .draft_error
-                .clone()
-                .unwrap_or_else(|| "черновик профиля загружается…".to_string());
-            text(msg).into()
-        }
-    }
-}
-
-fn toasts_view(state: &FlyStation) -> Element<'_, Message> {
-    let mut col = column![].spacing(4);
+        None => state
+            .draft_error
+            .as_deref()
+            .unwrap_or("черновик профиля загружается…"),
+    };
+    let mut col = column![text(draft_status).size(12).style(theme::muted_style)].spacing(4);
     for (i, toast) in state.toasts.iter().enumerate() {
         col = col.push(
             row![
-                text(toast.clone()),
-                button("Закрыть").on_press(Message::DismissToast(i)),
+                text(toast.clone()).size(13),
+                button(text("×").size(12))
+                    .style(theme::secondary_style)
+                    .padding([2, 8])
+                    .on_press(Message::DismissToast(i)),
             ]
-            .spacing(8),
+            .spacing(8)
+            .align_y(Alignment::Center),
         );
     }
     col.into()
 }
 
-fn status_bar(state: &FlyStation) -> Element<'_, Message> {
-    let daemon = match &state.status {
-        Some(s) => format!(
-            "демон: работает (pid {})  устройство: {}",
-            s.pid,
-            if s.device_connected {
-                "подключено"
-            } else {
-                "нет"
-            }
-        ),
-        None => state
-            .error
-            .clone()
-            .unwrap_or_else(|| "демон недоступен".to_string()),
-    };
-    let profile = format!(
-        "профиль: {}",
-        state.profile_name.as_deref().unwrap_or("не применён")
-    );
-    column![text(daemon), text(profile)].spacing(4).into()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn landing_is_mapping() {
+        assert_eq!(FlyStation::default().page, Page::Mapping);
+        assert_eq!(FlyStation::default().mapping_panel, MappingPanel::Button);
+    }
+
+    #[test]
+    fn set_panel_switches_inspector_and_stops_key_capture() {
+        let mut state = FlyStation {
+            layout_key_capture: true,
+            ..Default::default()
+        };
+        let _ = update(&mut state, Message::SetPanel(MappingPanel::Combos));
+        assert_eq!(state.mapping_panel, MappingPanel::Combos);
+        assert!(!state.layout_key_capture);
+    }
+
+    #[test]
+    fn selecting_button_opens_button_panel() {
+        let mut state = FlyStation {
+            mapping_panel: MappingPanel::Bindings,
+            ..Default::default()
+        };
+        let _ = update(
+            &mut state,
+            Message::Layout(LayoutMessage::SelectButton("A".into())),
+        );
+        assert_eq!(state.mapping_panel, MappingPanel::Button);
+        assert_eq!(state.layout_selected.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn disclosure_toggles_flip_state() {
+        let mut state = FlyStation::default();
+        let _ = update(&mut state, Message::Layout(LayoutMessage::ToggleAdvanced));
+        assert!(state.advanced_open);
+        let _ = update(&mut state, Message::Analog(AnalogMessage::ToggleZones));
+        assert!(state.zones_open);
+        let _ = update(&mut state, Message::ToggleGyroAdvanced);
+        assert!(state.gyro_advanced_open);
+    }
 }

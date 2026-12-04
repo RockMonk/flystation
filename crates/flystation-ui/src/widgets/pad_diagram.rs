@@ -1,12 +1,22 @@
-//! Схема пада Vader 4 Pro на canvas (этап 6.3): вид сверху и сзади
-//! (M1–M4), клик выбирает кнопку, нажатые кнопки из LiveState
-//! подсвечиваются. Координаты — в условной сетке 640x360, canvas
-//! создаётся именно такого размера.
+//! Векторная схема Vader 4 Pro (UI 2.0, этап 6c.1): плоский векторный
+//! силуэт с грипами, вид сверху и сзади (M1–M4). Кнопки —
+//! кликабельные зоны с живыми подписями; нажатые из LiveState
+//! подсвечиваются акцентом, выбранные — кольцом, замапленные —
+//! бейджем назначения. Стики показывают живое отклонение,
+//! триггеры — живое заполнение, hat — подсветку направлений.
+//!
+//! Позиции C/Z подтверждены пользователем 2026-12-04: ниже и
+//! правее A/B, правее правого стика (у правого грипа).
 
+use crate::theme;
+use flystation_ipc::LiveState;
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
 use iced::widget::canvas::{self, Event, Frame, Geometry, Path, Text};
-use iced::{Color, Point, Rectangle, Renderer, Theme};
+use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
+
+pub const PAD_WIDTH: f32 = 640.0;
+pub const PAD_HEIGHT: f32 = 400.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PadView {
@@ -15,32 +25,59 @@ pub enum PadView {
     Back,
 }
 
-/// Позиция и радиус кнопки на схеме: (x, y, r).
+/// Живое состояние для схемы: нормализованные оси (-1..1) и
+/// триггеры (0..1), hat строкой из LiveState.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PadLive {
+    pub hat: String,
+    pub lx: f32,
+    pub ly: f32,
+    pub rx: f32,
+    pub ry: f32,
+    pub lt: f32,
+    pub rt: f32,
+}
+
+impl PadLive {
+    pub fn from_live(live: &LiveState) -> Self {
+        Self {
+            hat: live.hat.clone(),
+            lx: live.lx as f32 / 32768.0,
+            ly: live.ly as f32 / 32768.0,
+            rx: live.rx as f32 / 32768.0,
+            ry: live.ry as f32 / 32768.0,
+            lt: live.lt as f32 / 255.0,
+            rt: live.rt as f32 / 255.0,
+        }
+    }
+}
+
+/// Позиция и радиус кликабельной зоны кнопки: (x, y, r).
 pub fn button_pos(name: &str, view: PadView) -> Option<(f32, f32, f32)> {
     let pos = match (view, name) {
-        (PadView::Top, "LT") => (70.0, 36.0, 22.0),
-        (PadView::Top, "LB") => (70.0, 84.0, 20.0),
-        (PadView::Top, "RT") => (570.0, 36.0, 22.0),
-        (PadView::Top, "RB") => (570.0, 84.0, 20.0),
-        (PadView::Top, "LS") => (185.0, 150.0, 26.0),
-        (PadView::Top, "RS") => (420.0, 215.0, 26.0),
-        (PadView::Top, "BACK") => (255.0, 105.0, 13.0),
-        (PadView::Top, "START") => (385.0, 105.0, 13.0),
-        (PadView::Top, "GUIDE") => (320.0, 150.0, 14.0),
-        (PadView::Top, "Y") => (505.0, 120.0, 19.0),
-        (PadView::Top, "X") => (465.0, 160.0, 19.0),
-        (PadView::Top, "B") => (545.0, 160.0, 19.0),
-        (PadView::Top, "A") => (505.0, 200.0, 19.0),
-        (PadView::Top, "C") => (285.0, 235.0, 15.0),
-        (PadView::Top, "Z") => (355.0, 235.0, 15.0),
-        (PadView::Back, "M1") => (205.0, 180.0, 24.0),
-        (PadView::Back, "M2") => (255.0, 235.0, 24.0),
-        (PadView::Back, "M3") => (435.0, 180.0, 24.0),
-        (PadView::Back, "M4") => (385.0, 235.0, 24.0),
-        (PadView::Back, "LT") => (70.0, 36.0, 22.0),
-        (PadView::Back, "RT") => (570.0, 36.0, 22.0),
-        (PadView::Back, "LB") => (70.0, 84.0, 20.0),
-        (PadView::Back, "RB") => (570.0, 84.0, 20.0),
+        (PadView::Top, "LT") => (197.0, 38.0, 22.0),
+        (PadView::Top, "RT") => (443.0, 38.0, 22.0),
+        (PadView::Top, "LB") => (197.0, 70.0, 19.0),
+        (PadView::Top, "RB") => (443.0, 70.0, 19.0),
+        (PadView::Top, "LS") => (218.0, 148.0, 30.0),
+        (PadView::Top, "RS") => (352.0, 228.0, 28.0),
+        (PadView::Top, "BACK") => (289.0, 112.0, 10.0),
+        (PadView::Top, "START") => (359.0, 112.0, 10.0),
+        (PadView::Top, "GUIDE") => (324.0, 156.0, 13.0),
+        (PadView::Top, "Y") => (432.0, 112.0, 17.0),
+        (PadView::Top, "X") => (396.0, 148.0, 17.0),
+        (PadView::Top, "B") => (468.0, 148.0, 17.0),
+        (PadView::Top, "A") => (432.0, 184.0, 17.0),
+        (PadView::Top, "C") => (489.0, 212.0, 12.0),
+        (PadView::Top, "Z") => (512.0, 246.0, 12.0),
+        (PadView::Back, "M1") => (240.0, 185.0, 22.0),
+        (PadView::Back, "M2") => (287.0, 242.0, 22.0),
+        (PadView::Back, "M3") => (400.0, 185.0, 22.0),
+        (PadView::Back, "M4") => (353.0, 242.0, 22.0),
+        (PadView::Back, "LT") => (197.0, 38.0, 22.0),
+        (PadView::Back, "RT") => (443.0, 38.0, 22.0),
+        (PadView::Back, "LB") => (197.0, 70.0, 19.0),
+        (PadView::Back, "RB") => (443.0, 70.0, 19.0),
         _ => return None,
     };
     Some(pos)
@@ -51,109 +88,591 @@ pub struct PadDiagram {
     pub pressed: Vec<String>,
     pub selected: Option<String>,
     pub view: PadView,
+    /// Бейджи назначений: (имя кнопки, короткая подпись действия).
+    pub mapped: Vec<(String, String)>,
+    pub live: Option<PadLive>,
+}
+
+impl PadDiagram {
+    fn hit(&self, p: Point) -> Option<String> {
+        for (name, _) in input_engine::engine::ALL_BUTTONS {
+            if let Some((x, y, r)) = button_pos(name, self.view) {
+                let dx = p.x - x;
+                let dy = p.y - y;
+                if dx * dx + dy * dy <= (r + 2.0) * (r + 2.0) {
+                    return Some(name.to_string());
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Силуэт пада с грипами (общий для обоих видов).
+fn body_path() -> Path {
+    Path::new(|b| {
+        b.move_to(Point::new(160.0, 92.0));
+        b.bezier_curve_to(
+            Point::new(160.0, 62.0),
+            Point::new(205.0, 52.0),
+            Point::new(245.0, 56.0),
+        );
+        b.line_to(Point::new(395.0, 56.0));
+        b.bezier_curve_to(
+            Point::new(435.0, 52.0),
+            Point::new(480.0, 62.0),
+            Point::new(480.0, 92.0),
+        );
+        b.bezier_curve_to(
+            Point::new(505.0, 120.0),
+            Point::new(535.0, 190.0),
+            Point::new(538.0, 250.0),
+        );
+        b.bezier_curve_to(
+            Point::new(541.0, 312.0),
+            Point::new(512.0, 354.0),
+            Point::new(472.0, 350.0),
+        );
+        b.bezier_curve_to(
+            Point::new(436.0, 346.0),
+            Point::new(424.0, 310.0),
+            Point::new(404.0, 286.0),
+        );
+        b.bezier_curve_to(
+            Point::new(384.0, 270.0),
+            Point::new(356.0, 266.0),
+            Point::new(320.0, 266.0),
+        );
+        b.bezier_curve_to(
+            Point::new(284.0, 266.0),
+            Point::new(256.0, 270.0),
+            Point::new(236.0, 286.0),
+        );
+        b.bezier_curve_to(
+            Point::new(216.0, 310.0),
+            Point::new(204.0, 346.0),
+            Point::new(168.0, 350.0),
+        );
+        b.bezier_curve_to(
+            Point::new(128.0, 354.0),
+            Point::new(99.0, 312.0),
+            Point::new(102.0, 250.0),
+        );
+        b.bezier_curve_to(
+            Point::new(105.0, 190.0),
+            Point::new(135.0, 120.0),
+            Point::new(160.0, 92.0),
+        );
+        b.close();
+    })
+}
+
+fn label(content: &str, x: f32, y: f32, size: f32, color: Color) -> Text {
+    Text {
+        content: content.to_string(),
+        position: Point::new(x, y),
+        color,
+        size: size.into(),
+        horizontal_alignment: Horizontal::Center,
+        vertical_alignment: Vertical::Center,
+        ..Text::default()
+    }
 }
 
 impl canvas::Program<String> for PadDiagram {
-    type State = ();
+    type State = Option<String>;
 
     fn update(
         &self,
-        _state: &mut Self::State,
+        state: &mut Self::State,
         event: Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> (canvas::event::Status, Option<String>) {
-        if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event {
-            if let Some(p) = cursor.position_in(bounds) {
-                for (name, _) in input_engine::engine::ALL_BUTTONS {
-                    if let Some((x, y, r)) = button_pos(name, self.view) {
-                        let dx = p.x - x;
-                        let dy = p.y - y;
-                        if dx * dx + dy * dy <= r * r {
-                            return (canvas::event::Status::Captured, Some(name.to_string()));
-                        }
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                *state = cursor.position_in(bounds).and_then(|p| self.hit(p));
+                (canvas::event::Status::Captured, None)
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                *state = None;
+                (canvas::event::Status::Captured, None)
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(p) = cursor.position_in(bounds) {
+                    if let Some(name) = self.hit(p) {
+                        return (canvas::event::Status::Captured, Some(name));
                     }
                 }
+                (canvas::event::Status::Ignored, None)
             }
+            _ => (canvas::event::Status::Ignored, None),
         }
-        (canvas::event::Status::Ignored, None)
     }
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
-        _theme: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
+        let p = theme.palette();
+        let body = theme::mix(p.background, p.text, 0.10);
+        let body_edge = theme::mix(p.background, p.text, 0.24);
+        let cap = theme::mix(p.background, p.text, 0.17);
+        let cap_edge = theme::mix(p.background, p.text, 0.30);
+        let glyph = theme::mix(p.background, p.text, 0.88);
+        let muted = theme::mix(p.background, p.text, 0.55);
+        let accent = p.primary;
+        let on_accent = if theme::palette_is_dark(&p) {
+            theme::ON_ACCENT_DARK
+        } else {
+            theme::ON_ACCENT_LIGHT
+        };
+
         let mut frame = Frame::new(renderer, bounds.size());
-        let body = Path::rounded_rectangle(
-            Point::new(40.0, 60.0),
-            iced::Size::new(560.0, 240.0),
-            60.0.into(),
-        );
-        frame.fill(&body, Color::from_rgb(0.16, 0.17, 0.20));
+
+        // Силуэт корпуса.
+        let body_shape = body_path();
+        frame.fill(&body_shape, body);
         frame.stroke(
-            &body,
+            &body_shape,
             canvas::Stroke::default()
-                .with_color(Color::from_rgb(0.45, 0.47, 0.52))
+                .with_color(body_edge)
                 .with_width(2.0),
         );
-        for (name, _) in input_engine::engine::ALL_BUTTONS {
+
+        // Плечевые кнопки: LT/RT (триггеры) и LB/RB (бамперы).
+        for (name, rx, ry, rw, rh) in [
+            ("LT", 150.0, 24.0, 95.0, 28.0),
+            ("RT", 395.0, 24.0, 95.0, 28.0),
+            ("LB", 152.0, 58.0, 91.0, 24.0),
+            ("RB", 397.0, 58.0, 91.0, 24.0),
+        ] {
+            let rect = Path::rounded_rectangle(Point::new(rx, ry), Size::new(rw, rh), 8.0.into());
+            let pressed = self.pressed.iter().any(|b| b == name);
+            let hovered = state.as_deref() == Some(name);
+            let fill = if pressed {
+                accent
+            } else if hovered {
+                theme::mix(cap, p.text, 0.08)
+            } else {
+                cap
+            };
+            frame.fill(&rect, fill);
+            frame.stroke(
+                &rect,
+                canvas::Stroke::default()
+                    .with_color(cap_edge)
+                    .with_width(1.5),
+            );
+            // Живое заполнение триггера.
+            if matches!(name, "LT" | "RT") {
+                if let Some(live) = &self.live {
+                    let v = if name == "LT" { live.lt } else { live.rt };
+                    if v > 0.01 && !pressed {
+                        let fill_h = (rh - 6.0) * v.clamp(0.0, 1.0);
+                        let bar = Path::rounded_rectangle(
+                            Point::new(rx + 3.0, ry + rh - 3.0 - fill_h),
+                            Size::new(rw - 6.0, fill_h),
+                            4.0.into(),
+                        );
+                        frame.fill(&bar, theme::mix(cap, accent, 0.55));
+                    }
+                }
+            }
+            let text_color = if pressed { on_accent } else { glyph };
+            frame.fill_text(label(name, rx + rw / 2.0, ry + rh / 2.0, 11.0, text_color));
+            if self.selected.as_deref() == Some(name) {
+                frame.stroke(
+                    &rect,
+                    canvas::Stroke::default().with_color(accent).with_width(2.5),
+                );
+            }
+        }
+
+        let colors = PadColors {
+            bg: p.background,
+            text: p.text,
+            cap,
+            cap_edge,
+            glyph,
+            muted,
+            accent,
+            on_accent,
+            dark: theme::palette_is_dark(&p),
+        };
+        if self.view == PadView::Top {
+            self.draw_top(&mut frame, state, &colors);
+        } else {
+            self.draw_back(&mut frame, state, &colors);
+        }
+
+        // Бейджи назначений поверх кнопок.
+        for (name, badge) in &self.mapped {
             let Some((x, y, r)) = button_pos(name, self.view) else {
                 continue;
             };
-            let center = Point::new(x, y);
-            let circle = Path::circle(center, r);
-            let is_pressed = self.pressed.iter().any(|b| b == name);
-            let is_selected = self.selected.as_deref() == Some(name);
-            let fill = if is_pressed {
-                Color::from_rgb(0.20, 0.65, 0.30)
-            } else if is_selected {
-                Color::from_rgb(0.25, 0.45, 0.85)
-            } else {
-                Color::from_rgb(0.28, 0.30, 0.35)
-            };
-            frame.fill(&circle, fill);
-            if is_selected {
-                frame.stroke(
-                    &circle,
-                    canvas::Stroke::default()
-                        .with_color(Color::WHITE)
-                        .with_width(2.0),
-                );
-            }
-            frame.fill_text(Text {
-                content: name.to_string(),
-                position: center,
-                color: Color::WHITE,
-                size: 13.0.into(),
-                horizontal_alignment: Horizontal::Center,
-                vertical_alignment: Vertical::Center,
-                ..Text::default()
-            });
+            let w = (badge.chars().count() as f32 * 6.0 + 10.0).max(18.0);
+            let bx = x + r * 0.6;
+            let by = y - r * 0.95;
+            let rect = Path::rounded_rectangle(
+                Point::new(bx - w / 2.0, by - 8.0),
+                Size::new(w, 15.0),
+                7.0.into(),
+            );
+            frame.fill(&rect, theme::mix(p.background, p.text, 0.24));
+            frame.stroke(
+                &rect,
+                canvas::Stroke::default().with_color(accent).with_width(1.0),
+            );
+            frame.fill_text(label(badge, bx, by, 9.0, glyph));
         }
+
         vec![frame.into_geometry()]
     }
 
     fn mouse_interaction(
         &self,
-        _state: &Self::State,
-        bounds: Rectangle,
-        cursor: mouse::Cursor,
+        state: &Self::State,
+        _bounds: Rectangle,
+        _cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if let Some(p) = cursor.position_in(bounds) {
-            for (name, _) in input_engine::engine::ALL_BUTTONS {
-                if let Some((x, y, r)) = button_pos(name, self.view) {
-                    let dx = p.x - x;
-                    let dy = p.y - y;
-                    if dx * dx + dy * dy <= r * r {
-                        return mouse::Interaction::Pointer;
-                    }
-                }
-            }
+        if state.is_some() {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
         }
-        mouse::Interaction::default()
+    }
+}
+
+/// Цвета схемы, выведенные из темы: один источник для всех элементов.
+struct PadColors {
+    bg: Color,
+    text: Color,
+    cap: Color,
+    cap_edge: Color,
+    glyph: Color,
+    muted: Color,
+    accent: Color,
+    on_accent: Color,
+    dark: bool,
+}
+
+/// Параметры круглой кнопки на схеме.
+struct RoundButton<'a> {
+    name: &'a str,
+    x: f32,
+    y: f32,
+    r: f32,
+    glyph: Option<(Color, f32)>,
+}
+
+impl PadDiagram {
+    fn draw_top(&self, frame: &mut Frame, hovered: &Option<String>, c: &PadColors) {
+        // Стики: кольцо и колпачок с живым отклонением.
+        for (name, ax, ay) in [("LS", 218.0, 148.0), ("RS", 352.0, 228.0)] {
+            let r = if name == "LS" { 30.0 } else { 28.0 };
+            let center = Point::new(ax, ay);
+            let outer = Path::circle(center, r);
+            frame.fill(&outer, theme::mix(c.bg, c.text, 0.07));
+            frame.stroke(
+                &outer,
+                canvas::Stroke::default()
+                    .with_color(c.cap_edge)
+                    .with_width(2.0),
+            );
+            let (dx, dy) = match (&self.live, name) {
+                (Some(live), "LS") => (live.lx, live.ly),
+                (Some(live), _) => (live.rx, live.ry),
+                _ => (0.0, 0.0),
+            };
+            let cap_center = Point::new(ax + dx * r * 0.28, ay + dy * r * 0.28);
+            let inner = Path::circle(cap_center, r * 0.70);
+            let pressed = self.pressed.iter().any(|b| b == name);
+            let fill = if pressed {
+                c.accent
+            } else if hovered.as_deref() == Some(name) {
+                theme::mix(c.cap, c.text, 0.08)
+            } else {
+                c.cap
+            };
+            frame.fill(&inner, fill);
+            frame.stroke(
+                &inner,
+                canvas::Stroke::default()
+                    .with_color(c.cap_edge)
+                    .with_width(1.5),
+            );
+            if self.selected.as_deref() == Some(name) {
+                frame.stroke(
+                    &outer,
+                    canvas::Stroke::default()
+                        .with_color(c.accent)
+                        .with_width(2.5),
+                );
+            }
+            frame.fill_text(label(name, ax, ay + r + 11.0, 10.0, c.muted));
+        }
+
+        // Крестовина: hat подсвечивает активное направление.
+        let (cx, cy) = (218.0, 246.0);
+        let hat = self
+            .live
+            .as_ref()
+            .map(|l| l.hat.to_lowercase())
+            .unwrap_or_default();
+        let arms = [
+            ("up", cx - 11.0, cy - 32.0, 22.0, 34.0),
+            ("down", cx - 11.0, cy - 2.0, 22.0, 34.0),
+            ("left", cx - 32.0, cy - 11.0, 34.0, 22.0),
+            ("right", cx - 2.0, cy - 11.0, 34.0, 22.0),
+        ];
+        for (dir, x, y, w, h) in arms {
+            let rect = Path::rounded_rectangle(Point::new(x, y), Size::new(w, h), 6.0.into());
+            let active = hat.contains(dir);
+            frame.fill(&rect, if active { c.accent } else { c.cap });
+            frame.stroke(
+                &rect,
+                canvas::Stroke::default()
+                    .with_color(c.cap_edge)
+                    .with_width(1.5),
+            );
+        }
+        let center_sq = Path::rounded_rectangle(
+            Point::new(cx - 11.0, cy - 11.0),
+            Size::new(22.0, 22.0),
+            4.0.into(),
+        );
+        frame.fill(&center_sq, c.cap);
+
+        // ABXY: узнаваемые приглушённые цвета глифов.
+        let abxy = [
+            (
+                "Y",
+                432.0,
+                112.0,
+                Color::from_rgb(0.85, 0.77, 0.54),
+                Color::from_rgb(0.54, 0.48, 0.20),
+            ),
+            (
+                "X",
+                396.0,
+                148.0,
+                Color::from_rgb(0.54, 0.66, 0.85),
+                Color::from_rgb(0.25, 0.37, 0.62),
+            ),
+            (
+                "B",
+                468.0,
+                148.0,
+                Color::from_rgb(0.85, 0.54, 0.54),
+                Color::from_rgb(0.64, 0.29, 0.29),
+            ),
+            (
+                "A",
+                432.0,
+                184.0,
+                Color::from_rgb(0.50, 0.75, 0.50),
+                Color::from_rgb(0.24, 0.49, 0.24),
+            ),
+        ];
+        for (name, x, y, light_glyph, dark_glyph) in abxy {
+            let glyph_color = if c.dark { light_glyph } else { dark_glyph };
+            self.draw_round_button(
+                frame,
+                hovered,
+                &RoundButton {
+                    name,
+                    x,
+                    y,
+                    r: 17.0,
+                    glyph: Some((glyph_color, 14.0)),
+                },
+                c,
+            );
+        }
+
+        // Back / Start / Guide.
+        for (name, x, y) in [("BACK", 289.0, 112.0), ("START", 359.0, 112.0)] {
+            self.draw_round_button(
+                frame,
+                hovered,
+                &RoundButton {
+                    name,
+                    x,
+                    y,
+                    r: 9.0,
+                    glyph: None,
+                },
+                c,
+            );
+            frame.fill_text(label(name, x, y + 18.0, 8.0, c.muted));
+        }
+        let guide = Point::new(324.0, 156.0);
+        let guide_pressed = self.pressed.iter().any(|b| b == "GUIDE");
+        let guide_outer = Path::circle(guide, 13.0);
+        frame.fill(&guide_outer, if guide_pressed { c.accent } else { c.cap });
+        frame.stroke(
+            &guide_outer,
+            canvas::Stroke::default()
+                .with_color(c.cap_edge)
+                .with_width(1.5),
+        );
+        frame.fill(
+            &Path::circle(guide, 5.0),
+            if guide_pressed { c.on_accent } else { c.muted },
+        );
+        if self.selected.as_deref() == Some("GUIDE") {
+            frame.stroke(
+                &Path::circle(guide, 16.0),
+                canvas::Stroke::default()
+                    .with_color(c.accent)
+                    .with_width(2.5),
+            );
+        }
+
+        // C/Z — у правого грипа, ниже и правее A/B (подтверждено
+        // пользователем).
+        for (name, x, y) in [("C", 489.0, 212.0), ("Z", 512.0, 246.0)] {
+            self.draw_round_button(
+                frame,
+                hovered,
+                &RoundButton {
+                    name,
+                    x,
+                    y,
+                    r: 11.0,
+                    glyph: Some((c.glyph, 10.0)),
+                },
+                c,
+            );
+        }
+    }
+
+    fn draw_back(&self, frame: &mut Frame, hovered: &Option<String>, c: &PadColors) {
+        for (name, x, y) in [
+            ("M1", 240.0, 185.0),
+            ("M2", 287.0, 242.0),
+            ("M3", 400.0, 185.0),
+            ("M4", 353.0, 242.0),
+        ] {
+            self.draw_round_button(
+                frame,
+                hovered,
+                &RoundButton {
+                    name,
+                    x,
+                    y,
+                    r: 22.0,
+                    glyph: Some((c.glyph, 12.0)),
+                },
+                c,
+            );
+        }
+    }
+
+    fn draw_round_button(
+        &self,
+        frame: &mut Frame,
+        hovered: &Option<String>,
+        btn: &RoundButton<'_>,
+        c: &PadColors,
+    ) {
+        let center = Point::new(btn.x, btn.y);
+        let circle = Path::circle(center, btn.r);
+        let pressed = self.pressed.iter().any(|b| b == btn.name);
+        let fill = if pressed {
+            c.accent
+        } else if hovered.as_deref() == Some(btn.name) {
+            theme::mix(c.cap, Color::WHITE, 0.08)
+        } else {
+            c.cap
+        };
+        frame.fill(&circle, fill);
+        frame.stroke(
+            &circle,
+            canvas::Stroke::default()
+                .with_color(c.cap_edge)
+                .with_width(1.5),
+        );
+        if self.selected.as_deref() == Some(btn.name) {
+            frame.stroke(
+                &Path::circle(center, btn.r + 3.5),
+                canvas::Stroke::default()
+                    .with_color(c.accent)
+                    .with_width(2.5),
+            );
+        }
+        if let Some((glyph_color, glyph_size)) = btn.glyph {
+            frame.fill_text(label(
+                btn.name,
+                btn.x,
+                btn.y,
+                glyph_size,
+                if pressed { c.on_accent } else { glyph_color },
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cz_are_right_of_right_stick_and_below_ab() {
+        let (cx, cy, _) = button_pos("C", PadView::Top).unwrap();
+        let (zx, zy, _) = button_pos("Z", PadView::Top).unwrap();
+        let (rsx, _, _) = button_pos("RS", PadView::Top).unwrap();
+        let (ax, ay, _) = button_pos("A", PadView::Top).unwrap();
+        let (bx, by, _) = button_pos("B", PadView::Top).unwrap();
+        assert!(cx > rsx && zx > rsx, "C/Z правее правого стика");
+        assert!(cy > ay && zy > by, "C/Z ниже A и B");
+        assert!(cx > ax && zx > bx, "C/Z правее A и B");
+    }
+
+    #[test]
+    fn all_buttons_have_a_click_zone() {
+        for (name, _) in input_engine::engine::ALL_BUTTONS {
+            let covered = button_pos(name, PadView::Top).is_some()
+                || button_pos(name, PadView::Back).is_some();
+            assert!(covered, "кнопка {name} без зоны на схеме");
+        }
+    }
+
+    #[test]
+    fn rear_buttons_only_on_back_view() {
+        for name in ["M1", "M2", "M3", "M4"] {
+            assert!(button_pos(name, PadView::Top).is_none());
+            assert!(button_pos(name, PadView::Back).is_some());
+        }
+    }
+
+    #[test]
+    fn pad_live_normalizes_axes_and_triggers() {
+        let live = LiveState {
+            buttons: vec![],
+            hat: "up".into(),
+            lx: 32767,
+            ly: -32768,
+            rx: 0,
+            ry: 16384,
+            lt: 255,
+            rt: 0,
+            gyro: [0.0; 3],
+            accel: [0.0; 3],
+            battery: None,
+            active_layer: "base".into(),
+            timestamp_ms: 0,
+        };
+        let pl = PadLive::from_live(&live);
+        assert!((pl.lx - 1.0).abs() < 0.001);
+        assert!((pl.ly + 1.0).abs() < 0.001);
+        assert!((pl.ry - 0.5).abs() < 0.001);
+        assert!((pl.lt - 1.0).abs() < 0.001);
+        assert_eq!(pl.rt, 0.0);
     }
 }
