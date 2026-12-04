@@ -1,0 +1,705 @@
+//! Пошаговые операции с конфигом устройства (аудит 2026-12-04, P3).
+//!
+//! Раньше чтение/запись блоба блокировали цикл сессии на секунды — ввод
+//! в игре замерзал. Теперь операция — машина состояний: каждый кадр сессии
+//! вызывает `tick` (отправка пакета/проверка дедлайна) и `feed` (разбор
+//! пришедших репортов), а входные репорты продолжают идти в виртуальный
+//! пад между пакетами конфига. Safety-модель фазы 5 сохранена полностью:
+//! бэкап → запись → read-back → проверяемый откат.
+//!
+//! Чистая логика поверх trait ConfigIo: тестируется на mock без железа.
+
+use crate::ipc::DeviceConfigOp;
+use flydigi_proto::config::{
+    parse_config, parse_led_config, read_config_request, serialize_led_write_blob, write_ack,
+    ConfigReader, ConfigWriteSession,
+};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// Сколько ждать пакеты конфига в одном запросе.
+pub const READ_TIMEOUT: Duration = Duration::from_millis(1200);
+/// Сколько ждать ACK на один пакет записи (потеря ACK — штатная ситуация).
+pub const ACK_TIMEOUT: Duration = Duration::from_millis(800);
+/// Пауза перед повторным запросом чтения.
+pub const SETTLE: Duration = Duration::from_millis(300);
+/// Осушение очереди hidraw перед запросом/после потерянного ACK.
+pub const DRAIN: Duration = Duration::from_millis(30);
+const MAX_READ_ATTEMPTS: u8 = 3;
+
+/// Транспорт записи: реализован HidRaw, в тестах — mock.
+pub trait ConfigIo {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize>;
+}
+
+impl ConfigIo for platform::linux::HidRaw {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        platform::linux::HidRaw::write(self, data)
+    }
+}
+
+/// Что делаем в текущей фазе операции.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// ReadLed/ReadDevice: просто чтение и сводка.
+    ReadInfo,
+    /// SetLed*: чтение текущего блоба (бэкап).
+    ReadBackup,
+    /// SetLed*: запись нового блоба.
+    WriteNew,
+    /// SetLed*: read-back записанного.
+    ReadBack,
+    /// Откат: запись бэкапа.
+    RollbackWrite,
+    /// Откат: read-back бэкапа.
+    RollbackRead,
+}
+
+impl Phase {
+    fn is_write(self) -> bool {
+        matches!(self, Phase::WriteNew | Phase::RollbackWrite)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Drain,
+    Settle,
+    Read,
+    Write,
+}
+
+pub struct DeviceOpRunner {
+    op: DeviceConfigOp,
+    led: bool,
+    phase: Phase,
+    stage: Stage,
+    deadline: Instant,
+    attempt: u8,
+    reader: ConfigReader,
+    session: Option<ConfigWriteSession>,
+    acked: bool,
+    backup: Vec<u8>,
+    new_blob: Vec<u8>,
+    write_blob: Vec<u8>,
+    backup_dir: PathBuf,
+    result: Option<Result<String, String>>,
+}
+
+impl DeviceOpRunner {
+    pub fn new(op: DeviceConfigOp, now: Instant) -> Self {
+        let led = !matches!(op, DeviceConfigOp::ReadDevice);
+        let phase = if matches!(op, DeviceConfigOp::ReadLed | DeviceConfigOp::ReadDevice) {
+            Phase::ReadInfo
+        } else {
+            Phase::ReadBackup
+        };
+        Self {
+            op,
+            led,
+            phase,
+            stage: Stage::Drain,
+            deadline: now + DRAIN,
+            attempt: 0,
+            reader: ConfigReader::new(led),
+            session: None,
+            acked: false,
+            backup: Vec::new(),
+            new_blob: Vec::new(),
+            write_blob: Vec::new(),
+            backup_dir: default_backup_dir(),
+            result: None,
+        }
+    }
+
+    /// Каталог бэкапов (в тестах — временный).
+    #[cfg(test)]
+    pub fn with_backup_dir(mut self, dir: PathBuf) -> Self {
+        self.backup_dir = dir;
+        self
+    }
+
+    pub fn is_led(&self) -> bool {
+        self.led
+    }
+
+    /// Скормить очередной репорт с hidraw. Во время Drain/Settle пакеты
+    /// игнорируются (осушаем очередь); входные репорты сессия продолжает
+    /// пересылать в виртуальный пад независимо от операции.
+    pub fn feed(&mut self, report: &[u8]) {
+        match self.stage {
+            Stage::Read => {
+                self.reader.feed(report, self.led);
+            }
+            Stage::Write => {
+                if let Some(ack) = write_ack(report, self.led) {
+                    if let Some(session) = self.session.as_mut() {
+                        if session.on_ack(ack) {
+                            self.acked = true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Шаг операции: отправить пакет/запрос, проверить дедлайны.
+    /// Some(result) — операция завершена (успех-сводка или ошибка).
+    pub fn tick(&mut self, io: &mut impl ConfigIo, now: Instant) -> Option<Result<String, String>> {
+        if self.result.is_some() {
+            return self.result.take();
+        }
+        match self.stage {
+            Stage::Drain | Stage::Settle => {
+                if now < self.deadline {
+                    return None;
+                }
+                if self.phase.is_write() {
+                    self.begin_or_resume_write(io, now);
+                } else {
+                    self.begin_read(io, now);
+                }
+            }
+            Stage::Read => {
+                if self.reader.is_finished() {
+                    let blob = self.reader.data().expect("ридер завершён").to_vec();
+                    self.on_read_done(blob, now);
+                } else if now >= self.deadline {
+                    self.attempt += 1;
+                    if self.attempt >= MAX_READ_ATTEMPTS {
+                        let msg = "устройство не прислало все пакеты конфига за 3 попытки";
+                        match self.phase {
+                            Phase::ReadBack => {
+                                self.fail(format!("LED записан, но read-back не удался: {msg}"))
+                            }
+                            Phase::RollbackRead => {
+                                self.fail(format!("откат не подтверждён чтением: {msg}"))
+                            }
+                            _ => self.fail(msg.to_string()),
+                        }
+                    } else {
+                        tracing::warn!(
+                            attempt = self.attempt,
+                            phase = ?self.phase,
+                            "чтение конфига не собралось, повтор запроса после паузы"
+                        );
+                        self.stage = Stage::Settle;
+                        self.deadline = now + SETTLE;
+                    }
+                }
+            }
+            Stage::Write => {
+                let finished = self
+                    .session
+                    .as_ref()
+                    .map(|s| s.is_finished())
+                    .unwrap_or(true);
+                if finished {
+                    self.on_write_done(now);
+                    return self.result.take();
+                }
+                if self.acked {
+                    self.acked = false;
+                    self.send_current_packet(io, now);
+                } else if now >= self.deadline {
+                    let session = self.session.as_mut().expect("сессия записи есть");
+                    // Последний пакет устройство штатно не подтверждает —
+                    // решение принимает read-back.
+                    if session.index() + 1 >= session.parcel_count() {
+                        tracing::info!(
+                            "последний пакет не подтверждён (штатно), проверяю read-back"
+                        );
+                        self.on_write_done(now);
+                        return self.result.take();
+                    }
+                    if session.on_timeout() {
+                        self.send_current_packet(io, now);
+                    } else {
+                        // ACK потерян после повторов: пропускаем пакет,
+                        // продолжаем запись; совпадение проверит read-back.
+                        tracing::warn!(
+                            packet = session.index() + 1,
+                            total = session.parcel_count(),
+                            "ACK не пришёл после повторов — пропускаю пакет, проверю read-back"
+                        );
+                        session.skip_unacked();
+                        self.stage = Stage::Drain;
+                        self.deadline = now + DRAIN;
+                    }
+                }
+            }
+        }
+        self.result.take()
+    }
+
+    fn begin_read(&mut self, io: &mut impl ConfigIo, now: Instant) {
+        if let Err(e) = io.write(&read_config_request(self.led, 0)) {
+            self.fail(format!("не удалось отправить запрос чтения конфига: {e}"));
+            return;
+        }
+        self.reader.reset();
+        self.stage = Stage::Read;
+        self.deadline = now + READ_TIMEOUT;
+    }
+
+    fn begin_or_resume_write(&mut self, io: &mut impl ConfigIo, now: Instant) {
+        if self.session.is_none() {
+            self.session = Some(ConfigWriteSession::new(&self.write_blob, 0, self.led));
+        }
+        self.acked = false;
+        self.send_current_packet(io, now);
+    }
+
+    fn send_current_packet(&mut self, io: &mut impl ConfigIo, now: Instant) {
+        let packet = self.session.as_ref().and_then(|s| s.next_packet().copied());
+        let Some(packet) = packet else {
+            self.on_write_done(now);
+            return;
+        };
+        if let Err(e) = io.write(&packet) {
+            tracing::warn!(error = %e, "запись пакета конфига не удалась, проверяю read-back");
+            // Как и при потерянных ACK: фактическое состояние решает
+            // read-back; при несовпадении будет откат.
+            match self.phase {
+                Phase::WriteNew => {
+                    self.phase = Phase::ReadBack;
+                    self.attempt = 0;
+                    self.session = None;
+                    self.stage = Stage::Drain;
+                    self.deadline = now + DRAIN;
+                }
+                _ => {
+                    self.phase = Phase::RollbackRead;
+                    self.attempt = 0;
+                    self.session = None;
+                    self.stage = Stage::Drain;
+                    self.deadline = now + DRAIN;
+                }
+            }
+            return;
+        }
+        self.stage = Stage::Write;
+        self.deadline = now + ACK_TIMEOUT;
+    }
+
+    fn on_read_done(&mut self, blob: Vec<u8>, now: Instant) {
+        match self.phase {
+            Phase::ReadInfo => {
+                let summary = if self.led {
+                    parse_led_config(&blob).map(|cfg| led_summary(&cfg, blob.len()))
+                } else {
+                    parse_config(&blob).map(|cfg| device_summary(&cfg))
+                };
+                self.result = Some(summary);
+            }
+            Phase::ReadBackup => {
+                self.backup = blob;
+                let prepared = (|| -> Result<Vec<u8>, String> {
+                    let mut cfg = parse_led_config(&self.backup)?;
+                    match &self.op {
+                        DeviceConfigOp::SetLedSteady { rgb, brightness } => {
+                            cfg.set_steady(*rgb, brightness.unwrap_or(cfg.light_scale));
+                        }
+                        DeviceConfigOp::SetLedStreamlined { speed, brightness } => {
+                            cfg.set_streamlined(*speed, brightness.unwrap_or(cfg.light_scale));
+                        }
+                        _ => return Err("внутренняя ошибка: фаза бэкапа у read-операции".into()),
+                    }
+                    Ok(serialize_led_write_blob(&cfg))
+                })();
+                match prepared {
+                    Ok(new_blob) => {
+                        let path = self.backup_path();
+                        if let Err(e) = std::fs::create_dir_all(&self.backup_dir)
+                            .and_then(|_| std::fs::write(&path, &self.backup))
+                        {
+                            self.fail(format!(
+                                "не удалось сохранить бэкап LED {}: {e}",
+                                path.display()
+                            ));
+                            return;
+                        }
+                        tracing::info!(path = %path.display(), bytes = self.backup.len(), "бэкап LED перед записью");
+                        self.new_blob = new_blob.clone();
+                        self.write_blob = new_blob;
+                        self.phase = Phase::WriteNew;
+                        self.session = None;
+                        self.attempt = 0;
+                        self.stage = Stage::Drain;
+                        self.deadline = now + DRAIN;
+                    }
+                    Err(e) => self.fail(format!("разбор LED-конфига не удался: {e}")),
+                }
+            }
+            Phase::ReadBack => {
+                if config_blobs_match(&self.new_blob, &blob) {
+                    self.result =
+                        Some(parse_led_config(&blob).map(|cfg| led_summary(&cfg, blob.len())));
+                } else {
+                    tracing::warn!("read-back LED не совпал, откат к бэкапу");
+                    self.write_blob = self.backup.clone();
+                    self.phase = Phase::RollbackWrite;
+                    self.session = None;
+                    self.attempt = 0;
+                    self.stage = Stage::Drain;
+                    self.deadline = now + DRAIN;
+                }
+            }
+            Phase::RollbackRead => {
+                if config_blobs_match(&self.backup, &blob) {
+                    tracing::info!("откат LED подтверждён read-back");
+                    self.fail(
+                        "read-back не совпал с записанным LED-блобом; выполнен проверенный откат к бэкапу"
+                            .to_string(),
+                    );
+                } else {
+                    self.fail(
+                        "read-back не совпал с записанным LED-блобом; откат не подтверждён: read-back после отката не совпал с бэкапом"
+                            .to_string(),
+                    );
+                }
+            }
+            _ => self.fail("внутренняя ошибка: неожиданная фаза чтения".into()),
+        }
+    }
+
+    fn on_write_done(&mut self, now: Instant) {
+        match self.phase {
+            Phase::WriteNew => {
+                self.phase = Phase::ReadBack;
+            }
+            Phase::RollbackWrite => {
+                self.phase = Phase::RollbackRead;
+            }
+            _ => {
+                self.fail("внутренняя ошибка: неожиданная фаза записи".into());
+                return;
+            }
+        }
+        self.session = None;
+        self.attempt = 0;
+        self.stage = Stage::Drain;
+        self.deadline = now + DRAIN;
+    }
+
+    fn fail(&mut self, msg: String) {
+        self.result = Some(Err(msg));
+    }
+
+    fn backup_path(&self) -> PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        self.backup_dir.join(format!("led-{stamp}.bin"))
+    }
+}
+
+fn default_backup_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("flystation")
+        .join("device-backups")
+}
+
+/// Сравнение записанного блоба с read-back: общий префикс обязан
+/// совпасть, хвосты за его пределами — быть нулевыми.
+pub fn config_blobs_match(written: &[u8], readback: &[u8]) -> bool {
+    let n = written.len().min(readback.len());
+    written[..n] == readback[..n]
+        && written[n..].iter().all(|b| *b == 0)
+        && readback[n..].iter().all(|b| *b == 0)
+}
+
+pub fn led_summary(cfg: &flydigi_proto::config::LedConfig, bytes: usize) -> String {
+    let colors: Vec<String> = cfg
+        .units
+        .iter()
+        .enumerate()
+        .filter(|(_, u)| **u != [0, 0, 0])
+        .take(12)
+        .map(|(i, u)| format!("#{i}: {:02X}{:02X}{:02X}", u[0], u[1], u[2]))
+        .collect();
+    format!(
+        "LED-конфиг устройства ({bytes} байт)\nверсия: {}.{}\nрежим (mode): {}\nяркость (light_scale): {}\nrgb_num: {}\nloop: {}..={}, время {}\nнечёрные юниты: {}",
+        cfg.version[0],
+        cfg.version[1],
+        cfg.mode,
+        cfg.light_scale,
+        cfg.rgb_num,
+        cfg.loop_start,
+        cfg.loop_end,
+        cfg.loop_time,
+        if colors.is_empty() {
+            "нет".to_string()
+        } else {
+            colors.join(", ")
+        }
+    )
+}
+
+pub fn device_summary(cfg: &flydigi_proto::config::DeviceConfig) -> String {
+    format!(
+        "Основной конфиг устройства\nверсия: {}.{}\nдлина пакета: {}\nбазовый LED: режим {}, период {}, яркость {}, цвета {:02X?} и {:02X?}\nкривые: левый стик {:?}; правый стик {:?}; LT {:?}; RT {:?}\nmotion устройства: {:?}\nмоторы: {:?}\nхвост макросов: {} байт",
+        cfg.version[0],
+        cfg.version[1],
+        cfg.package_length,
+        cfg.led.mode,
+        cfg.led.period,
+        cfg.led.light,
+        cfg.led.color0,
+        cfg.led.color1,
+        cfg.left_curve,
+        cfg.right_curve,
+        cfg.left_trigger_curve,
+        cfg.right_trigger_curve,
+        cfg.motion,
+        cfg.motor,
+        cfg.macro_tail.len()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flydigi_proto::config::{serialize_led_write_blob, LED_BLOB_LEN};
+
+    #[derive(Default)]
+    struct MockIo {
+        written: Vec<Vec<u8>>,
+    }
+
+    impl ConfigIo for MockIo {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.written.push(data.to_vec());
+            Ok(data.len())
+        }
+    }
+
+    fn steady_blob(rgb: [u8; 3]) -> Vec<u8> {
+        let mut cfg = parse_led_config(&vec![0u8; LED_BLOB_LEN]).unwrap();
+        cfg.set_steady(rgb, 100);
+        serialize_led_write_blob(&cfg)
+    }
+
+    fn read_packets(blob: &[u8], led: bool) -> Vec<[u8; 32]> {
+        let cmd = if led { 229 } else { 235 };
+        blob.chunks(10)
+            .enumerate()
+            .map(|(i, chunk)| {
+                let mut p = [0u8; 32];
+                p[0] = 0x04;
+                p[1] = 0xFF;
+                p[2] = 0xF0;
+                p[3] = i as u8;
+                p[5..5 + chunk.len()].copy_from_slice(chunk);
+                p[15] = cmd;
+                p
+            })
+            .collect()
+    }
+
+    fn ack_packet(idx: u8) -> [u8; 32] {
+        let mut p = [0u8; 32];
+        p[0] = 0x04;
+        p[1] = 0xFF;
+        p[3] = idx;
+        p[15] = 231; // CMD_WRITE_LED_CONFIG
+        p
+    }
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "flystation-op-test-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Прокрутить Drain/Settle до отправки запроса/пакета.
+    fn advance(io: &mut MockIo, r: &mut DeviceOpRunner, now: &mut Instant) {
+        *now += DRAIN + Duration::from_millis(1);
+        assert!(r.tick(io, *now).is_none());
+    }
+
+    #[test]
+    fn read_led_success() {
+        let now = Instant::now();
+        let mut r = DeviceOpRunner::new(DeviceConfigOp::ReadLed, now);
+        let mut io = MockIo::default();
+        let mut t = now;
+        advance(&mut io, &mut r, &mut t);
+        assert_eq!(io.written.len(), 1);
+        assert_eq!(io.written[0][1], 229);
+        for p in read_packets(&steady_blob([0, 0, 255]), true) {
+            r.feed(&p);
+        }
+        let res = r.tick(&mut io, t).unwrap().unwrap();
+        assert!(res.contains("LED-конфиг устройства"));
+        assert!(res.contains("0000FF"));
+    }
+
+    #[test]
+    fn read_retries_then_fails() {
+        let now = Instant::now();
+        let mut r = DeviceOpRunner::new(DeviceConfigOp::ReadLed, now);
+        let mut io = MockIo::default();
+        let mut t = now;
+        for attempt in 0..3 {
+            advance(&mut io, &mut r, &mut t);
+            // Пакеты не приходят — таймаут чтения.
+            t += READ_TIMEOUT + Duration::from_millis(1);
+            let res = r.tick(&mut io, t);
+            if attempt < 2 {
+                assert!(res.is_none());
+                t += SETTLE; // Settle выдерживаем в advance
+            } else {
+                assert!(res.unwrap().unwrap_err().contains("за 3 попытки"));
+            }
+        }
+        assert_eq!(io.written.len(), 3);
+    }
+
+    /// Прокрутить запись блоба с ACK на каждый пакет.
+    fn drive_write(io: &mut MockIo, r: &mut DeviceOpRunner, t: &mut Instant) {
+        advance(io, r, t); // заголовок
+        let mut idx: u8 = 255; // ACK заголовка
+        loop {
+            r.feed(&ack_packet(idx));
+            *t += Duration::from_millis(1);
+            if r.tick(io, *t).is_some() {
+                panic!("запись не должна завершиться ошибкой");
+            }
+            // Если сессия завершилась, tick перевёл в Drain read-back.
+            if r.stage != Stage::Write {
+                break;
+            }
+            idx = r.session.as_ref().unwrap().index() as u8;
+        }
+    }
+
+    #[test]
+    fn set_led_steady_full_cycle_with_backup_and_readback() {
+        let dir = tmp_dir("steady");
+        let now = Instant::now();
+        let mut r = DeviceOpRunner::new(
+            DeviceConfigOp::SetLedSteady {
+                rgb: [255, 0, 0],
+                brightness: Some(100),
+            },
+            now,
+        )
+        .with_backup_dir(dir.clone());
+        let mut io = MockIo::default();
+        let mut t = now;
+        // Чтение бэкапа.
+        advance(&mut io, &mut r, &mut t);
+        let backup_blob = steady_blob([0, 0, 255]);
+        for p in read_packets(&backup_blob, true) {
+            r.feed(&p);
+        }
+        assert!(r.tick(&mut io, t).is_none());
+        assert_eq!(r.phase, Phase::WriteNew);
+        assert!(std::fs::read_dir(&dir).unwrap().count() >= 1);
+        // Запись нового блоба.
+        drive_write(&mut io, &mut r, &mut t);
+        assert_eq!(r.phase, Phase::ReadBack);
+        // Read-back совпадает.
+        advance(&mut io, &mut r, &mut t);
+        let expected = steady_blob([255, 0, 0]);
+        for p in read_packets(&expected, true) {
+            r.feed(&p);
+        }
+        let res = r.tick(&mut io, t).unwrap().unwrap();
+        assert!(res.contains("FF0000"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn readback_mismatch_rolls_back_with_verification() {
+        let dir = tmp_dir("rollback");
+        let now = Instant::now();
+        let mut r = DeviceOpRunner::new(
+            DeviceConfigOp::SetLedSteady {
+                rgb: [255, 0, 0],
+                brightness: Some(100),
+            },
+            now,
+        )
+        .with_backup_dir(dir.clone());
+        let mut io = MockIo::default();
+        let mut t = now;
+        advance(&mut io, &mut r, &mut t);
+        let backup_blob = steady_blob([0, 0, 255]);
+        for p in read_packets(&backup_blob, true) {
+            r.feed(&p);
+        }
+        r.tick(&mut io, t);
+        drive_write(&mut io, &mut r, &mut t);
+        // Read-back НЕ совпал (устройство применило не всё).
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&steady_blob([0, 255, 0]), true) {
+            r.feed(&p);
+        }
+        assert!(r.tick(&mut io, t).is_none());
+        assert_eq!(r.phase, Phase::RollbackWrite);
+        // Откат записью бэкапа.
+        drive_write(&mut io, &mut r, &mut t);
+        assert_eq!(r.phase, Phase::RollbackRead);
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&backup_blob, true) {
+            r.feed(&p);
+        }
+        let err = r.tick(&mut io, t).unwrap().unwrap_err();
+        assert!(err.contains("проверенный откат"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn lost_ack_mid_write_skips_and_readback_decides() {
+        let dir = tmp_dir("lostack");
+        let now = Instant::now();
+        let mut r = DeviceOpRunner::new(
+            DeviceConfigOp::SetLedSteady {
+                rgb: [255, 0, 0],
+                brightness: Some(100),
+            },
+            now,
+        )
+        .with_backup_dir(dir.clone());
+        let mut io = MockIo::default();
+        let mut t = now;
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&steady_blob([0, 0, 255]), true) {
+            r.feed(&p);
+        }
+        r.tick(&mut io, t);
+        // Заголовок + первые пакеты с ACK.
+        advance(&mut io, &mut r, &mut t);
+        r.feed(&ack_packet(255));
+        t += Duration::from_millis(1);
+        r.tick(&mut io, t);
+        // Один пакет ACK не получает: 3 таймаута → пропуск → продолжение.
+        for _ in 0..3 {
+            t += ACK_TIMEOUT + Duration::from_millis(1);
+            assert!(r.tick(&mut io, t).is_none());
+        }
+        assert_eq!(r.stage, Stage::Drain);
+        // Остальные пакеты подтверждаем.
+        drive_write(&mut io, &mut r, &mut t);
+        assert_eq!(r.phase, Phase::ReadBack);
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&steady_blob([255, 0, 0]), true) {
+            r.feed(&p);
+        }
+        // Read-back совпал — потерянный ACK не считается провалом.
+        assert!(r.tick(&mut io, t).unwrap().is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

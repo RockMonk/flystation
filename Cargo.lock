@@ -1309,6 +1309,7 @@ dependencies = [
  "hidapi",
  "input-engine",
  "platform",
+ "toml",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",

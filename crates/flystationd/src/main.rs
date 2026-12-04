@@ -4,10 +4,11 @@
 //! пересылает ввод и вибрацию. При переподключении устройства — автоматически
 //! переоткрывает. Остановка — Ctrl-C / SIGTERM (systemd).
 
+mod device_op;
 mod ipc;
 mod logging;
 
-use crate::ipc::{DeviceConfigOp, IpcServer, SharedState};
+use crate::ipc::{IpcServer, SharedState};
 use input_engine::engine::Engine;
 use input_engine::profile::Profile;
 use platform::{HotplugMonitor, OutputBackend, PhysicalMouse, VirtualKeyboard, VirtualMouse};
@@ -171,6 +172,9 @@ fn run_session_inner(
     // Единый арбитр вибрации: FF/IPC/комбо микшируются, стоп одного
     // источника не гасит остальные (аудит P1).
     let mut mixer = platform::RumbleMixer::default();
+    // Операция с конфигом устройства — пошаговая машина состояний:
+    // ввод продолжает идти между пакетами конфига (аудит P3).
+    let mut device_op: Option<device_op::DeviceOpRunner> = None;
     let mut buf = [0u8; 64];
     while !shutdown.load(Ordering::SeqCst) {
         if let Some(batch) =
@@ -193,10 +197,30 @@ fn run_session_inner(
                 }
             }
         }
-        execute_device_op(&mut hid, shared_state);
+        // Берём queued-операцию конфига из IPC: один владелец hidraw —
+        // сессия; второй процесс в устройство не пишет.
+        if device_op.is_none() {
+            let queued = shared_state.lock().ok().and_then(|mut s| {
+                if s.device_op_busy {
+                    return None;
+                }
+                let op = s.pending_device_op.take()?;
+                s.device_op_busy = true;
+                s.device_op_error = None;
+                Some(op)
+            });
+            if let Some(op) = queued {
+                device_op = Some(device_op::DeviceOpRunner::new(op, Instant::now()));
+            }
+        }
         let n = hid.read_timeout(&mut buf, 5)?;
         if n > 0 {
             last_input = Instant::now();
+            // Пакеты конфига/ACK кормим раннеру; входные репорты ниже
+            // продолжают идти в виртуальный пад даже во время операции.
+            if let Some(runner) = device_op.as_mut() {
+                runner.feed(&buf[..n]);
+            }
             if let Some(mut s) = flydigi_proto::v1::parse_input(&buf[..n]) {
                 s.timestamp_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -310,6 +334,34 @@ fn run_session_inner(
         } else if last_input.elapsed() > STALL_TIMEOUT {
             anyhow::bail!("поток ввода завис: нет входных репортов дольше {STALL_TIMEOUT:?}");
         }
+        // Шаг операции с конфигом: отправка пакетов/проверка дедлайнов.
+        if let Some(runner) = device_op.as_mut() {
+            if let Some(result) = runner.tick(&mut hid, Instant::now()) {
+                let is_led = runner.is_led();
+                device_op = None;
+                if let Ok(mut s) = shared_state.lock() {
+                    s.device_op_busy = false;
+                    match result {
+                        Ok(summary) => {
+                            if is_led {
+                                s.led_summary = Some(summary);
+                            } else {
+                                s.device_summary = Some(summary);
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "операция с конфигом устройства не удалась");
+                            s.device_op_error = Some(e);
+                            if is_led {
+                                s.led_summary = None;
+                            } else {
+                                s.device_summary = None;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // IPC-rumble от CLI/UI: ставим в микшер с дедлайном; стоп по
         // истечении срока делает микшер, а не отдельный пакет.
         let pending_rumble = shared_state
@@ -373,380 +425,6 @@ fn run_session_inner(
         }
     }
     Ok(())
-}
-
-/// Сколько ждать пакеты конфига в одном запросе. Устройство отвечает
-/// за десятки миллисекунд; 5 с давали долгие зависания GUI при сбое.
-#[cfg(target_os = "linux")]
-const CONFIG_READ_TIMEOUT: Duration = Duration::from_millis(1200);
-
-/// Сколько ждать ACK на один пакет записи. Потеря ACK — штатная ситуация
-/// (устройство уже применило пакет), поэтому ждём недолго и проверяем read-back.
-#[cfg(target_os = "linux")]
-const CONFIG_WRITE_ACK_TIMEOUT: Duration = Duration::from_millis(800);
-
-/// Пауза перед чтением конфига после записи/сбоя: устройству нужно время
-/// завершить обработку, а очереди hidraw — отдать накопившиеся отчёты.
-#[cfg(target_os = "linux")]
-const CONFIG_SETTLE: Duration = Duration::from_millis(300);
-
-/// Вычитывает накопившиеся отчёты (поток ввода и хвосты прошлых команд),
-/// чтобы ConfigReader не разбирал устаревшие пакеты.
-#[cfg(target_os = "linux")]
-fn drain_hid(hid: &mut platform::linux::HidRaw, budget: Duration) {
-    let deadline = Instant::now() + budget;
-    let mut buf = [0u8; 64];
-    while Instant::now() < deadline {
-        match hid.read_timeout(&mut buf, 5) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-    }
-}
-
-/// Чтение блоба конфига с hidraw сессии (команды 235/229).
-/// Устройство игнорирует запрос сразу после предыдущей передачи,
-/// поэтому при неудаче — пауза 300 мс и повтор, до 3 попыток (как в CLI).
-#[cfg(target_os = "linux")]
-fn read_blob_from_hid(
-    hid: &mut platform::linux::HidRaw,
-    led: bool,
-    config_id: u8,
-) -> anyhow::Result<Vec<u8>> {
-    use flydigi_proto::config::{read_config_request, ConfigReader};
-    drain_hid(hid, Duration::from_millis(30));
-    for attempt in 0..3 {
-        if attempt > 0 {
-            std::thread::sleep(CONFIG_SETTLE);
-        }
-        hid.write(&read_config_request(led, config_id))?;
-        let mut reader = ConfigReader::new(led);
-        let deadline = Instant::now() + CONFIG_READ_TIMEOUT;
-        let mut buf = [0u8; 64];
-        while Instant::now() < deadline {
-            let n = hid.read_timeout(&mut buf, 100)?;
-            if n == 0 {
-                continue;
-            }
-            reader.feed(&buf[..n], led);
-            if reader.is_finished() {
-                break;
-            }
-        }
-        if let Some(data) = reader.data() {
-            return Ok(data.to_vec());
-        }
-        tracing::warn!(attempt, led, "чтение конфига не собралось, повтор запроса");
-    }
-    anyhow::bail!("устройство не прислало все пакеты конфига за 3 попытки")
-}
-
-/// Запись блоба пакетами 234/231 с ожиданием ACK (как в CLI фазы 5).
-#[cfg(target_os = "linux")]
-fn write_blob_to_hid(
-    hid: &mut platform::linux::HidRaw,
-    data: &[u8],
-    config_id: u8,
-    led: bool,
-) -> anyhow::Result<()> {
-    use flydigi_proto::config::{write_ack, ConfigWriteSession};
-    let mut session = ConfigWriteSession::new(data, config_id, led);
-    let mut buf = [0u8; 64];
-    while !session.is_finished() {
-        let packet = *session
-            .next_packet()
-            .expect("пакет есть, пока сессия не завершена");
-        hid.write(&packet)?;
-        let deadline = Instant::now() + CONFIG_WRITE_ACK_TIMEOUT;
-        let mut acked = false;
-        while Instant::now() < deadline {
-            let n = hid.read_timeout(&mut buf, 100)?;
-            if n == 0 {
-                continue;
-            }
-            if let Some(ack) = write_ack(&buf[..n], led) {
-                if session.on_ack(ack) {
-                    acked = true;
-                    break;
-                }
-            }
-        }
-        if !acked {
-            // Последний пакет LED устройство не подтверждает штатно, хотя
-            // применяет; повторять его три раза бессмысленно — решение
-            // принимает read-back в apply_led_safely.
-            if session.index() + 1 >= session.parcel_count() {
-                tracing::info!("последний пакет LED не подтверждён (штатно), проверяю read-back");
-                return Ok(());
-            }
-            if !session.on_timeout() {
-                // ACK может потеряться, хотя пакет применён. Не обрываем
-                // запись: шлём остальные пакеты, а совпадение проверяем
-                // read-back — при расхождении apply_led_safely откатит бэкап.
-                tracing::warn!(
-                    packet = session.index() + 1,
-                    total = session.parcel_count(),
-                    "ACK не пришёл после повторов — пропускаю пакет, проверю read-back"
-                );
-                session.skip_unacked();
-                // Выбрасываем возможные запоздавшие ACK, чтобы они не были
-                // приняты за подтверждение следующего пакета.
-                drain_hid(hid, Duration::from_millis(30));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Сравнение записанного блоба с read-back: общий префикс обязан
-/// совпасть, хвосты за его пределами — быть нулевыми (как в CLI).
-#[cfg(target_os = "linux")]
-fn config_blobs_match(written: &[u8], readback: &[u8]) -> bool {
-    let n = written.len().min(readback.len());
-    written[..n] == readback[..n]
-        && written[n..].iter().all(|b| *b == 0)
-        && readback[n..].iter().all(|b| *b == 0)
-}
-
-#[cfg(target_os = "linux")]
-fn led_backup_path() -> std::path::PathBuf {
-    let base = dirs::config_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("flystation")
-        .join("device-backups");
-    let _ = std::fs::create_dir_all(&base);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    base.join(format!("led-{stamp}.bin"))
-}
-
-/// Откат LED к бэкапу с проверкой результата чтением. Возвращает Err,
-/// если откат не подтверждён read-back: молча оставлять устройство
-/// в неизвестном состоянии нельзя.
-#[cfg(target_os = "linux")]
-fn rollback_led(hid: &mut platform::linux::HidRaw, backup: &[u8]) -> Result<(), String> {
-    if let Err(e) = write_blob_to_hid(hid, backup, 0, true) {
-        tracing::warn!(error = %e, "откат LED без ACK, проверяю read-back");
-        std::thread::sleep(CONFIG_SETTLE);
-    }
-    match read_blob_from_hid(hid, true, 0) {
-        Ok(back) if config_blobs_match(backup, &back) => {
-            tracing::info!("откат LED подтверждён read-back");
-            Ok(())
-        }
-        Ok(back) => {
-            tracing::error!(
-                expected = backup.len(),
-                actual = back.len(),
-                "read-back после отката не совпал с бэкапом"
-            );
-            Err("откат записан, но read-back не совпал с бэкапом".to_string())
-        }
-        Err(e) => Err(format!("откат не подтверждён чтением: {e}")),
-    }
-}
-
-/// Safety-запись LED (Фаза 5): бэкап в файл → запись → read-back →
-/// откат записью бэкапа при несовпадении. Потерянный ACK не считается
-/// провалом, если read-back совпал с записанным блобом: устройство
-/// часто применяет пакет, но не успевает подтвердить его.
-#[cfg(target_os = "linux")]
-fn apply_led_safely(hid: &mut platform::linux::HidRaw, new_blob: &[u8]) -> Result<Vec<u8>, String> {
-    let backup = read_blob_from_hid(hid, true, 0).map_err(|e| e.to_string())?;
-    let path = led_backup_path();
-    std::fs::write(&path, &backup)
-        .map_err(|e| format!("не удалось сохранить бэкап LED {}: {e}", path.display()))?;
-    tracing::info!(path = %path.display(), bytes = backup.len(), "бэкап LED перед записью из GUI");
-
-    if let Err(write_err) = write_blob_to_hid(hid, new_blob, 0, true) {
-        tracing::warn!(
-            error = %write_err,
-            "запись LED не подтверждена ACK, проверяю фактическое состояние"
-        );
-        std::thread::sleep(CONFIG_SETTLE);
-        match read_blob_from_hid(hid, true, 0) {
-            Ok(back) if config_blobs_match(new_blob, &back) => {
-                tracing::info!("read-back совпал: LED применён, несмотря на потерянный ACK");
-                return Ok(back);
-            }
-            Ok(_) => {
-                let rollback = rollback_led(hid, &backup);
-                return Err(match rollback {
-                    Ok(()) => format!(
-                        "запись LED не удалась ({write_err}); выполнен проверенный откат к бэкапу"
-                    ),
-                    Err(re) => {
-                        format!("запись LED не удалась ({write_err}); откат не подтверждён: {re}")
-                    }
-                });
-            }
-            Err(read_err) => {
-                let rollback = rollback_led(hid, &backup);
-                return Err(match rollback {
-                    Ok(()) => format!(
-                        "запись LED не удалась ({write_err}); read-back: {read_err}; откат подтверждён"
-                    ),
-                    Err(re) => format!(
-                        "запись LED не удалась ({write_err}); read-back: {read_err}; откат не подтверждён: {re}"
-                    ),
-                });
-            }
-        }
-    }
-
-    let readback = read_blob_from_hid(hid, true, 0)
-        .map_err(|e| format!("LED записан с ACK, но read-back не удался: {e}"))?;
-    if config_blobs_match(new_blob, &readback) {
-        return Ok(readback);
-    }
-    tracing::warn!("read-back LED не совпал, откат к бэкапу");
-    match rollback_led(hid, &backup) {
-        Ok(()) => Err(
-            "read-back не совпал с записанным LED-блобом; выполнен проверенный откат к бэкапу"
-                .to_string(),
-        ),
-        Err(e) => Err(format!(
-            "read-back не совпал с записанным LED-блобом; откат не подтверждён: {e}"
-        )),
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn led_summary(cfg: &flydigi_proto::config::LedConfig, bytes: usize) -> String {
-    let colors: Vec<String> = cfg
-        .units
-        .iter()
-        .enumerate()
-        .filter(|(_, u)| **u != [0, 0, 0])
-        .take(12)
-        .map(|(i, u)| format!("#{i}: {:02X}{:02X}{:02X}", u[0], u[1], u[2]))
-        .collect();
-    format!(
-        "LED-конфиг устройства ({bytes} байт)\nверсия: {}.{}\nрежим (mode): {}\nяркость (light_scale): {}\nrgb_num: {}\nloop: {}..={}, время {}\nнечёрные юниты: {}",
-        cfg.version[0],
-        cfg.version[1],
-        cfg.mode,
-        cfg.light_scale,
-        cfg.rgb_num,
-        cfg.loop_start,
-        cfg.loop_end,
-        cfg.loop_time,
-        if colors.is_empty() {
-            "нет".to_string()
-        } else {
-            colors.join(", ")
-        }
-    )
-}
-
-#[cfg(target_os = "linux")]
-fn device_summary(cfg: &flydigi_proto::config::DeviceConfig) -> String {
-    format!(
-        "Основной конфиг устройства\nверсия: {}.{}\nдлина пакета: {}\nбазовый LED: режим {}, период {}, яркость {}, цвета {:02X?} и {:02X?}\nкривые: левый стик {:?}; правый стик {:?}; LT {:?}; RT {:?}\nmotion устройства: {:?}\nмоторы: {:?}\nхвост макросов: {} байт",
-        cfg.version[0],
-        cfg.version[1],
-        cfg.package_length,
-        cfg.led.mode,
-        cfg.led.period,
-        cfg.led.light,
-        cfg.led.color0,
-        cfg.led.color1,
-        cfg.left_curve,
-        cfg.right_curve,
-        cfg.left_trigger_curve,
-        cfg.right_trigger_curve,
-        cfg.motion,
-        cfg.motor,
-        cfg.macro_tail.len()
-    )
-}
-
-/// Выполнение одной queued-операции конфига из IPC (этап 6.5).
-/// Операция блокирует цикл сессии на секунды — это осознанно:
-/// передача конфига и поток ввода делят один vendor-интерфейс,
-/// а чтение/запись из второго владельца HID недопустимы.
-#[cfg(target_os = "linux")]
-fn execute_device_op(hid: &mut platform::linux::HidRaw, shared_state: &Arc<Mutex<SharedState>>) {
-    let op = {
-        let Ok(mut s) = shared_state.lock() else {
-            return;
-        };
-        if s.device_op_busy {
-            return;
-        }
-        let Some(op) = s.pending_device_op.take() else {
-            return;
-        };
-        s.device_op_busy = true;
-        s.device_op_error = None;
-        op
-    };
-    let (is_led, result): (bool, Result<String, String>) = match op {
-        DeviceConfigOp::ReadLed => (
-            true,
-            read_blob_from_hid(hid, true, 0)
-                .map_err(|e| e.to_string())
-                .and_then(|blob| {
-                    flydigi_proto::config::parse_led_config(&blob)
-                        .map(|cfg| led_summary(&cfg, blob.len()))
-                }),
-        ),
-        DeviceConfigOp::ReadDevice => (
-            false,
-            read_blob_from_hid(hid, false, 0)
-                .map_err(|e| e.to_string())
-                .and_then(|blob| {
-                    flydigi_proto::config::parse_config(&blob).map(|cfg| device_summary(&cfg))
-                }),
-        ),
-        DeviceConfigOp::SetLedSteady { rgb, brightness } => (
-            true,
-            (|| {
-                let blob = read_blob_from_hid(hid, true, 0).map_err(|e| e.to_string())?;
-                let mut cfg = flydigi_proto::config::parse_led_config(&blob)?;
-                cfg.set_steady(rgb, brightness.unwrap_or(cfg.light_scale));
-                let new_blob = flydigi_proto::config::serialize_led_write_blob(&cfg);
-                let back = apply_led_safely(hid, &new_blob)?;
-                let cfg = flydigi_proto::config::parse_led_config(&back)?;
-                Ok(led_summary(&cfg, back.len()))
-            })(),
-        ),
-        DeviceConfigOp::SetLedStreamlined { speed, brightness } => (
-            true,
-            (|| {
-                let blob = read_blob_from_hid(hid, true, 0).map_err(|e| e.to_string())?;
-                let mut cfg = flydigi_proto::config::parse_led_config(&blob)?;
-                cfg.set_streamlined(speed, brightness.unwrap_or(cfg.light_scale));
-                let new_blob = flydigi_proto::config::serialize_led_write_blob(&cfg);
-                let back = apply_led_safely(hid, &new_blob)?;
-                let cfg = flydigi_proto::config::parse_led_config(&back)?;
-                Ok(led_summary(&cfg, back.len()))
-            })(),
-        ),
-    };
-    if let Ok(mut s) = shared_state.lock() {
-        s.device_op_busy = false;
-        match result {
-            Ok(summary) => {
-                if is_led {
-                    s.led_summary = Some(summary);
-                } else {
-                    s.device_summary = Some(summary);
-                }
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "операция с конфигом устройства не удалась");
-                s.device_op_error = Some(e);
-                if is_led {
-                    s.led_summary = None;
-                } else {
-                    s.device_summary = None;
-                }
-            }
-        }
-    }
 }
 
 #[cfg(target_os = "linux")]
