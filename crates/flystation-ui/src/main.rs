@@ -17,6 +17,20 @@ mod theme;
 mod widgets;
 
 fn main() -> iced::Result {
+    // Рендер на той же GPU, что и композитор. iced_wgpu без antialiasing
+    // запрашивает LowPower: на dual-GPU (RX 6800 + встройка 610M, монитор
+    // на дискретной) это выбирает встройку — каждый кадр копируется между
+    // GPU, ресайз окна на Wayland тормозит. Mailbox вместо Fifo: кадры не
+    // блокируются на vblank при синхронном Wayland-ресайзе. Env читается
+    // wgpu/iced_wgpu при создании композитора; пользовательские значения
+    // не перезаписываем. Выставлять до запуска рантайма (потоки ещё не
+    // созданы).
+    if std::env::var_os("WGPU_POWER_PREF").is_none() {
+        std::env::set_var("WGPU_POWER_PREF", "high");
+    }
+    if std::env::var_os("ICED_PRESENT_MODE").is_none() {
+        std::env::set_var("ICED_PRESENT_MODE", "mailbox");
+    }
     iced::application("FlyStation", app::update, app::view)
         .subscription(app::subscription)
         .theme(app::theme)
