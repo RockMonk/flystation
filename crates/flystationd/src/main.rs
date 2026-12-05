@@ -99,6 +99,8 @@ fn run_session(
         s.device_op_busy = false;
         s.led_summary = None;
         s.device_summary = None;
+        // Отключение устройства снимает mute вывода (защита от залипания).
+        s.output_mute_until_ms = None;
         s.frames_hz = 0;
         s.latency_p50_us = 0;
         s.latency_p95_us = 0;
@@ -169,6 +171,11 @@ fn run_session_inner(
     let mut last_live: Option<Instant> = None;
     let mut last_frame: Option<Instant> = None;
     let mut ipc_rumble_until: Option<Instant> = None;
+    // Запись макросов: переходы кнопок — в кольцевой буфер IPC;
+    // mute вывода читается из SharedState с частотой live-монитора.
+    let mut prev_buttons = flydigi_proto::state::Buttons::empty();
+    let mut muted = false;
+    let mut was_muted = false;
     // Единый арбитр вибрации: FF/IPC/комбо микшируются, стоп одного
     // источника не гасит остальные (аудит P1).
     let mut mixer = platform::RumbleMixer::default();
@@ -226,6 +233,24 @@ fn run_session_inner(
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0);
+                // Переходы кнопок — в буфер записи макросов. Замок и
+                // аллокации только на изменениях, не каждый кадр.
+                let changed = s.buttons ^ prev_buttons;
+                if !changed.is_empty() {
+                    prev_buttons = s.buttons;
+                    if let Ok(mut shared) = shared_state.lock() {
+                        for (name, flag) in input_engine::engine::ALL_BUTTONS {
+                            if changed.contains(flag) {
+                                crate::ipc::push_input_event(
+                                    &mut shared,
+                                    s.timestamp_ms,
+                                    name,
+                                    s.buttons.contains(flag),
+                                );
+                            }
+                        }
+                    }
+                }
                 if let Some(pm) = physical_mouse.as_mut() {
                     match pm.poll_delta() {
                         Ok((dx, dy)) if (dx, dy) != (0, 0) => {
@@ -251,6 +276,8 @@ fn run_session_inner(
                 {
                     last_live = Some(Instant::now());
                     if let Ok(mut shared) = shared_state.lock() {
+                        muted =
+                            crate::ipc::mute_active(shared.output_mute_until_ms, s.timestamp_ms);
                         shared.live_state = Some(flystation_ipc::LiveState {
                             buttons: input_engine::engine::ALL_BUTTONS
                                 .iter()
@@ -272,7 +299,24 @@ fn run_session_inner(
                         });
                     }
                 }
-                pad.send(&out.pad)?;
+                if muted && !was_muted {
+                    // Начало mute (запись макроса): отпускаем всё зажатое
+                    // и обнуляем пад, чтобы кнопки/клавиши не залипли
+                    // заглушёнными на время записи.
+                    let batch = engine.release_held();
+                    if let Some(kb) = keyboard.as_mut() {
+                        for ev in &batch.key_events {
+                            let _ = kb.send_key(&ev.code, false);
+                        }
+                    }
+                    if let Some(mouse) = mouse.as_mut() {
+                        for ev in &batch.mouse_events {
+                            let _ = mouse.send_button(&ev.button, false);
+                        }
+                    }
+                    pad.send(&flydigi_proto::state::DeviceState::default())?;
+                }
+                was_muted = muted;
                 if let Some(slot) = out.slot_request {
                     match crate::ipc::load_slot_profile(slot) {
                         Some(p) => {
@@ -286,33 +330,38 @@ fn run_session_inner(
                         }
                     }
                 }
-                for ev in &out.rumble_events {
-                    mixer.set_combo(
-                        platform::RumbleCommand {
-                            left: (ev.left as u16) << 8,
-                            right: (ev.right as u16) << 8,
-                            left_trigger: (ev.left_trigger as u16) << 8,
-                            right_trigger: (ev.right_trigger as u16) << 8,
-                        },
-                        Instant::now() + Duration::from_millis(ev.duration_ms),
-                    );
-                }
-                if let Some(kb) = keyboard.as_mut() {
-                    for ev in &out.key_events {
-                        if let Err(e) = kb.send_key(&ev.code, ev.pressed) {
-                            tracing::warn!(error = %e, code = %ev.code, "не удалось отправить клавишу");
+                // Mute глушит только вывод движка: ввод, буфер событий
+                // и live-монитор продолжают работать.
+                if !muted {
+                    pad.send(&out.pad)?;
+                    for ev in &out.rumble_events {
+                        mixer.set_combo(
+                            platform::RumbleCommand {
+                                left: (ev.left as u16) << 8,
+                                right: (ev.right as u16) << 8,
+                                left_trigger: (ev.left_trigger as u16) << 8,
+                                right_trigger: (ev.right_trigger as u16) << 8,
+                            },
+                            Instant::now() + Duration::from_millis(ev.duration_ms),
+                        );
+                    }
+                    if let Some(kb) = keyboard.as_mut() {
+                        for ev in &out.key_events {
+                            if let Err(e) = kb.send_key(&ev.code, ev.pressed) {
+                                tracing::warn!(error = %e, code = %ev.code, "не удалось отправить клавишу");
+                            }
                         }
                     }
-                }
-                if let Some(mouse) = mouse.as_mut() {
-                    for ev in &out.mouse_events {
-                        if let Err(e) = mouse.send_button(&ev.button, ev.pressed) {
-                            tracing::warn!(error = %e, button = %ev.button, "не удалось отправить кнопку мыши");
+                    if let Some(mouse) = mouse.as_mut() {
+                        for ev in &out.mouse_events {
+                            if let Err(e) = mouse.send_button(&ev.button, ev.pressed) {
+                                tracing::warn!(error = %e, button = %ev.button, "не удалось отправить кнопку мыши");
+                            }
                         }
-                    }
-                    if out.mouse_move != (0, 0) {
-                        if let Err(e) = mouse.move_by(out.mouse_move.0, out.mouse_move.1) {
-                            tracing::warn!(error = %e, "не удалось двигать виртуальную мышь");
+                        if out.mouse_move != (0, 0) {
+                            if let Err(e) = mouse.move_by(out.mouse_move.0, out.mouse_move.1) {
+                                tracing::warn!(error = %e, "не удалось двигать виртуальную мышь");
+                            }
                         }
                     }
                 }

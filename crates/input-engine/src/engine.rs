@@ -237,30 +237,39 @@ impl Engine {
         }
     }
 
-    /// Горячая замена профиля. Возвращает release-события для всего, что
-    /// было зажато старым профилем — вызывающий ОБЯЗАН дослать их в
-    /// виртуальные клавиатуру/мышь, иначе коды залипнут.
-    pub fn set_profile(&mut self, profile: Profile) -> ReleaseBatch {
-        let mut batch = ReleaseBatch::default();
+    /// Отпустить все зажатые клавиши/кнопки мыши без смены профиля
+    /// (mute вывода на время записи макроса). Вызывающий ОБЯЗАН дослать
+    /// release в PAL, иначе коды залипнут. Движок продолжает обрабатывать
+    /// ввод; физически зажатые кнопки после unmute не нажимаются повторно
+    /// до нового нажатия (краевая логика prev_effective).
+    pub fn release_held(&mut self) -> ReleaseBatch {
         let mut keys = Vec::new();
         let mut mouse = Vec::new();
         drain_held(&mut self.key_owners, &mut keys);
         drain_held(&mut self.mouse_owners, &mut mouse);
-        batch.key_events = keys
-            .into_iter()
-            .map(|code| KeyEvent {
-                code,
-                pressed: false,
-            })
-            .collect();
-        batch.mouse_events = mouse
-            .into_iter()
-            .map(|button| MouseEvent {
-                button,
-                pressed: false,
-            })
-            .collect();
+        ReleaseBatch {
+            key_events: keys
+                .into_iter()
+                .map(|code| KeyEvent {
+                    code,
+                    pressed: false,
+                })
+                .collect(),
+            mouse_events: mouse
+                .into_iter()
+                .map(|button| MouseEvent {
+                    button,
+                    pressed: false,
+                })
+                .collect(),
+        }
+    }
 
+    /// Горячая замена профиля. Возвращает release-события для всего, что
+    /// было зажато старым профилем — вызывающий ОБЯЗАН дослать их в
+    /// виртуальные клавиатуру/мышь, иначе коды залипнут.
+    pub fn set_profile(&mut self, profile: Profile) -> ReleaseBatch {
+        let batch = self.release_held();
         self.profile = profile;
         self.prev_buttons = Buttons::empty();
         self.toggle_latched = [false; N];
@@ -1197,6 +1206,32 @@ mod tests {
         let out = e.process(&state(Buttons::empty()), 16);
         assert!(out.key_events.is_empty());
         assert!(out.mouse_events.is_empty());
+    }
+
+    #[test]
+    fn release_held_drains_without_profile_reset() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::Key {
+                code: "KEY_R".into(),
+            },
+        );
+        let mut e = Engine::new(profile_with(map));
+        e.process(&state(Buttons::M1), 0);
+        let batch = e.release_held();
+        assert_eq!(batch.key_events.len(), 1);
+        assert_eq!(batch.key_events[0].code, "KEY_R");
+        assert!(!batch.key_events[0].pressed);
+        assert!(batch.mouse_events.is_empty());
+        // Профиль не сброшен: физическое отпускание M1 не даёт фантомных
+        // событий, а новое нажатие снова нажимает KEY_R.
+        let out = e.process(&state(Buttons::empty()), 16);
+        assert!(out.key_events.is_empty());
+        let out = e.process(&state(Buttons::M1), 32);
+        assert_eq!(out.key_events.len(), 1);
+        assert_eq!(out.key_events[0].code, "KEY_R");
+        assert!(out.key_events[0].pressed);
     }
 
     #[test]

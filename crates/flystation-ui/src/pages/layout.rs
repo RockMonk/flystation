@@ -36,7 +36,7 @@ impl ActionKindChoice {
             Self::Turbo => "Turbo",
             Self::Toggle => "Toggle",
             Self::Shift => "Shift",
-            Self::Combo => "Комбо",
+            Self::Combo => "Макрос (комбо)",
         }
     }
 
@@ -141,7 +141,7 @@ pub fn action_label(action: &Action) -> String {
         Action::Turbo { code, rate_hz } => format!("turbo {code} {rate_hz} Гц"),
         Action::Toggle { code } => format!("toggle {code}"),
         Action::Shift { layer } => format!("shift на слой {layer}"),
-        Action::Combo { name } => format!("комбо {name}"),
+        Action::Combo { name } => format!("макрос {name}"),
     }
 }
 
@@ -421,7 +421,7 @@ pub fn button_inspector<'a>(
                 );
                 col = col.push(
                     row![
-                        text("Комбо").size(13),
+                        text("Макрос").size(13),
                         pick_list(options, Some(target.clone()), LayoutMessage::TargetChanged),
                     ]
                     .spacing(8)

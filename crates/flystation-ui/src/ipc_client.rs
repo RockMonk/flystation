@@ -3,7 +3,9 @@
 //! блокирует потоки рантайма iced/tokio (аудит 2026-12-04, P2).
 //! Ожидание LED-записи — асинхронный сон, а не thread::sleep.
 
-use flystation_ipc::{DaemonStatus, DeviceInfo, LiveState, MotionSettings, Request, Response};
+use flystation_ipc::{
+    DaemonStatus, DeviceInfo, InputEvent, LiveState, MotionSettings, Request, Response,
+};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Default)]
@@ -63,6 +65,34 @@ pub async fn load_live_state() -> Result<LiveState, String> {
         Ok(resp) => Err(resp
             .error
             .unwrap_or_else(|| "живое состояние недоступно".into())),
+        Err(e) => Err(e),
+    }
+}
+
+/// События кнопок из буфера демона новее since_seq (запись макросов).
+pub async fn load_input_events(since_seq: u64) -> Result<Vec<InputEvent>, String> {
+    match req(
+        Request::GetInputEvents { since_seq },
+        Duration::from_millis(500),
+    )
+    .await
+    {
+        Ok(resp) if resp.ok => resp
+            .input_events
+            .ok_or_else(|| "демон не вернул события кнопок".to_string()),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into())),
+        Err(e) => Err(e),
+    }
+}
+
+/// Mute вывода движка на время записи макроса. Демон сам снимает mute
+/// через 10 с без продления, поэтому ошибка снятия не фатальна.
+pub async fn set_output_mute(muted: bool) -> Result<(), String> {
+    match req(Request::SetOutputMute { muted }, Duration::from_millis(500)).await {
+        Ok(resp) if resp.ok => Ok(()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "демон отклонил mute вывода".into())),
         Err(e) => Err(e),
     }
 }

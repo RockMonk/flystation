@@ -2,16 +2,63 @@
 //! Состояние демона (подключение, метрики, device info, pending rumble)
 //! хранится в SharedState и обновляется из run_session.
 
-use flystation_ipc::{DaemonStatus, DeviceInfo, MotionSettings, Request, Response};
+use flystation_ipc::{DaemonStatus, DeviceInfo, InputEvent, MotionSettings, Request, Response};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Максимальный размер одного IPC-запроса (TOML профиля помещается
-/// с большим запасом); защита от неограниченной аллокации (аудит P3).
-const MAX_REQUEST_BYTES: usize = 64 * 1024;
+/// Максимальный размер одного IPC-запроса: TOML профиля с записанным
+/// макросом (до ~4000 шагов) помещается с запасом; защита от
+/// неограниченной аллокации (аудит P3).
+const MAX_REQUEST_BYTES: usize = 256 * 1024;
+
+/// Кольцевой буфер событий кнопок для записи макросов: ~4096 переходов
+/// (минуты активной игры). UI опрашивает буфер каждые 100 мс во время
+/// записи, поэтому переполнение возможно только без записи.
+pub const INPUT_EVENT_CAP: usize = 4096;
+
+/// Mute вывода снимается сам через 10 с без продления: краш UI во время
+/// записи макроса не оставляет виртуальные устройства заглушёнными.
+pub const OUTPUT_MUTE_TTL_MS: u64 = 10_000;
+
+pub fn now_wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Mute активен, пока не истёк дедлайн (настенные часы демона).
+pub fn mute_active(until_ms: Option<u64>, now_ms: u64) -> bool {
+    until_ms.map(|t| now_ms < t).unwrap_or(false)
+}
+
+/// Записать переход кнопки в кольцевой буфер сессии. Вызывается только
+/// на изменениях (не каждый кадр) — аллокации вне горячего пути.
+pub fn push_input_event(s: &mut SharedState, timestamp_ms: u64, button: &str, pressed: bool) {
+    s.input_event_seq += 1;
+    s.input_events.push_back(InputEvent {
+        seq: s.input_event_seq,
+        timestamp_ms,
+        button: button.to_string(),
+        pressed,
+    });
+    while s.input_events.len() > INPUT_EVENT_CAP {
+        s.input_events.pop_front();
+    }
+}
+
+/// События буфера новее since_seq, в порядке возникновения.
+fn events_since(s: &SharedState, since_seq: u64) -> Vec<InputEvent> {
+    s.input_events
+        .iter()
+        .filter(|e| e.seq > since_seq)
+        .cloned()
+        .collect()
+}
 
 /// read_line с лимитом размера: строка длиннее cap — ошибка, а не
 /// неограниченный рост буфера.
@@ -99,6 +146,11 @@ pub struct SharedState {
     pub device_summary: Option<String>,
     pub device_op_error: Option<String>,
     pub device_op_busy: bool,
+    /// Кольцевой буфер переходов кнопок (запись макросов) и счётчик seq.
+    pub input_events: VecDeque<InputEvent>,
+    pub input_event_seq: u64,
+    /// Дедлайн mute вывода (настенные мс); None — вывод активен.
+    pub output_mute_until_ms: Option<u64>,
 }
 
 pub struct IpcServer {
@@ -392,6 +444,21 @@ impl IpcServer {
                     ),
                 }
             }
+            Request::GetInputEvents { since_seq } => match self.state.lock() {
+                Ok(s) => Response::input_events(events_since(&s, since_seq)),
+                Err(_) => Response::error("IPC-состояние недоступно"),
+            },
+            Request::SetOutputMute { muted } => match self.state.lock() {
+                Ok(mut s) => {
+                    s.output_mute_until_ms = if muted {
+                        Some(now_wall_ms() + OUTPUT_MUTE_TTL_MS)
+                    } else {
+                        None
+                    };
+                    Response::ok()
+                }
+                Err(_) => Response::error("IPC-состояние недоступно"),
+            },
             Request::GetMotionSettings => match self.current_profile() {
                 Ok(profile) => Response::motion_settings(MotionSettings::from(&profile)),
                 Err(e) => Response::error(e),
@@ -676,5 +743,34 @@ mod tests {
         // Строка без newline длиннее лимита — ошибка, не рост буфера.
         writer.write_all(&vec![b'x'; 2048]).unwrap();
         assert!(read_line_capped(&mut reader, 1024).is_err());
+    }
+
+    #[test]
+    fn input_event_buffer_filters_by_seq_and_caps() {
+        let mut s = SharedState::default();
+        push_input_event(&mut s, 1000, "A", true);
+        push_input_event(&mut s, 1120, "A", false);
+        push_input_event(&mut s, 1500, "B", true);
+        let all = events_since(&s, 0);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].seq, 1);
+        let tail = events_since(&s, 2);
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].button, "B");
+        assert!(events_since(&s, 3).is_empty());
+        // Кольцевой буфер: старые события вытесняются, seq растёт.
+        for i in 0..INPUT_EVENT_CAP + 10 {
+            push_input_event(&mut s, 2000 + i as u64, "X", true);
+        }
+        assert_eq!(s.input_events.len(), INPUT_EVENT_CAP);
+        assert_eq!(s.input_events.front().unwrap().seq, 14);
+        assert_eq!(s.input_event_seq, 3 + INPUT_EVENT_CAP as u64 + 10);
+    }
+
+    #[test]
+    fn mute_expires_without_refresh() {
+        assert!(!mute_active(None, 1000));
+        assert!(mute_active(Some(11_000), 10_999));
+        assert!(!mute_active(Some(11_000), 11_000));
     }
 }
