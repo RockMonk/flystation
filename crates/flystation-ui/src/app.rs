@@ -23,6 +23,7 @@ use crate::pages::motion::{self, MotionMessage};
 use crate::pages::overview;
 use crate::pages::profiles::{self, ProfilesMessage};
 use crate::pages::settings::{self as settings_page, AppSettings, SettingsMessage};
+use crate::service;
 use crate::theme;
 use crate::widgets::pad_diagram::{PadDiagram, PadLive, PadView, PAD_HEIGHT, PAD_WIDTH};
 use flystation_ipc::{DaemonStatus, DeviceInfo, InputEvent, LiveState, MotionSettings};
@@ -38,7 +39,6 @@ pub enum Page {
     Overview,
     #[default]
     Mapping,
-    Profiles,
     Device,
     Settings,
 }
@@ -102,6 +102,11 @@ pub struct FlyStation {
     daemon_starting: bool,
     daemon_autostart_done: bool,
     macro_recording: Option<MacroRecording>,
+    combo_key_capture: Option<(usize, usize)>,
+    combo_number_edit: Option<combos::NumberEdit>,
+    service_installed: bool,
+    service_busy: bool,
+    app_log_open: bool,
 }
 
 impl Default for FlyStation {
@@ -154,6 +159,11 @@ impl Default for FlyStation {
             daemon_starting: false,
             daemon_autostart_done: false,
             macro_recording: None,
+            combo_key_capture: None,
+            combo_number_edit: None,
+            service_installed: false,
+            service_busy: false,
+            app_log_open: false,
         }
     }
 }
@@ -213,6 +223,7 @@ pub enum Message {
     MacroRecordTick,
     MacroEventsLoaded(Result<Vec<InputEvent>, String>),
     MacroMuteSet(Result<(), String>),
+    ServiceOpDone(Result<String, String>),
 }
 
 pub fn theme(state: &FlyStation) -> iced::Theme {
@@ -238,10 +249,33 @@ pub fn subscription(state: &FlyStation) -> Subscription<Message> {
     // срабатывали бы как хоткеи вместо записи физической клавиши.
     let keys = if state.layout_key_capture {
         iced::event::listen_with(layout_key_event)
+    } else if state.combo_key_capture.is_some() {
+        iced::event::listen_with(combo_key_event)
     } else {
         iced::event::listen_with(hotkey_event)
     };
     Subscription::batch([timers, keys])
+}
+
+/// Запись клавиши в шаг макроса: первая нажатая клавиша становится
+/// кодом шага, Esc отменяет запись.
+fn combo_key_event(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    use iced::keyboard::key::{Code, Physical};
+    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { physical_key, .. }) = event
+    else {
+        return None;
+    };
+    if physical_key == Physical::Code(Code::Escape) {
+        return Some(Message::Combos(CombosMessage::CancelKeyCapture));
+    }
+    let code = keymap::key_code(physical_key)?;
+    Some(Message::Combos(CombosMessage::KeyCaptured(
+        code.to_string(),
+    )))
 }
 
 /// Следующая нажатая клавиша записывается в действие «Клавиша».
@@ -330,7 +364,7 @@ fn start_macro_recording(state: &mut FlyStation) -> Task<Message> {
     if !connected {
         push_toast(
             state,
-            "запись недоступна: демон не запущен или геймпад не подключён".into(),
+            "запись недоступна: сервис не запущен или геймпад не подключён".into(),
         );
         return Task::none();
     }
@@ -620,13 +654,22 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             if !state.app_settings_loaded {
                 tasks.push(load_app_settings_task());
             }
-            // Первый запуск приложения: если демон не отвечает —
+            state.service_installed = service::is_installed();
+            // Первый запуск приложения: если сервис не отвечает —
             // поднимаем его сами (один раз за сессию UI). ensure_daemon
             // сам проверяет IPC, поэтому гонка с первым snapshot безопасна.
-            if state.status.is_none() && !state.daemon_autostart_done && !state.daemon_starting {
+            if state.status.is_none()
+                && !state.daemon_autostart_done
+                && !state.daemon_starting
+                && !state.service_busy
+            {
                 state.daemon_autostart_done = true;
                 state.daemon_starting = true;
-                tasks.push(daemon_task());
+                if state.service_installed {
+                    tasks.push(Task::perform(service::start(), Message::ServiceOpDone));
+                } else {
+                    tasks.push(daemon_task());
+                }
             }
             if state.page == Page::Device && !state.device_busy {
                 if state.led_summary.is_none() {
@@ -650,6 +693,8 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         }
         Message::Navigate(page) => {
             state.layout_key_capture = false;
+            state.combo_key_capture = None;
+            state.combo_number_edit = None;
             state.page = page;
             match page {
                 Page::Mapping => {
@@ -662,27 +707,26 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     }
                     Task::batch(tasks)
                 }
-                Page::Profiles => {
-                    state.profiles_error = None;
-                    profiles_task()
-                }
                 Page::Device => Task::batch([led_task(false), device_config_task(false)]),
                 Page::Settings => {
-                    let mut tasks = Vec::new();
+                    state.service_installed = service::is_installed();
                     if !state.app_settings_loaded {
-                        tasks.push(load_app_settings_task());
+                        load_app_settings_task()
+                    } else {
+                        Task::none()
                     }
-                    if state.app_log.is_none() {
-                        tasks.push(load_log_task());
-                    }
-                    Task::batch(tasks)
                 }
-                Page::Overview => snapshot_task(),
+                Page::Overview => {
+                    state.profiles_error = None;
+                    Task::batch([snapshot_task(), profiles_task()])
+                }
             }
         }
         Message::SetPanel(panel) => {
             state.mapping_panel = panel;
             state.layout_key_capture = false;
+            state.combo_key_capture = None;
+            state.combo_number_edit = None;
             if panel == MappingPanel::Gyro && state.motion.is_none() {
                 state.motion_error = None;
                 return motion_task();
@@ -723,19 +767,46 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::StartDaemon => {
-            if state.daemon_starting {
+            if state.daemon_starting || state.service_busy {
                 return Task::none();
             }
             state.daemon_starting = true;
             state.daemon_autostart_done = true;
-            daemon_task()
+            if service::is_installed() {
+                Task::perform(service::start(), Message::ServiceOpDone)
+            } else {
+                daemon_task()
+            }
+        }
+        Message::ServiceOpDone(result) => {
+            state.service_busy = false;
+            state.daemon_starting = false;
+            state.service_installed = service::is_installed();
+            match result {
+                Ok(notice) => {
+                    push_toast(state, notice);
+                    state.draft_error = None;
+                    state.profiles_error = None;
+                    state.motion_error = None;
+                    Task::batch([
+                        snapshot_task(),
+                        motion_task(),
+                        profile_task(),
+                        profiles_task(),
+                    ])
+                }
+                Err(e) => {
+                    push_toast(state, format!("ошибка операции с сервисом: {e}"));
+                    snapshot_task()
+                }
+            }
         }
         Message::DaemonStarted(result) => {
             state.daemon_starting = false;
             match result {
                 Ok(spawned) => {
                     if spawned {
-                        push_toast(state, "демон запущен".into());
+                        push_toast(state, "сервис запущен".into());
                     }
                     state.draft_error = None;
                     state.profiles_error = None;
@@ -748,7 +819,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     ])
                 }
                 Err(e) => {
-                    push_toast(state, format!("не удалось запустить демон: {e}"));
+                    push_toast(state, format!("не удалось запустить сервис: {e}"));
                     snapshot_task()
                 }
             }
@@ -910,7 +981,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     sync_motion_from_draft(state);
                     push_toast(state, format!("профиль применён: {name}"));
                 }
-                Err(e) => push_toast(state, format!("демон отклонил профиль: {e}")),
+                Err(e) => push_toast(state, format!("сервис отклонил профиль: {e}")),
             }
             Task::none()
         }
@@ -992,7 +1063,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 Ok(()) => {
                     push_toast(
                         state,
-                        "LED записан: бэкап, запись и read-back выполнены демоном".into(),
+                        "LED записан: бэкап, запись и read-back выполнены сервисом".into(),
                     );
                     state.led_summary = None;
                     state.led_error = None;
@@ -1883,8 +1954,8 @@ fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<Message> {
 
 fn diagnostics_text(state: &FlyStation) -> String {
     let daemon = match &state.status {
-        Some(s) => format!("демон: pid {}, версия {}, протокол {}, uptime {} мс\nустройство: {}\nпуть: {}\nкадры: {} Гц, p50/p95/max: {}/{}/{} мкс", s.pid, s.daemon_version, s.protocol_version, s.uptime_ms, if s.device_connected { "подключено" } else { "нет" }, s.device_path.as_deref().unwrap_or("-"), s.frames_hz, s.latency_p50_us, s.latency_p95_us, s.latency_max_us),
-        None => format!("демон недоступен: {}", state.error.as_deref().unwrap_or("нет ответа")),
+        Some(s) => format!("сервис: pid {}, версия {}, протокол {}, uptime {} мс\nустройство: {}\nпуть: {}\nкадры: {} Гц, p50/p95/max: {}/{}/{} мкс", s.pid, s.daemon_version, s.protocol_version, s.uptime_ms, if s.device_connected { "подключено" } else { "нет" }, s.device_path.as_deref().unwrap_or("-"), s.frames_hz, s.latency_p50_us, s.latency_p95_us, s.latency_max_us),
+        None => format!("сервис недоступен: {}", state.error.as_deref().unwrap_or("нет ответа")),
     };
     let draft_info = match &state.draft {
         Some(d) => {
@@ -1932,6 +2003,41 @@ fn update_settings(state: &mut FlyStation, msg: SettingsMessage) -> Task<Message
             state.app_log_error = None;
             load_log_task()
         }
+        SettingsMessage::ToggleLog => {
+            state.app_log_open = !state.app_log_open;
+            if state.app_log_open && state.app_log.is_none() && state.app_log_error.is_none() {
+                return load_log_task();
+            }
+            Task::none()
+        }
+        SettingsMessage::InstallService => {
+            if state.service_busy {
+                return Task::none();
+            }
+            state.service_busy = true;
+            Task::perform(service::install(), Message::ServiceOpDone)
+        }
+        SettingsMessage::RemoveService => {
+            if state.service_busy {
+                return Task::none();
+            }
+            state.service_busy = true;
+            Task::perform(service::remove(), Message::ServiceOpDone)
+        }
+        SettingsMessage::StartService => {
+            if state.service_busy || state.daemon_starting {
+                return Task::none();
+            }
+            state.service_busy = true;
+            Task::perform(service::start(), Message::ServiceOpDone)
+        }
+        SettingsMessage::StopService => {
+            if state.service_busy {
+                return Task::none();
+            }
+            state.service_busy = true;
+            Task::perform(service::stop(), Message::ServiceOpDone)
+        }
     }
 }
 
@@ -1945,6 +2051,76 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
         CombosMessage::StartRecording => start_macro_recording(state),
         CombosMessage::StopRecording => stop_macro_recording(state),
         CombosMessage::CancelRecording => cancel_macro_recording(state),
+        CombosMessage::CaptureKey(idx, j) => {
+            state.layout_key_capture = false;
+            state.combo_key_capture = Some((idx, j));
+            Task::none()
+        }
+        CombosMessage::CancelKeyCapture => {
+            state.combo_key_capture = None;
+            Task::none()
+        }
+        CombosMessage::KeyCaptured(code) => {
+            let Some((idx, j)) = state.combo_key_capture.take() else {
+                return Task::none();
+            };
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| {
+                    if let Some(
+                        ComboStep::PressKey { code: c } | ComboStep::ReleaseKey { code: c },
+                    ) = p.combos.get_mut(idx).and_then(|c| c.steps.get_mut(j))
+                    {
+                        *c = code.clone();
+                    }
+                });
+            }
+            push_toast(state, format!("клавиша записана: {code}"));
+            Task::none()
+        }
+        CombosMessage::NumberEditStarted(target) => {
+            state.combo_number_edit = Some(combos::NumberEdit {
+                target,
+                text: String::new(),
+            });
+            iced::widget::text_input::focus(combos::number_input_id(&target))
+        }
+        CombosMessage::NumberTextChanged(text) => {
+            if let Some(edit) = &mut state.combo_number_edit {
+                edit.text = text;
+            }
+            Task::none()
+        }
+        CombosMessage::NumberSubmitted => {
+            let Some(edit) = state.combo_number_edit.take() else {
+                return Task::none();
+            };
+            let Ok(value) = edit.text.trim().parse::<u64>() else {
+                push_toast(state, "введите целое число".into());
+                return Task::none();
+            };
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| match edit.target {
+                combos::NumberTarget::Repeat(idx) => {
+                    if let Some(c) = p.combos.get_mut(idx) {
+                        c.repeat = (value.min(1000)) as u32;
+                    }
+                }
+                combos::NumberTarget::Step(idx, j) => {
+                    if let Some(step) = p.combos.get_mut(idx).and_then(|c| c.steps.get_mut(j)) {
+                        match step {
+                            ComboStep::Pause { ms } => *ms = value.min(60_000),
+                            ComboStep::Rumble { duration_ms, .. } => {
+                                *duration_ms = value.min(10_000)
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            });
+            Task::none()
+        }
         CombosMessage::AddCombo => {
             let Some(draft) = &mut state.draft else {
                 return Task::none();
@@ -1976,6 +2152,8 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
             Task::none()
         }
         CombosMessage::Delete(idx) => {
+            state.combo_key_capture = None;
+            state.combo_number_edit = None;
             let Some((name, used)) = state.draft.as_ref().and_then(|d| {
                 let p = d.current();
                 let c = p.combos.get(idx)?;
@@ -2031,6 +2209,10 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
             Task::none()
         }
         CombosMessage::RepeatChanged(idx, v) => {
+            if matches!(state.combo_number_edit.as_ref().map(|e| e.target), Some(combos::NumberTarget::Repeat(i)) if i == idx)
+            {
+                state.combo_number_edit = None;
+            }
             let Some(draft) = &mut state.draft else {
                 return Task::none();
             };
@@ -2054,6 +2236,8 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
             Task::none()
         }
         CombosMessage::DeleteStep(idx, j) => {
+            state.combo_key_capture = None;
+            state.combo_number_edit = None;
             let Some(draft) = &mut state.draft else {
                 return Task::none();
             };
@@ -2067,6 +2251,8 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
             Task::none()
         }
         CombosMessage::MoveStepUp(idx, j) => {
+            state.combo_key_capture = None;
+            state.combo_number_edit = None;
             let Some(draft) = &mut state.draft else {
                 return Task::none();
             };
@@ -2080,6 +2266,8 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
             Task::none()
         }
         CombosMessage::MoveStepDown(idx, j) => {
+            state.combo_key_capture = None;
+            state.combo_number_edit = None;
             let Some(draft) = &mut state.draft else {
                 return Task::none();
             };
@@ -2113,6 +2301,10 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
             Task::none()
         }
         CombosMessage::StepNumberChanged(idx, j, v) => {
+            if matches!(state.combo_number_edit.as_ref().map(|e| e.target), Some(combos::NumberTarget::Step(i, k)) if i == idx && k == j)
+            {
+                state.combo_number_edit = None;
+            }
             let Some(draft) = &mut state.draft else {
                 return Task::none();
             };
@@ -2409,9 +2601,9 @@ fn header(state: &FlyStation) -> Element<'_, Message> {
                     color: Some(daemon_color),
                 }),
             text(if state.status.is_some() {
-                "демон"
+                "сервис"
             } else {
-                "нет демона"
+                "нет сервиса"
             })
             .size(12)
             .style(theme::muted_style),
@@ -2467,7 +2659,7 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
     .style(theme::card_style)
     .padding(10)
     .width(Length::Fill);
-    // Низ сайдбара: кнопка запуска демона, когда он не отвечает;
+    // Низ сайдбара: кнопка запуска сервиса, когда он не отвечает;
     // при работе — тихий индикатор, при запуске — текст ожидания.
     let daemon_block: Element<'_, Message> = if state.status.is_some() {
         row![
@@ -2476,18 +2668,18 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
                 .style(move |_| iced::widget::text::Style {
                     color: Some(theme::SUCCESS),
                 }),
-            text("демон работает").size(12).style(theme::muted_style),
+            text("сервис работает").size(12).style(theme::muted_style),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
         .into()
     } else if state.daemon_starting {
-        text("запуск демона…")
+        text("запуск сервиса…")
             .size(12)
             .style(theme::muted_style)
             .into()
     } else {
-        button(text("Запустить демон").size(13))
+        button(text("Запустить сервис").size(13))
             .style(theme::primary_style)
             .padding([6, 12])
             .width(Length::Fill)
@@ -2499,8 +2691,7 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
         device_card,
         nav_button("Обзор", Page::Overview, state.page == Page::Overview),
         nav_button("Маппинг", Page::Mapping, state.page == Page::Mapping),
-        nav_button("Профили", Page::Profiles, state.page == Page::Profiles),
-        nav_button("Устройство", Page::Device, state.page == Page::Device),
+        nav_button("Подсветка", Page::Device, state.page == Page::Device),
         nav_button("Настройки", Page::Settings, state.page == Page::Settings),
         vertical_space().height(Length::Fill),
         daemon_block,
@@ -2558,6 +2749,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         view: state.layout_view,
         mapped,
         live: state.live_state.as_ref().map(PadLive::from_live),
+        interactive: true,
     };
     let pad_canvas: Element<'_, String> = canvas::Canvas::new(diagram)
         .width(Length::Fixed(PAD_WIDTH))
@@ -2686,10 +2878,14 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             }
             col.into()
         }
-        MappingPanel::Combos => {
-            combos::view(profile, state.combo_selected, recording_view.as_ref())
-                .map(Message::Combos)
-        }
+        MappingPanel::Combos => combos::view(
+            profile,
+            state.combo_selected,
+            recording_view.as_ref(),
+            state.combo_key_capture,
+            state.combo_number_edit.as_ref(),
+        )
+        .map(Message::Combos),
         MappingPanel::Bindings => {
             layout::bindings_list(profile, &layer_name, &state.layout_search).map(Message::Layout)
         }
@@ -2700,40 +2896,99 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         .width(Length::FillPortion(4))
         .height(Length::Fill);
 
-    row![left, right].spacing(12).into()
+    row![left, right].spacing(12).height(Length::Fill).into()
+}
+
+/// Обзор: пад только для просмотра (как в маппинге, без кликов)
+/// и библиотека профилей.
+fn overview_view(state: &FlyStation) -> Element<'_, Message> {
+    let pressed = state
+        .live_state
+        .as_ref()
+        .map(|s| s.buttons.clone())
+        .unwrap_or_default();
+    let layer_name = layout_layer_name(state);
+    let mapped: Vec<(String, String)> = state
+        .draft
+        .as_ref()
+        .and_then(|d| {
+            let profile = d.current();
+            profile
+                .layers
+                .iter()
+                .find(|l| l.name == layer_name)
+                .or(profile.layers.first())
+                .map(|l| {
+                    l.map
+                        .iter()
+                        .map(|(name, action)| (name.clone(), layout::action_badge(action)))
+                        .collect()
+                })
+        })
+        .unwrap_or_default();
+    let diagram = PadDiagram {
+        pressed,
+        selected: None,
+        view: state.layout_view,
+        mapped,
+        live: state.live_state.as_ref().map(PadLive::from_live),
+        interactive: false,
+    };
+    let pad_canvas: Element<'_, String> = canvas::Canvas::new(diagram)
+        .width(Length::Fixed(PAD_WIDTH))
+        .height(Length::Fixed(PAD_HEIGHT))
+        .into();
+    let pad_canvas = pad_canvas.map(|name| Message::Layout(LayoutMessage::SelectButton(name)));
+    let view_row = row![
+        app_chip(
+            "Сверху".to_string(),
+            state.layout_view == PadView::Top,
+            Message::Layout(LayoutMessage::SetView(PadView::Top)),
+        ),
+        app_chip(
+            "Сзади (M1–M4)".to_string(),
+            state.layout_view == PadView::Back,
+            Message::Layout(LayoutMessage::SetView(PadView::Back)),
+        ),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .wrap();
+    let pad = column![view_row, pad_canvas]
+        .spacing(10)
+        .align_x(Alignment::Center);
+    let mut profiles_col = column![profiles::view(
+        &state.profiles,
+        state.profile_name.as_deref(),
+        &state.new_profile_name,
+        state.confirm_delete.as_deref(),
+        &state.export_path,
+        &state.import_path,
+    )
+    .map(Message::Profiles)]
+    .spacing(8);
+    if let Some(err) = &state.profiles_error {
+        profiles_col = profiles_col.push(
+            text(format!("ошибка списка профилей: {err}"))
+                .size(13)
+                .style(theme::danger_style),
+        );
+    }
+    overview::view(
+        state.status.as_ref(),
+        state.error.as_deref(),
+        state.profile_name.as_deref(),
+        state.device_info.as_ref(),
+        pad.into(),
+        profiles_col.into(),
+    )
 }
 
 pub fn view(state: &FlyStation) -> Element<'_, Message> {
     let diagnostics = diagnostics_text(state);
     let page_content: Element<'_, Message> = match state.page {
-        Page::Overview => overview::view(
-            state.status.as_ref(),
-            state.error.as_deref(),
-            state.profile_name.as_deref(),
-            state.device_info.as_ref(),
-            state.live_state.as_ref(),
-            state.live_error.as_deref(),
-        ),
+        Page::Overview => overview_view(state),
         Page::Mapping => mapping_view(state),
-        Page::Profiles => {
-            let mut col = column![profiles::view(
-                &state.profiles,
-                state.profile_name.as_deref(),
-                &state.new_profile_name,
-                state.confirm_delete.as_deref(),
-                &state.export_path,
-                &state.import_path,
-            )
-            .map(Message::Profiles)];
-            if let Some(err) = &state.profiles_error {
-                col = col.push(
-                    text(format!("ошибка списка профилей: {err}"))
-                        .size(13)
-                        .style(theme::danger_style),
-                );
-            }
-            col.into()
-        }
         Page::Device => device::view(device::DeviceViewState {
             led_summary: state.led_summary.as_deref(),
             led_error: state.led_error.as_deref(),
@@ -2748,20 +3003,33 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
         Page::Settings => settings_page::view(
             &state.app_settings,
             diagnostics,
+            &settings_page::ServiceView {
+                installed: state.service_installed,
+                running: state.status.is_some(),
+                busy: state.service_busy || state.daemon_starting,
+            },
+            state.app_log_open,
             state.app_log.as_deref(),
             state.app_log_error.as_deref(),
         )
         .map(Message::Settings),
     };
-    let main_col = column![
-        header(state),
+    // Маппинг занимает весь viewport: скроллится только инспектор,
+    // страница не скроллится в пустоту. Остальные разделы — скролл.
+    let content: Element<'_, Message> = if state.page == Page::Mapping {
+        container(page_content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
         scrollable(page_content)
             .width(Length::Fill)
-            .height(Length::Fill),
-        status_bar(state),
-    ]
-    .spacing(10)
-    .padding([12, 16]);
+            .height(Length::Fill)
+            .into()
+    };
+    let main_col = column![header(state), content, status_bar(state)]
+        .spacing(10)
+        .padding([12, 16]);
     row![
         sidebar(state),
         main_col.width(Length::Fill).height(Length::Fill),
@@ -2776,7 +3044,7 @@ fn status_bar(state: &FlyStation) -> Element<'_, Message> {
     let draft_status = match &state.draft {
         Some(draft) => {
             if draft.is_dirty() {
-                "черновик изменён — «Применить» отправит его в демон, «Сохранить» запишет в файл"
+                "черновик изменён — «Применить» отправит его в сервис, «Сохранить» запишет в файл"
             } else {
                 "все изменения сохранены"
             }
@@ -2875,9 +3143,9 @@ mod tests {
     #[test]
     fn daemon_started_success_clears_errors_and_toasts() {
         let mut state = FlyStation {
-            draft_error: Some("демон недоступен".into()),
-            profiles_error: Some("демон недоступен".into()),
-            motion_error: Some("демон недоступен".into()),
+            draft_error: Some("сервис недоступен".into()),
+            profiles_error: Some("сервис недоступен".into()),
+            motion_error: Some("сервис недоступен".into()),
             daemon_starting: true,
             ..Default::default()
         };
@@ -2886,13 +3154,13 @@ mod tests {
         assert!(state.draft_error.is_none());
         assert!(state.profiles_error.is_none());
         assert!(state.motion_error.is_none());
-        assert!(state.toasts.iter().any(|t| t.contains("демон запущен")));
+        assert!(state.toasts.iter().any(|t| t.contains("сервис запущен")));
     }
 
     #[test]
     fn daemon_started_failure_toasts_and_keeps_errors() {
         let mut state = FlyStation {
-            draft_error: Some("демон недоступен".into()),
+            draft_error: Some("сервис недоступен".into()),
             daemon_starting: true,
             ..Default::default()
         };
@@ -2905,7 +3173,7 @@ mod tests {
         assert!(state
             .toasts
             .iter()
-            .any(|t| t.contains("не удалось запустить демон")));
+            .any(|t| t.contains("не удалось запустить сервис")));
     }
 
     fn connected_status() -> DaemonStatus {
@@ -3013,9 +3281,144 @@ mod tests {
         let mut state = recording_state();
         let _ = update(
             &mut state,
-            Message::MacroEventsLoaded(Err("демон недоступен".into())),
+            Message::MacroEventsLoaded(Err("сервис недоступен".into())),
         );
         assert!(state.macro_recording.is_none());
         assert!(state.toasts.iter().any(|t| t.contains("запись прервана")));
+    }
+
+    #[test]
+    fn combo_key_capture_writes_step_code() {
+        use input_engine::combos::ComboStep;
+        let mut state = FlyStation {
+            draft: Some(ProfileDraft::new(Profile::default())),
+            ..Default::default()
+        };
+        let _ = update(&mut state, Message::Combos(CombosMessage::AddCombo));
+        let _ = update(&mut state, Message::Combos(CombosMessage::CaptureKey(0, 0)));
+        assert_eq!(state.combo_key_capture, Some((0, 0)));
+        let _ = update(
+            &mut state,
+            Message::Combos(CombosMessage::KeyCaptured("KEY_T".into())),
+        );
+        assert!(state.combo_key_capture.is_none());
+        let draft = state.draft.as_ref().unwrap();
+        match &draft.current().combos[0].steps[0] {
+            ComboStep::PressKey { code } => assert_eq!(code, "KEY_T"),
+            other => panic!("ожидался PressKey, получен {other:?}"),
+        }
+        assert!(state.toasts.iter().any(|t| t.contains("клавиша записана")));
+    }
+
+    #[test]
+    fn number_edit_applies_and_clamps_to_engine_limits() {
+        use input_engine::combos::ComboStep;
+        let mut state = FlyStation {
+            draft: Some(ProfileDraft::new(Profile::default())),
+            ..Default::default()
+        };
+        let _ = update(&mut state, Message::Combos(CombosMessage::AddCombo));
+        // Повторы: слайдер до 100, ручной ввод до 1000 (лимит движка).
+        let _ = update(
+            &mut state,
+            Message::Combos(CombosMessage::NumberEditStarted(
+                combos::NumberTarget::Repeat(0),
+            )),
+        );
+        assert!(state.combo_number_edit.is_some());
+        let _ = update(
+            &mut state,
+            Message::Combos(CombosMessage::NumberTextChanged("5000".into())),
+        );
+        let _ = update(&mut state, Message::Combos(CombosMessage::NumberSubmitted));
+        assert!(state.combo_number_edit.is_none());
+        assert_eq!(
+            state.draft.as_ref().unwrap().current().combos[0].repeat,
+            1000
+        );
+        // Пауза: слайдер до 10000, ручной ввод до 60000.
+        let _ = update(
+            &mut state,
+            Message::Combos(CombosMessage::NumberEditStarted(
+                combos::NumberTarget::Step(0, 1),
+            )),
+        );
+        let _ = update(
+            &mut state,
+            Message::Combos(CombosMessage::NumberTextChanged("90000".into())),
+        );
+        let _ = update(&mut state, Message::Combos(CombosMessage::NumberSubmitted));
+        match &state.draft.as_ref().unwrap().current().combos[0].steps[1] {
+            ComboStep::Pause { ms } => assert_eq!(*ms, 60_000),
+            other => panic!("ожидалась пауза, получен {other:?}"),
+        }
+        // Нечисло → тост, значение не меняется.
+        let _ = update(
+            &mut state,
+            Message::Combos(CombosMessage::NumberEditStarted(
+                combos::NumberTarget::Repeat(0),
+            )),
+        );
+        let _ = update(
+            &mut state,
+            Message::Combos(CombosMessage::NumberTextChanged("abc".into())),
+        );
+        let _ = update(&mut state, Message::Combos(CombosMessage::NumberSubmitted));
+        assert_eq!(
+            state.draft.as_ref().unwrap().current().combos[0].repeat,
+            1000
+        );
+        assert!(state
+            .toasts
+            .iter()
+            .any(|t| t.contains("введите целое число")));
+    }
+
+    #[test]
+    fn log_toggle_opens_and_closes() {
+        let mut state = FlyStation::default();
+        assert!(!state.app_log_open);
+        let _ = update(&mut state, Message::Settings(SettingsMessage::ToggleLog));
+        assert!(state.app_log_open);
+        let _ = update(&mut state, Message::Settings(SettingsMessage::ToggleLog));
+        assert!(!state.app_log_open);
+    }
+
+    #[test]
+    fn service_op_done_clears_busy_and_toasts() {
+        let mut state = FlyStation {
+            service_busy: true,
+            daemon_starting: true,
+            draft_error: Some("сервис недоступен".into()),
+            ..Default::default()
+        };
+        let _ = update(
+            &mut state,
+            Message::ServiceOpDone(Ok("сервис установлен и запущен".into())),
+        );
+        assert!(!state.service_busy);
+        assert!(!state.daemon_starting);
+        assert!(state.draft_error.is_none());
+        assert!(state.toasts.iter().any(|t| t.contains("сервис установлен")));
+        let _ = update(
+            &mut state,
+            Message::ServiceOpDone(Err("systemctl недоступен".into())),
+        );
+        assert!(state
+            .toasts
+            .iter()
+            .any(|t| t.contains("ошибка операции с сервисом")));
+    }
+
+    #[test]
+    fn navigate_overview_clears_profiles_error() {
+        let mut state = FlyStation {
+            profiles_error: Some("сервис недоступен".into()),
+            page: Page::Settings,
+            ..Default::default()
+        };
+        let _ = update(&mut state, Message::Navigate(Page::Overview));
+        assert_eq!(state.page, Page::Overview);
+        assert!(state.profiles_error.is_none());
     }
 }

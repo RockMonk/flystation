@@ -178,7 +178,7 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
         );
     } else {
         led = led.push(
-            text("Запись безопасна: демон снимает бэкап, проверяет read-back и откатывает при несовпадении.")
+            text("Запись безопасна: сервис снимает бэкап, проверяет read-back и откатывает при несовпадении.")
                 .size(12)
                 .style(theme::muted_style),
         );
