@@ -10,6 +10,7 @@ mod daemon_launch;
 mod draft;
 mod ipc_client;
 mod keymap;
+mod macro_recorder;
 mod pages;
 mod theme;
 mod widgets;

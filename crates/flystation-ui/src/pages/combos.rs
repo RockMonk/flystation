@@ -1,6 +1,7 @@
-//! Панель «Комбо» в маппинге (UI 2.0): редактор комбо/макросов
-//! движка поверх `ProfileDraft`. Шаги — press/release кнопки,
-//! клавиши и мыши, pause, rumble и break; repeat 0 — бесконечно.
+//! Панель «Макросы» в маппинге (UI 2.0): запись макросов с геймпада
+//! (кнопка «Записать макрос» → «Остановить запись») и редактор
+//! комбо/макросов движка поверх `ProfileDraft`. Шаги — press/release
+//! кнопки, клавиши и мыши, pause, rumble и break; repeat 0 — бесконечно.
 //! Правки применяет app.rs через черновик профиля.
 
 use crate::pages::layout::{options_with_current, short_button_name, MOUSE_BUTTONS};
@@ -28,6 +29,9 @@ pub enum StepKindChoice {
 pub enum CombosMessage {
     Select(usize),
     AddCombo,
+    StartRecording,
+    StopRecording,
+    CancelRecording,
     Delete(usize),
     NameChanged(usize, String),
     RepeatChanged(usize, u32),
@@ -114,26 +118,90 @@ pub fn step_number(step: &ComboStep) -> Option<u64> {
     }
 }
 
-pub fn view<'a>(profile: &'a Profile, selected: Option<usize>) -> Element<'a, CombosMessage> {
+/// Состояние записи макроса для панели (строится в app.rs из
+/// MacroRecording; view не читает часы сам).
+pub struct RecordingView {
+    pub finishing: bool,
+    pub elapsed_ms: u64,
+    pub event_count: usize,
+    pub recent: Vec<String>,
+}
+
+/// Блок рекордера: «Записать макрос» → «Остановить запись» + Отмена,
+/// счётчик событий и последние нажатия. Все фрагменты — owned/static,
+/// поэтому элемент не заимствует состояние записи ('static).
+fn recorder_block(recording: Option<&RecordingView>) -> Element<'static, CombosMessage> {
+    match recording {
+        None => button(text("Записать макрос").size(13))
+            .style(theme::primary_style)
+            .padding([6, 14])
+            .on_press(CombosMessage::StartRecording)
+            .into(),
+        Some(rec) if rec.finishing => text("завершение записи…")
+            .size(13)
+            .style(theme::muted_style)
+            .into(),
+        Some(rec) => {
+            let mut col = column![
+                row![
+                    button(text("Остановить запись").size(13))
+                        .style(theme::danger_style_button)
+                        .padding([6, 14])
+                        .on_press(CombosMessage::StopRecording),
+                    button(text("Отмена").size(13))
+                        .style(theme::secondary_style)
+                        .padding([6, 12])
+                        .on_press(CombosMessage::CancelRecording),
+                ]
+                .spacing(8),
+                text(format!(
+                    "запись… {:.1} с · событий: {}",
+                    rec.elapsed_ms as f64 / 1000.0,
+                    rec.event_count
+                ))
+                .size(13),
+                text(
+                    "Нажимайте кнопки геймпада — вывод в систему временно \
+                     заглушён. Остановите запись, чтобы получить макрос."
+                )
+                .size(12)
+                .style(theme::muted_style),
+            ]
+            .spacing(6);
+            for line in &rec.recent {
+                col = col.push(text(line.clone()).size(12).style(theme::muted_style));
+            }
+            col.into()
+        }
+    }
+}
+
+pub fn view<'a>(
+    profile: &'a Profile,
+    selected: Option<usize>,
+    recording: Option<&RecordingView>,
+) -> Element<'a, CombosMessage> {
     let mut col = column![
-        text("Комбо").size(16),
+        text("Макросы").size(16),
+        recorder_block(recording),
         text(
-            "Макрос запускается кнопкой геймпада: создайте комбо, затем на схеме \
-             выберите кнопку → действие «Комбо» → «Применить» в шапке. \
-             Шаги идут сверху вниз; нажатие и отпускание добавляйте парой. \
-             Повторов 0 — бесконечно, break прерывает повтор."
+            "Макрос (комбо движка) запускается кнопкой геймпада: запишите его \
+             с геймпада или соберите вручную, затем на схеме выберите кнопку → \
+             действие «Макрос (комбо)» → «Применить» в шапке. Шаги идут сверху \
+             вниз; нажатие и отпускание добавляйте парой. Повторов 0 — \
+             бесконечно, break прерывает повтор."
         )
         .size(12)
         .style(theme::muted_style),
-        button(text("Добавить комбо").size(13))
-            .style(theme::primary_style)
+        button(text("Добавить вручную").size(13))
+            .style(theme::secondary_style)
             .padding([5, 12])
             .on_press(CombosMessage::AddCombo),
     ]
     .spacing(8);
     if profile.combos.is_empty() {
         col = col.push(
-            text("В профиле пока нет комбо — создайте первое")
+            text("В профиле пока нет макросов — запишите с геймпада или создайте вручную")
                 .size(13)
                 .style(theme::muted_style),
         );

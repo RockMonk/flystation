@@ -120,6 +120,18 @@ pub enum Request {
         speed: u8,
         brightness: Option<u8>,
     },
+    /// События кнопок из кольцевого буфера сессии (запись макросов):
+    /// все события с seq > since_seq, в порядке возникновения.
+    /// since_seq = 0 — весь буфер (UI отсекает историю по timestamp).
+    GetInputEvents {
+        since_seq: u64,
+    },
+    /// Заглушить вывод движка в виртуальные устройства (на время записи
+    /// макроса нажатия не должны уходить в систему). Демон сам снимает
+    /// mute через 10 с без продления — защита от краша UI.
+    SetOutputMute {
+        muted: bool,
+    },
 }
 
 /// Настройки движения активного профиля: gyro, stick→mouse и mouse→stick.
@@ -192,6 +204,17 @@ pub struct LiveState {
     pub timestamp_ms: u64,
 }
 
+/// Переход кнопки геймпада из сессии демона для записи макросов.
+/// seq монотонно растёт в пределах процесса демона; timestamp_ms —
+/// настенные часы демона (SystemTime), как в LiveState.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputEvent {
+    pub seq: u64,
+    pub timestamp_ms: u64,
+    pub button: String,
+    pub pressed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub device_type: u16,
@@ -225,6 +248,9 @@ pub struct Response {
     /// Человекочитаемая сводка основного конфига устройства.
     #[serde(default)]
     pub device_summary: Option<String>,
+    /// События кнопок для записи макросов (GetInputEvents).
+    #[serde(default)]
+    pub input_events: Option<Vec<InputEvent>>,
 }
 
 impl Response {
@@ -241,6 +267,7 @@ impl Response {
             live_state: None,
             led_summary: None,
             device_summary: None,
+            input_events: None,
         }
     }
 
@@ -257,6 +284,7 @@ impl Response {
             live_state: None,
             led_summary: None,
             device_summary: None,
+            input_events: None,
         }
     }
 
@@ -273,6 +301,7 @@ impl Response {
             live_state: None,
             led_summary: None,
             device_summary: None,
+            input_events: None,
         }
     }
 
@@ -289,6 +318,7 @@ impl Response {
             live_state: None,
             led_summary: None,
             device_summary: None,
+            input_events: None,
         }
     }
 
@@ -305,6 +335,7 @@ impl Response {
             live_state: None,
             led_summary: None,
             device_summary: None,
+            input_events: None,
         }
     }
 
@@ -321,6 +352,7 @@ impl Response {
             live_state: None,
             led_summary: None,
             device_summary: None,
+            input_events: None,
         }
     }
 
@@ -337,6 +369,7 @@ impl Response {
             live_state: Some(state),
             led_summary: None,
             device_summary: None,
+            input_events: None,
         }
     }
 
@@ -353,6 +386,7 @@ impl Response {
             live_state: None,
             led_summary: Some(summary),
             device_summary: None,
+            input_events: None,
         }
     }
 
@@ -369,6 +403,14 @@ impl Response {
             live_state: None,
             led_summary: None,
             device_summary: Some(summary),
+            input_events: None,
+        }
+    }
+
+    pub fn input_events(events: Vec<InputEvent>) -> Self {
+        Self {
+            input_events: Some(events),
+            ..Self::ok()
         }
     }
 
@@ -385,6 +427,7 @@ impl Response {
             live_state: None,
             led_summary: None,
             device_summary: None,
+            input_events: None,
         }
     }
 
@@ -401,6 +444,7 @@ impl Response {
             live_state: None,
             led_summary: None,
             device_summary: None,
+            input_events: None,
         }
     }
 }
@@ -633,6 +677,38 @@ mod tests {
         let response = Response::live_state(live);
         let line = encode_response(&response).unwrap();
         assert_eq!(decode_response(&line).unwrap(), response);
+    }
+
+    #[test]
+    fn input_events_and_mute_roundtrip() {
+        for request in [
+            Request::GetInputEvents { since_seq: 7 },
+            Request::SetOutputMute { muted: true },
+            Request::SetOutputMute { muted: false },
+        ] {
+            let line = encode_request(&request).unwrap();
+            assert_eq!(decode_request(&line).unwrap(), request);
+        }
+        let events = vec![
+            InputEvent {
+                seq: 8,
+                timestamp_ms: 1000,
+                button: "A".into(),
+                pressed: true,
+            },
+            InputEvent {
+                seq: 9,
+                timestamp_ms: 1120,
+                button: "A".into(),
+                pressed: false,
+            },
+        ];
+        let response = Response::input_events(events.clone());
+        let line = encode_response(&response).unwrap();
+        assert_eq!(decode_response(&line).unwrap(), response);
+        // Старый демон без поля input_events: serde(default) даёт None.
+        let old = r#"{"ok":true,"error":null,"status":null,"device_info":null}"#;
+        assert_eq!(decode_response(old).unwrap().input_events, None);
     }
 
     #[test]

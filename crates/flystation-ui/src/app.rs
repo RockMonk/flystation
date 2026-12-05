@@ -14,6 +14,7 @@ use crate::daemon_launch;
 use crate::draft::ProfileDraft;
 use crate::ipc_client::{self, DaemonSnapshot};
 use crate::keymap;
+use crate::macro_recorder::{self, MacroRecording};
 use crate::pages::analog::{self, AnalogControl, AnalogMessage, CurveKindChoice};
 use crate::pages::combos::{self, CombosMessage};
 use crate::pages::device::{self, DeviceMessage};
@@ -24,7 +25,7 @@ use crate::pages::profiles::{self, ProfilesMessage};
 use crate::pages::settings::{self as settings_page, AppSettings, SettingsMessage};
 use crate::theme;
 use crate::widgets::pad_diagram::{PadDiagram, PadLive, PadView, PAD_HEIGHT, PAD_WIDTH};
-use flystation_ipc::{DaemonStatus, DeviceInfo, LiveState, MotionSettings};
+use flystation_ipc::{DaemonStatus, DeviceInfo, InputEvent, LiveState, MotionSettings};
 use iced::widget::{button, canvas, column, container, row, scrollable, text, vertical_space};
 use iced::{Alignment, Element, Length, Subscription, Task};
 use input_engine::activators::{ActivatorConfig, ActivatorKind};
@@ -100,6 +101,7 @@ pub struct FlyStation {
     app_log_error: Option<String>,
     daemon_starting: bool,
     daemon_autostart_done: bool,
+    macro_recording: Option<MacroRecording>,
 }
 
 impl Default for FlyStation {
@@ -151,6 +153,7 @@ impl Default for FlyStation {
             app_log_error: None,
             daemon_starting: false,
             daemon_autostart_done: false,
+            macro_recording: None,
         }
     }
 }
@@ -207,6 +210,9 @@ pub enum Message {
     LedWriteDone(Result<(), String>),
     StartDaemon,
     DaemonStarted(Result<bool, String>),
+    MacroRecordTick,
+    MacroEventsLoaded(Result<Vec<InputEvent>, String>),
+    MacroMuteSet(Result<(), String>),
 }
 
 pub fn theme(state: &FlyStation) -> iced::Theme {
@@ -214,14 +220,20 @@ pub fn theme(state: &FlyStation) -> iced::Theme {
 }
 
 pub fn subscription(state: &FlyStation) -> Subscription<Message> {
-    let timers = if state.app_settings.live_monitor {
-        Subscription::batch([
-            iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
-            iced::time::every(Duration::from_millis(33)).map(|_| Message::LiveTick),
-        ])
-    } else {
-        iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick)
-    };
+    let mut timers = vec![iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick)];
+    if state.app_settings.live_monitor {
+        timers.push(iced::time::every(Duration::from_millis(33)).map(|_| Message::LiveTick));
+    }
+    // Запись макроса: опрос буфера событий 10 Гц независимо от настроек
+    // монитора; живая подсветка пада на время записи тоже принудительно.
+    if state.macro_recording.is_some() {
+        timers
+            .push(iced::time::every(Duration::from_millis(100)).map(|_| Message::MacroRecordTick));
+        if !state.app_settings.live_monitor {
+            timers.push(iced::time::every(Duration::from_millis(33)).map(|_| Message::LiveTick));
+        }
+    }
+    let timers = Subscription::batch(timers);
     // В режиме записи клавиши слушаем только её: иначе Ctrl+S/Ctrl+Z
     // срабатывали бы как хоткеи вместо записи физической клавиши.
     let keys = if state.layout_key_capture {
@@ -290,6 +302,114 @@ fn snapshot_task() -> Task<Message> {
 
 fn daemon_task() -> Task<Message> {
     Task::perform(daemon_launch::ensure_daemon(), Message::DaemonStarted)
+}
+
+fn macro_events_task(since_seq: u64) -> Task<Message> {
+    Task::perform(
+        ipc_client::load_input_events(since_seq),
+        Message::MacroEventsLoaded,
+    )
+}
+
+fn macro_mute_task(muted: bool) -> Task<Message> {
+    Task::perform(ipc_client::set_output_mute(muted), Message::MacroMuteSet)
+}
+
+/// Старт записи макроса: нужен демон с подключённым устройством и
+/// загруженный черновик. Mute глушит вывод движка, первый запрос
+/// событий (since_seq=0) заодно продвигает last_seq за историю буфера.
+fn start_macro_recording(state: &mut FlyStation) -> Task<Message> {
+    if state.macro_recording.is_some() {
+        return Task::none();
+    }
+    let connected = state
+        .status
+        .as_ref()
+        .map(|s| s.device_connected)
+        .unwrap_or(false);
+    if !connected {
+        push_toast(
+            state,
+            "запись недоступна: демон не запущен или геймпад не подключён".into(),
+        );
+        return Task::none();
+    }
+    if state.draft.is_none() {
+        push_toast(state, "профиль не загружен — запись недоступна".into());
+        return Task::none();
+    }
+    state.macro_recording = Some(MacroRecording::new(macro_recorder::now_wall_ms()));
+    state.page = Page::Mapping;
+    state.mapping_panel = MappingPanel::Combos;
+    Task::batch([macro_mute_task(true), macro_events_task(0)])
+}
+
+/// Остановка: финальный запрос событий, конвертация — в MacroEventsLoaded.
+fn stop_macro_recording(state: &mut FlyStation) -> Task<Message> {
+    let Some(rec) = &mut state.macro_recording else {
+        return Task::none();
+    };
+    if rec.finishing {
+        return Task::none();
+    }
+    rec.finishing = true;
+    let seq = rec.last_seq;
+    macro_events_task(seq)
+}
+
+fn cancel_macro_recording(state: &mut FlyStation) -> Task<Message> {
+    if state.macro_recording.take().is_none() {
+        return Task::none();
+    }
+    push_toast(state, "запись макроса отменена".into());
+    macro_mute_task(false)
+}
+
+/// Конвертация событий в комбо черновика, выбор нового макроса, unmute.
+fn finalize_macro_recording(state: &mut FlyStation, truncated: bool) -> Task<Message> {
+    use input_engine::combos::Combo;
+    let Some(rec) = state.macro_recording.take() else {
+        return Task::none();
+    };
+    let steps = macro_recorder::events_to_steps(&rec.events);
+    let unmute = macro_mute_task(false);
+    if steps.is_empty() {
+        push_toast(
+            state,
+            "запись пуста: нажатий кнопок геймпада не было".into(),
+        );
+        return unmute;
+    }
+    let Some(draft) = &mut state.draft else {
+        push_toast(state, "профиль не загружен — макрос не сохранён".into());
+        return unmute;
+    };
+    let mut new_idx = 0usize;
+    let mut step_count = 0usize;
+    draft.edit(|p| {
+        let mut n = p.combos.len() + 1;
+        let mut name = format!("макрос{n}");
+        while p.combos.iter().any(|c| c.name == name) {
+            n += 1;
+            name = format!("макрос{n}");
+        }
+        new_idx = p.combos.len();
+        step_count = steps.len();
+        p.combos.push(Combo {
+            name,
+            steps,
+            repeat: 1,
+        });
+    });
+    state.combo_selected = Some(new_idx);
+    let mut notice = format!(
+        "макрос записан: {step_count} шагов — отредактируйте и назначьте на кнопку действием «Макрос (комбо)»"
+    );
+    if truncated {
+        notice.push_str(" (достигнут лимит событий записи)");
+    }
+    push_toast(state, notice);
+    unmute
 }
 
 fn motion_task() -> Task<Message> {
@@ -632,6 +752,51 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     snapshot_task()
                 }
             }
+        }
+        Message::MacroRecordTick => {
+            let Some(rec) = &mut state.macro_recording else {
+                return Task::none();
+            };
+            rec.ticks += 1;
+            rec.elapsed_ms = macro_recorder::now_wall_ms().saturating_sub(rec.start_wall_ms);
+            let seq = rec.last_seq;
+            let mut tasks = vec![macro_events_task(seq)];
+            // Продление mute каждые 2 с (демон снимает сам через 10 с).
+            if rec.ticks % 20 == 0 && !rec.finishing {
+                tasks.push(macro_mute_task(true));
+            }
+            Task::batch(tasks)
+        }
+        Message::MacroEventsLoaded(result) => {
+            if state.macro_recording.is_none() {
+                return Task::none();
+            }
+            match result {
+                Ok(events) => {
+                    let mut done = None;
+                    if let Some(rec) = state.macro_recording.as_mut() {
+                        rec.extend(events);
+                        if rec.finishing || rec.is_full() {
+                            done = Some(rec.is_full());
+                        }
+                    }
+                    match done {
+                        Some(truncated) => finalize_macro_recording(state, truncated),
+                        None => Task::none(),
+                    }
+                }
+                Err(e) => {
+                    state.macro_recording = None;
+                    push_toast(state, format!("запись прервана: {e}"));
+                    macro_mute_task(false)
+                }
+            }
+        }
+        Message::MacroMuteSet(result) => {
+            if let Err(e) = result {
+                push_toast(state, format!("mute вывода: {e}"));
+            }
+            Task::none()
         }
         Message::MotionLoaded(result) => {
             match result {
@@ -1777,6 +1942,9 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
             state.combo_selected = Some(idx);
             Task::none()
         }
+        CombosMessage::StartRecording => start_macro_recording(state),
+        CombosMessage::StopRecording => stop_macro_recording(state),
+        CombosMessage::CancelRecording => cancel_macro_recording(state),
         CombosMessage::AddCombo => {
             let Some(draft) = &mut state.draft else {
                 return Task::none();
@@ -2433,7 +2601,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             Message::SetPanel(MappingPanel::Gyro),
         ),
         app_chip(
-            format!("Комбо ({})", profile.combos.len()),
+            format!("Макросы ({})", profile.combos.len()),
             state.mapping_panel == MappingPanel::Combos,
             Message::SetPanel(MappingPanel::Combos),
         ),
@@ -2460,6 +2628,15 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
     .spacing(12)
     .width(Length::FillPortion(5));
 
+    let recording_view = state
+        .macro_recording
+        .as_ref()
+        .map(|rec| combos::RecordingView {
+            finishing: rec.finishing,
+            elapsed_ms: rec.elapsed_ms,
+            event_count: rec.events.len(),
+            recent: macro_recorder::recent_lines(&rec.events, rec.start_wall_ms, 8),
+        });
     let inspector_body: Element<'_, Message> = match state.mapping_panel {
         MappingPanel::Button => layout::button_inspector(
             profile,
@@ -2509,7 +2686,10 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             }
             col.into()
         }
-        MappingPanel::Combos => combos::view(profile, state.combo_selected).map(Message::Combos),
+        MappingPanel::Combos => {
+            combos::view(profile, state.combo_selected, recording_view.as_ref())
+                .map(Message::Combos)
+        }
         MappingPanel::Bindings => {
             layout::bindings_list(profile, &layer_name, &state.layout_search).map(Message::Layout)
         }
@@ -2726,5 +2906,116 @@ mod tests {
             .toasts
             .iter()
             .any(|t| t.contains("не удалось запустить демон")));
+    }
+
+    fn connected_status() -> DaemonStatus {
+        DaemonStatus {
+            protocol_version: 1,
+            daemon_version: "test".into(),
+            pid: 1,
+            uptime_ms: 0,
+            device_connected: true,
+            device_path: None,
+            frames_hz: 0,
+            latency_p50_us: 0,
+            latency_p95_us: 0,
+            latency_max_us: 0,
+        }
+    }
+
+    fn recording_state() -> FlyStation {
+        let mut state = FlyStation {
+            status: Some(connected_status()),
+            draft: Some(ProfileDraft::new(Profile::default())),
+            ..Default::default()
+        };
+        let _ = update(&mut state, Message::Combos(CombosMessage::StartRecording));
+        // Старт в прошлом — события тестов проходят фильтр по времени.
+        if let Some(rec) = &mut state.macro_recording {
+            rec.start_wall_ms = 1000;
+        }
+        state
+    }
+
+    #[test]
+    fn start_recording_requires_connected_device() {
+        let mut state = FlyStation::default();
+        let _ = update(&mut state, Message::Combos(CombosMessage::StartRecording));
+        assert!(state.macro_recording.is_none());
+        assert!(state.toasts.iter().any(|t| t.contains("запись недоступна")));
+    }
+
+    #[test]
+    fn start_recording_opens_macros_panel() {
+        let mut state = FlyStation {
+            status: Some(connected_status()),
+            draft: Some(ProfileDraft::new(Profile::default())),
+            page: Page::Settings,
+            ..Default::default()
+        };
+        let _ = update(&mut state, Message::Combos(CombosMessage::StartRecording));
+        assert!(state.macro_recording.is_some());
+        assert_eq!(state.page, Page::Mapping);
+        assert_eq!(state.mapping_panel, MappingPanel::Combos);
+    }
+
+    #[test]
+    fn stop_recording_finalizes_into_draft_combo() {
+        let mut state = recording_state();
+        let _ = update(&mut state, Message::Combos(CombosMessage::StopRecording));
+        assert!(state.macro_recording.as_ref().unwrap().finishing);
+        let events = vec![
+            InputEvent {
+                seq: 1,
+                timestamp_ms: 1100,
+                button: "A".into(),
+                pressed: true,
+            },
+            InputEvent {
+                seq: 2,
+                timestamp_ms: 1180,
+                button: "A".into(),
+                pressed: false,
+            },
+        ];
+        let _ = update(&mut state, Message::MacroEventsLoaded(Ok(events)));
+        assert!(state.macro_recording.is_none());
+        let draft = state.draft.as_ref().unwrap();
+        assert_eq!(draft.current().combos.len(), 1);
+        let combo = &draft.current().combos[0];
+        assert_eq!(combo.name, "макрос1");
+        assert_eq!(combo.steps.len(), 3);
+        assert_eq!(combo.repeat, 1);
+        assert_eq!(state.combo_selected, Some(0));
+        assert!(state.toasts.iter().any(|t| t.contains("макрос записан")));
+    }
+
+    #[test]
+    fn empty_recording_does_not_create_combo() {
+        let mut state = recording_state();
+        let _ = update(&mut state, Message::Combos(CombosMessage::StopRecording));
+        let _ = update(&mut state, Message::MacroEventsLoaded(Ok(vec![])));
+        assert!(state.macro_recording.is_none());
+        assert!(state.draft.as_ref().unwrap().current().combos.is_empty());
+        assert!(state.toasts.iter().any(|t| t.contains("запись пуста")));
+    }
+
+    #[test]
+    fn cancel_recording_clears_state() {
+        let mut state = recording_state();
+        let _ = update(&mut state, Message::Combos(CombosMessage::CancelRecording));
+        assert!(state.macro_recording.is_none());
+        assert!(state.toasts.iter().any(|t| t.contains("отменена")));
+    }
+
+    #[test]
+    fn recording_error_stops_and_toasts() {
+        let mut state = recording_state();
+        let _ = update(
+            &mut state,
+            Message::MacroEventsLoaded(Err("демон недоступен".into())),
+        );
+        assert!(state.macro_recording.is_none());
+        assert!(state.toasts.iter().any(|t| t.contains("запись прервана")));
     }
 }
