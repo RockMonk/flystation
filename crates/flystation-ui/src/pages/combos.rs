@@ -41,6 +41,59 @@ pub enum CombosMessage {
     MoveStepDown(usize, usize),
     StepTargetChanged(usize, usize, String),
     StepNumberChanged(usize, usize, u64),
+    /// Запись первой нажатой клавиши в шаг PressKey/ReleaseKey.
+    CaptureKey(usize, usize),
+    KeyCaptured(String),
+    CancelKeyCapture,
+    /// Ручной ввод числа (повторы/пауза/вибрация): клик по числу
+    /// открывает поле, Enter применяет.
+    NumberEditStarted(NumberTarget),
+    NumberTextChanged(String),
+    NumberSubmitted,
+}
+
+/// Какое число редактируется вручную.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumberTarget {
+    Repeat(usize),
+    Step(usize, usize),
+}
+
+/// Буфер ручного ввода числа (пустой до первого символа).
+#[derive(Debug, Clone)]
+pub struct NumberEdit {
+    pub target: NumberTarget,
+    pub text: String,
+}
+
+pub fn number_input_id(target: &NumberTarget) -> iced::widget::text_input::Id {
+    match target {
+        NumberTarget::Repeat(i) => iced::widget::text_input::Id::new(format!("combo-repeat-{i}")),
+        NumberTarget::Step(i, j) => {
+            iced::widget::text_input::Id::new(format!("combo-step-{i}-{j}"))
+        }
+    }
+}
+
+/// Число как кнопка: клик открывает поле ввода (Enter применяет).
+fn number_field<'a>(
+    target: NumberTarget,
+    value: u64,
+    edit: Option<&'a NumberEdit>,
+) -> Element<'a, CombosMessage> {
+    match edit {
+        Some(e) if e.target == target => text_input("число", &e.text)
+            .id(number_input_id(&target))
+            .on_input(CombosMessage::NumberTextChanged)
+            .on_submit(CombosMessage::NumberSubmitted)
+            .width(iced::Length::Fixed(90.0))
+            .into(),
+        _ => button(text(value.to_string()).size(13))
+            .style(theme::secondary_style)
+            .padding([4, 10])
+            .on_press(CombosMessage::NumberEditStarted(target))
+            .into(),
+    }
 }
 
 /// Шаг по умолчанию для кнопки «добавить шаг»: значения валидны по
@@ -180,6 +233,8 @@ pub fn view<'a>(
     profile: &'a Profile,
     selected: Option<usize>,
     recording: Option<&RecordingView>,
+    key_capture: Option<(usize, usize)>,
+    number_edit: Option<&'a NumberEdit>,
 ) -> Element<'a, CombosMessage> {
     let mut col = column![
         text("Макросы").size(16),
@@ -188,8 +243,10 @@ pub fn view<'a>(
             "Макрос (комбо движка) запускается кнопкой геймпада: запишите его \
              с геймпада или соберите вручную, затем на схеме выберите кнопку → \
              действие «Макрос (комбо)» → «Применить» в шапке. Шаги идут сверху \
-             вниз; нажатие и отпускание добавляйте парой. Повторов 0 — \
-             бесконечно, break прерывает повтор."
+             вниз; нажатие и отпускание добавляйте парой. Клавиши в шагах \
+             записываются кнопкой «Записать клавишу». Числа (повторы, паузы) \
+             можно вбить вручную: кликните по числу, введите и нажмите Enter. \
+             Повторов 0 — бесконечно, break прерывает повтор."
         )
         .size(12)
         .style(theme::muted_style),
@@ -235,7 +292,7 @@ pub fn view<'a>(
             .wrap(),
         );
         if selected == Some(i) {
-            col = col.push(combo_editor(i, combo));
+            col = col.push(combo_editor(i, combo, key_capture, number_edit));
             let status = match combo.validate() {
                 Ok(()) => "комбо валидно".to_string(),
                 Err(e) => format!("ошибка комбо: {e}"),
@@ -247,12 +304,13 @@ pub fn view<'a>(
 }
 
 /// Редактор цели шага: кнопки пада и мыши выбираются списком,
-/// клавиши по-прежнему вводятся кодом (`KEY_*`), потому что шагов
-/// может быть много и запись «следующей клавиши» здесь неоднозначна.
+/// клавиши — кодом (`KEY_*`) или кнопкой «Записать клавишу»
+/// (перехват первой нажатой физической клавиши).
 fn step_target_picker<'a>(
     idx: usize,
     j: usize,
     step: &'a ComboStep,
+    key_capture: Option<(usize, usize)>,
 ) -> Option<Element<'a, CombosMessage>> {
     let target = step_target(step)?;
     match step {
@@ -269,11 +327,38 @@ fn step_target_picker<'a>(
                 .into(),
             )
         }
-        ComboStep::PressKey { .. } | ComboStep::ReleaseKey { .. } => Some(
-            text_input("KEY_A", target)
-                .on_input(move |s| CombosMessage::StepTargetChanged(idx, j, s))
+        ComboStep::PressKey { .. } | ComboStep::ReleaseKey { .. } => {
+            let capturing = key_capture == Some((idx, j));
+            Some(
+                row![
+                    text_input("KEY_A", target)
+                        .on_input(move |s| CombosMessage::StepTargetChanged(idx, j, s))
+                        .width(iced::Length::Fixed(110.0)),
+                    button(
+                        text(if capturing {
+                            "Нажмите клавишу…"
+                        } else {
+                            "Записать клавишу"
+                        })
+                        .size(12),
+                    )
+                    .style(if capturing {
+                        theme::danger_style_button
+                    } else {
+                        theme::secondary_style
+                    })
+                    .padding([4, 8])
+                    .on_press(if capturing {
+                        CombosMessage::CancelKeyCapture
+                    } else {
+                        CombosMessage::CaptureKey(idx, j)
+                    }),
+                ]
+                .spacing(6)
+                .align_y(iced::Alignment::Center)
                 .into(),
-        ),
+            )
+        }
         ComboStep::PressMouse { .. } | ComboStep::ReleaseMouse { .. } => {
             let options = options_with_current(
                 MOUSE_BUTTONS.iter().map(|s| s.to_string()).collect(),
@@ -290,7 +375,12 @@ fn step_target_picker<'a>(
     }
 }
 
-fn combo_editor<'a>(idx: usize, combo: &'a Combo) -> Element<'a, CombosMessage> {
+fn combo_editor<'a>(
+    idx: usize,
+    combo: &'a Combo,
+    key_capture: Option<(usize, usize)>,
+    number_edit: Option<&'a NumberEdit>,
+) -> Element<'a, CombosMessage> {
     let mut col = column![
         row![
             text("Имя:"),
@@ -300,10 +390,11 @@ fn combo_editor<'a>(idx: usize, combo: &'a Combo) -> Element<'a, CombosMessage> 
         .spacing(8),
         row![
             text(format!("Повторов: {} (0 — бесконечно)", combo.repeat)),
-            slider(0.0..=1000.0, combo.repeat as f32, move |v| {
+            slider(0.0..=100.0, (combo.repeat as f32).min(100.0), move |v| {
                 CombosMessage::RepeatChanged(idx, v as u32)
             })
             .step(1.0_f32),
+            number_field(NumberTarget::Repeat(idx), combo.repeat as u64, number_edit),
         ]
         .spacing(8)
         .wrap(),
@@ -311,16 +402,17 @@ fn combo_editor<'a>(idx: usize, combo: &'a Combo) -> Element<'a, CombosMessage> 
     .spacing(8);
     for (j, step) in combo.steps.iter().enumerate() {
         let mut r = row![text(format!("{}. {}", j + 1, step_summary(step)))].spacing(8);
-        if let Some(picker) = step_target_picker(idx, j, step) {
+        if let Some(picker) = step_target_picker(idx, j, step, key_capture) {
             r = r.push(picker);
         }
         if let Some(num) = step_number(step) {
             r = r.push(
-                slider(0.0..=60000.0, num as f32, move |v| {
+                slider(0.0..=10000.0, (num as f32).min(10000.0), move |v| {
                     CombosMessage::StepNumberChanged(idx, j, v as u64)
                 })
                 .step(50.0_f32),
             );
+            r = r.push(number_field(NumberTarget::Step(idx, j), num, number_edit));
         }
         r = r.push(button("Вверх").on_press(CombosMessage::MoveStepUp(idx, j)));
         r = r.push(button("Вниз").on_press(CombosMessage::MoveStepDown(idx, j)));

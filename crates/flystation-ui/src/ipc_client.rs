@@ -22,7 +22,7 @@ async fn req(request: Request, timeout: Duration) -> Result<Response, String> {
     tokio::task::spawn_blocking(move || flystation_ipc::request(&request, timeout))
         .await
         .map_err(|e| format!("IPC-задача прервана: {e}"))?
-        .map_err(|e| format!("демон недоступен: {e}"))
+        .map_err(|e| format!("сервис недоступен: {e}"))
 }
 
 pub async fn load_snapshot() -> DaemonSnapshot {
@@ -31,7 +31,10 @@ pub async fn load_snapshot() -> DaemonSnapshot {
     match req(Request::Status, timeout).await {
         Ok(resp) if resp.ok => snap.status = resp.status,
         Ok(resp) => {
-            snap.error = Some(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into()));
+            snap.error = Some(
+                resp.error
+                    .unwrap_or_else(|| "сервис ответил ошибкой".into()),
+            );
             return snap;
         }
         Err(e) => {
@@ -61,7 +64,7 @@ pub async fn load_live_state() -> Result<LiveState, String> {
     match req(Request::GetLiveState, Duration::from_millis(200)).await {
         Ok(resp) if resp.ok => resp
             .live_state
-            .ok_or_else(|| "демон не вернул живое состояние".to_string()),
+            .ok_or_else(|| "сервис не вернул живое состояние".to_string()),
         Ok(resp) => Err(resp
             .error
             .unwrap_or_else(|| "живое состояние недоступно".into())),
@@ -79,8 +82,10 @@ pub async fn load_input_events(since_seq: u64) -> Result<Vec<InputEvent>, String
     {
         Ok(resp) if resp.ok => resp
             .input_events
-            .ok_or_else(|| "демон не вернул события кнопок".to_string()),
-        Ok(resp) => Err(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into())),
+            .ok_or_else(|| "сервис не вернул события кнопок".to_string()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
         Err(e) => Err(e),
     }
 }
@@ -92,7 +97,7 @@ pub async fn set_output_mute(muted: bool) -> Result<(), String> {
         Ok(resp) if resp.ok => Ok(()),
         Ok(resp) => Err(resp
             .error
-            .unwrap_or_else(|| "демон отклонил mute вывода".into())),
+            .unwrap_or_else(|| "сервис отклонил mute вывода".into())),
         Err(e) => Err(e),
     }
 }
@@ -101,8 +106,10 @@ pub async fn load_motion() -> Result<MotionSettings, String> {
     match req(Request::GetMotionSettings, Duration::from_millis(500)).await {
         Ok(resp) if resp.ok => resp
             .motion_settings
-            .ok_or_else(|| "демон не вернул настройки".to_string()),
-        Ok(resp) => Err(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into())),
+            .ok_or_else(|| "сервис не вернул настройки".to_string()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
         Err(e) => Err(e),
     }
 }
@@ -119,7 +126,7 @@ pub async fn save_motion(settings: MotionSettings) -> Result<MotionSettings, Str
         Ok(resp) if resp.ok => Ok(resp.motion_settings.unwrap_or(settings)),
         Ok(resp) => Err(resp
             .error
-            .unwrap_or_else(|| "демон отклонил настройки".into())),
+            .unwrap_or_else(|| "сервис отклонил настройки".into())),
         Err(e) => Err(e),
     }
 }
@@ -128,9 +135,11 @@ pub async fn load_profile() -> Result<(String, String), String> {
     match req(Request::GetProfile, Duration::from_millis(500)).await {
         Ok(resp) if resp.ok => match (resp.profile_name, resp.profile_toml) {
             (Some(name), Some(toml)) => Ok((name, toml)),
-            _ => Err("демон не вернул полный профиль".to_string()),
+            _ => Err("сервис не вернул полный профиль".to_string()),
         },
-        Ok(resp) => Err(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into())),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
         Err(e) => Err(e),
     }
 }
@@ -139,10 +148,10 @@ pub async fn apply_profile(toml: String) -> Result<String, String> {
     match req(Request::ApplyProfile { toml }, Duration::from_secs(2)).await {
         Ok(resp) if resp.ok => resp
             .profile_name
-            .ok_or_else(|| "демон не вернул имя применённого профиля".to_string()),
+            .ok_or_else(|| "сервис не вернул имя применённого профиля".to_string()),
         Ok(resp) => Err(resp
             .error
-            .unwrap_or_else(|| "демон отклонил профиль".into())),
+            .unwrap_or_else(|| "сервис отклонил профиль".into())),
         Err(e) => Err(e),
     }
 }
@@ -151,10 +160,10 @@ pub async fn save_profile_file(toml: String) -> Result<String, String> {
     match req(Request::SaveProfile { toml }, Duration::from_secs(2)).await {
         Ok(resp) if resp.ok => resp
             .profile_name
-            .ok_or_else(|| "демон не вернул имя сохранённого профиля".to_string()),
+            .ok_or_else(|| "сервис не вернул имя сохранённого профиля".to_string()),
         Ok(resp) => Err(resp
             .error
-            .unwrap_or_else(|| "демон отклонил сохранение".into())),
+            .unwrap_or_else(|| "сервис отклонил сохранение".into())),
         Err(e) => Err(e),
     }
 }
@@ -163,8 +172,10 @@ pub async fn list_profiles() -> Result<Vec<String>, String> {
     match req(Request::ListProfiles, Duration::from_millis(500)).await {
         Ok(resp) if resp.ok => resp
             .profiles
-            .ok_or_else(|| "демон не вернул список профилей".to_string()),
-        Ok(resp) => Err(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into())),
+            .ok_or_else(|| "сервис не вернул список профилей".to_string()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
         Err(e) => Err(e),
     }
 }
@@ -178,9 +189,11 @@ pub async fn load_named_profile(name: String) -> Result<(String, String), String
     {
         Ok(resp) if resp.ok => match (resp.profile_name, resp.profile_toml) {
             (Some(name), Some(toml)) => Ok((name, toml)),
-            _ => Err("демон не вернул полный профиль".to_string()),
+            _ => Err("сервис не вернул полный профиль".to_string()),
         },
-        Ok(resp) => Err(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into())),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
         Err(e) => Err(e),
     }
 }
@@ -213,7 +226,7 @@ pub async fn delete_profile(name: String) -> Result<(), String> {
         Ok(resp) if resp.ok => Ok(()),
         Ok(resp) => Err(resp
             .error
-            .unwrap_or_else(|| "демон отклонил удаление".into())),
+            .unwrap_or_else(|| "сервис отклонил удаление".into())),
         Err(e) => Err(e),
     }
 }
@@ -225,8 +238,10 @@ pub async fn load_led_config(force: bool) -> Result<String, String> {
     match req(Request::GetLedConfig { force }, Duration::from_secs(2)).await {
         Ok(resp) if resp.ok => resp
             .led_summary
-            .ok_or_else(|| "демон не вернул LED-конфиг".to_string()),
-        Ok(resp) => Err(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into())),
+            .ok_or_else(|| "сервис не вернул LED-конфиг".to_string()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
         Err(e) => Err(e),
     }
 }
@@ -236,8 +251,10 @@ pub async fn load_device_config(force: bool) -> Result<String, String> {
     match req(Request::GetDeviceConfig { force }, Duration::from_secs(2)).await {
         Ok(resp) if resp.ok => resp
             .device_summary
-            .ok_or_else(|| "демон не вернул конфиг устройства".to_string()),
-        Ok(resp) => Err(resp.error.unwrap_or_else(|| "демон ответил ошибкой".into())),
+            .ok_or_else(|| "сервис не вернул конфиг устройства".to_string()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
         Err(e) => Err(e),
     }
 }
@@ -260,7 +277,9 @@ async fn wait_led_write_done() -> Result<(), String> {
         {
             Ok(resp) if resp.ok => return Ok(()),
             Ok(resp) => {
-                let e = resp.error.unwrap_or_else(|| "демон ответил ошибкой".into());
+                let e = resp
+                    .error
+                    .unwrap_or_else(|| "сервис ответил ошибкой".into());
                 if e.contains("читается") {
                     continue;
                 }
@@ -286,7 +305,7 @@ pub async fn set_led_steady(rgb: [u8; 3], brightness: Option<u8>) -> Result<(), 
         Ok(resp) if resp.ok => wait_led_write_done().await,
         Ok(resp) => Err(resp
             .error
-            .unwrap_or_else(|| "демон отклонил запись LED".into())),
+            .unwrap_or_else(|| "сервис отклонил запись LED".into())),
         Err(e) => Err(e),
     }
 }
@@ -303,7 +322,7 @@ pub async fn set_led_streamlined(speed: u8, brightness: Option<u8>) -> Result<()
         Ok(resp) if resp.ok => wait_led_write_done().await,
         Ok(resp) => Err(resp
             .error
-            .unwrap_or_else(|| "демон отклонил запись LED".into())),
+            .unwrap_or_else(|| "сервис отклонил запись LED".into())),
         Err(e) => Err(e),
     }
 }

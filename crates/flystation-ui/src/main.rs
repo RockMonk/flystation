@@ -12,6 +12,7 @@ mod ipc_client;
 mod keymap;
 mod macro_recorder;
 mod pages;
+mod service;
 mod theme;
 mod widgets;
 

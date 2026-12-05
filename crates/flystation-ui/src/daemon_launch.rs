@@ -86,7 +86,7 @@ pub async fn ensure_daemon() -> Result<bool, String> {
         }
     }
     Err(format!(
-        "{} запущен, но IPC не ответил за 6 с (см. лог демона)",
+        "{} запущен, но IPC не ответил за 6 с (см. лог сервиса)",
         bin.display()
     ))
 }

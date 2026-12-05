@@ -5,8 +5,10 @@
 //! бейджем назначения. Стики показывают живое отклонение,
 //! триггеры — живое заполнение, hat — подсветку направлений.
 //!
-//! Позиции C/Z подтверждены пользователем 2026-12-04: ниже и
-//! правее A/B, правее правого стика (у правого грипа).
+//! Позиции уточнены пользователем 2026-12-05: C/Z на линии,
+//! параллельной A–B (ниже и чуть правее A/B, у правого грипа);
+//! крестовина и правый стик правее, левый стик левее; на виде сзади
+//! M1/M3 — правая сторона (M1 крайняя), M2/M4 — левая (M2 крайняя).
 
 use crate::theme;
 use flystation_ipc::LiveState;
@@ -59,8 +61,8 @@ pub fn button_pos(name: &str, view: PadView) -> Option<(f32, f32, f32)> {
         (PadView::Top, "RT") => (443.0, 38.0, 22.0),
         (PadView::Top, "LB") => (197.0, 70.0, 19.0),
         (PadView::Top, "RB") => (443.0, 70.0, 19.0),
-        (PadView::Top, "LS") => (218.0, 148.0, 30.0),
-        (PadView::Top, "RS") => (352.0, 228.0, 28.0),
+        (PadView::Top, "LS") => (202.0, 148.0, 30.0),
+        (PadView::Top, "RS") => (372.0, 228.0, 28.0),
         (PadView::Top, "BACK") => (289.0, 112.0, 10.0),
         (PadView::Top, "START") => (359.0, 112.0, 10.0),
         (PadView::Top, "GUIDE") => (324.0, 156.0, 13.0),
@@ -68,11 +70,11 @@ pub fn button_pos(name: &str, view: PadView) -> Option<(f32, f32, f32)> {
         (PadView::Top, "X") => (396.0, 148.0, 17.0),
         (PadView::Top, "B") => (468.0, 148.0, 17.0),
         (PadView::Top, "A") => (432.0, 184.0, 17.0),
-        (PadView::Top, "C") => (489.0, 212.0, 12.0),
-        (PadView::Top, "Z") => (512.0, 246.0, 12.0),
+        (PadView::Top, "C") => (486.0, 232.0, 12.0),
+        (PadView::Top, "Z") => (512.0, 206.0, 12.0),
         (PadView::Back, "M1") => (240.0, 185.0, 22.0),
-        (PadView::Back, "M2") => (287.0, 242.0, 22.0),
-        (PadView::Back, "M3") => (400.0, 185.0, 22.0),
+        (PadView::Back, "M2") => (400.0, 185.0, 22.0),
+        (PadView::Back, "M3") => (287.0, 242.0, 22.0),
         (PadView::Back, "M4") => (353.0, 242.0, 22.0),
         (PadView::Back, "LT") => (197.0, 38.0, 22.0),
         (PadView::Back, "RT") => (443.0, 38.0, 22.0),
@@ -91,6 +93,8 @@ pub struct PadDiagram {
     /// Бейджи назначений: (имя кнопки, короткая подпись действия).
     pub mapped: Vec<(String, String)>,
     pub live: Option<PadLive>,
+    /// false — только просмотр (Обзор): клики и hover игнорируются.
+    pub interactive: bool,
 }
 
 impl PadDiagram {
@@ -189,6 +193,9 @@ impl canvas::Program<String> for PadDiagram {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> (canvas::event::Status, Option<String>) {
+        if !self.interactive {
+            return (canvas::event::Status::Ignored, None);
+        }
         match event {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 *state = cursor.position_in(bounds).and_then(|p| self.hit(p));
@@ -340,7 +347,7 @@ impl canvas::Program<String> for PadDiagram {
         _bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if state.is_some() {
+        if self.interactive && state.is_some() {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::default()
@@ -373,7 +380,7 @@ struct RoundButton<'a> {
 impl PadDiagram {
     fn draw_top(&self, frame: &mut Frame, hovered: &Option<String>, c: &PadColors) {
         // Стики: кольцо и колпачок с живым отклонением.
-        for (name, ax, ay) in [("LS", 218.0, 148.0), ("RS", 352.0, 228.0)] {
+        for (name, ax, ay) in [("LS", 202.0, 148.0), ("RS", 372.0, 228.0)] {
             let r = if name == "LS" { 30.0 } else { 28.0 };
             let center = Point::new(ax, ay);
             let outer = Path::circle(center, r);
@@ -418,7 +425,7 @@ impl PadDiagram {
         }
 
         // Крестовина: hat подсвечивает активное направление.
-        let (cx, cy) = (218.0, 246.0);
+        let (cx, cy) = (240.0, 246.0);
         let hat = self
             .live
             .as_ref()
@@ -534,9 +541,9 @@ impl PadDiagram {
             );
         }
 
-        // C/Z — у правого грипа, ниже и правее A/B (подтверждено
-        // пользователем).
-        for (name, x, y) in [("C", 489.0, 212.0), ("Z", 512.0, 246.0)] {
+        // C/Z — у правого грипа, на линии, параллельной A–B
+        // (подтверждено пользователем 2026-12-05).
+        for (name, x, y) in [("C", 486.0, 232.0), ("Z", 512.0, 206.0)] {
             self.draw_round_button(
                 frame,
                 hovered,
@@ -553,10 +560,12 @@ impl PadDiagram {
     }
 
     fn draw_back(&self, frame: &mut Frame, hovered: &Option<String>, c: &PadColors) {
+        // Вид сзади зеркалит стороны: физические правые M1/M3 —
+        // слева на изображении, левые M2/M4 — справа; M1/M2 крайние.
         for (name, x, y) in [
             ("M1", 240.0, 185.0),
-            ("M2", 287.0, 242.0),
-            ("M3", 400.0, 185.0),
+            ("M2", 400.0, 185.0),
+            ("M3", 287.0, 242.0),
             ("M4", 353.0, 242.0),
         ] {
             self.draw_round_button(
@@ -632,6 +641,27 @@ mod tests {
         assert!(cx > rsx && zx > rsx, "C/Z правее правого стика");
         assert!(cy > ay && zy > by, "C/Z ниже A и B");
         assert!(cx > ax && zx > bx, "C/Z правее A и B");
+        // Линия C–Z параллельна A–B: оба вектора идут вверх-вправо
+        // под 45° (dx = -dy), Z выше C.
+        assert!(zy < cy, "Z выше C, как B выше A");
+        assert!((zx - cx) > 0.0 && (cy - zy) > 0.0);
+        assert!(((zx - cx) - (cy - zy)).abs() < 2.0, "C–Z параллельна A–B");
+        assert!(((bx - ax) - (ay - by)).abs() < 2.0, "A–B под 45°");
+    }
+
+    #[test]
+    fn back_buttons_mirror_held_sides() {
+        let (m1x, m1y, _) = button_pos("M1", PadView::Back).unwrap();
+        let (m2x, m2y, _) = button_pos("M2", PadView::Back).unwrap();
+        let (m3x, m3y, _) = button_pos("M3", PadView::Back).unwrap();
+        let (m4x, m4y, _) = button_pos("M4", PadView::Back).unwrap();
+        // Правая сторона (M1/M3) на виде сзади — слева изображения.
+        assert!(m1x < m2x && m3x < m4x && m1x < m4x && m3x < m2x);
+        // M1/M2 крайние (дальше от центра), M3/M4 внутренние.
+        assert!(m1x < m3x, "M1 крайняя правая");
+        assert!(m2x > m4x, "M2 крайняя левая");
+        assert_eq!(m1y, m2y, "крайние на одной высоте");
+        assert_eq!(m3y, m4y, "внутренние на одной высоте");
     }
 
     #[test]
