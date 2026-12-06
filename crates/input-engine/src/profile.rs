@@ -63,13 +63,61 @@ pub struct Layer {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
-    Button { code: String },
-    Key { code: String },
-    Shift { layer: String },
-    Combo { name: String },
-    Turbo { code: String, rate_hz: u32 },
-    Toggle { code: String },
-    MouseButton { button: String },
+    Button {
+        code: String,
+    },
+    Key {
+        code: String,
+    },
+    Shift {
+        layer: String,
+    },
+    Combo {
+        name: String,
+    },
+    Turbo {
+        code: String,
+        rate_hz: u32,
+    },
+    Toggle {
+        code: String,
+    },
+    MouseButton {
+        button: String,
+    },
+    /// Комбо: одновременное нажатие 2–4 целей (клавиши/кнопки пада/мыши),
+    /// пока зажата кнопка-источник. Цели — строки с префиксом
+    /// `key:KEY_…`, `button:A`, `mouse:BTN_…` (как маппинги зон).
+    Chord {
+        targets: Vec<String>,
+    },
+}
+
+/// Максимум целей в комбо (одновременное нажатие).
+pub const MAX_CHORD_TARGETS: usize = 4;
+
+/// Разбор цели комбо/зоны: префикс `key:`/`button:`/`mouse:` → код.
+/// Возвращает (вид, код); незнакомый префикс — None.
+pub fn parse_target(mapping: &str) -> Option<(&str, &str)> {
+    if let Some(code) = mapping.strip_prefix("key:") {
+        Some(("key", code))
+    } else if let Some(code) = mapping.strip_prefix("button:") {
+        Some(("button", code))
+    } else if let Some(code) = mapping.strip_prefix("mouse:") {
+        Some(("mouse", code))
+    } else {
+        None
+    }
+}
+
+/// Валидность одной цели комбо (префикс + известный код).
+pub fn chord_target_valid(mapping: &str) -> bool {
+    match parse_target(mapping) {
+        Some(("key", code)) => vdev::is_supported_key(code),
+        Some(("button", code)) => crate::engine::parse_button(code).is_some(),
+        Some(("mouse", code)) => vdev::is_supported_mouse_button(code),
+        _ => false,
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -218,6 +266,18 @@ impl Profile {
                             return Err(format!("Combo на несуществующее комбо: {name}"));
                         }
                     }
+                    Action::Chord { targets } => {
+                        if targets.len() < 2 || targets.len() > MAX_CHORD_TARGETS {
+                            return Err(format!(
+                                "комбо: целей должно быть 2..={MAX_CHORD_TARGETS}"
+                            ));
+                        }
+                        for t in targets {
+                            if !chord_target_valid(t) {
+                                return Err(format!("неверная цель комбо: {t}"));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -276,6 +336,38 @@ mod tests {
             let p = Profile::from_toml(text).unwrap();
             p.validate().unwrap();
             assert!(!p.layers.is_empty());
+        }
+    }
+
+    #[test]
+    fn chord_validation_and_roundtrip() {
+        let mut p = Profile::default();
+        p.layers[0].map.insert(
+            "M1".into(),
+            Action::Chord {
+                targets: vec!["key:KEY_LEFTCTRL".into(), "key:KEY_C".into()],
+            },
+        );
+        p.validate().unwrap();
+        let p2 = Profile::from_toml(&p.to_toml().unwrap()).unwrap();
+        assert_eq!(p, p2);
+        // Одна цель — мало, пять — много, неизвестный код — ошибка.
+        for bad in [
+            vec!["key:KEY_A".to_string()],
+            vec![
+                "key:KEY_A".to_string(),
+                "key:KEY_B".to_string(),
+                "key:KEY_C".to_string(),
+                "key:KEY_D".to_string(),
+                "key:KEY_E".to_string(),
+            ],
+            vec!["key:KEY_A".to_string(), "key:KEY_NOPE".to_string()],
+            vec!["key:KEY_A".to_string(), "nope".to_string()],
+        ] {
+            p.layers[0]
+                .map
+                .insert("M1".into(), Action::Chord { targets: bad });
+            assert!(p.validate().is_err());
         }
     }
 }

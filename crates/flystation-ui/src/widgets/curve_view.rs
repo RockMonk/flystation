@@ -1,52 +1,163 @@
-//! Предпросмотр кривой отклика на canvas (этап 6.4): график
-//! Curve::apply_unsigned на входе 0.0..=1.0.
+//! Предпросмотр кривой отклика на canvas: график Curve::apply_unsigned
+//! на входе 0.0..=1.0. Для кастомной кривой точки рисуются и
+//! перетаскиваются мышью по вертикали (замечание пользователя
+//! 2026-12-06): концы (0,0) и (1,1) закреплены, interior точки
+//! двигаются вверх/вниз, x фиксирован.
 
-use iced::widget::canvas::{self, Frame, Geometry, Path};
+use iced::mouse;
+use iced::widget::canvas::{self, Event, Frame, Geometry, Path};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 use input_engine::analog::Curve;
+
+/// Сообщение редактора кривой: точка i перемещена в значение y.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CurveEdit {
+    PointMoved(usize, f32),
+}
 
 #[derive(Debug, Clone)]
 pub struct CurveView {
     pub curve: Curve,
+    pub editable: bool,
 }
 
-impl canvas::Program<String> for CurveView {
-    type State = ();
+const INSET: f32 = 10.0;
+
+impl CurveView {
+    fn plot_size(bounds: Rectangle) -> (f32, f32) {
+        (
+            (bounds.width - INSET * 2.0).max(10.0),
+            (bounds.height - INSET * 2.0).max(10.0),
+        )
+    }
+
+    /// Индекс точки под курсором (только interior, концы закреплены).
+    fn point_at(&self, bounds: Rectangle, p: Point) -> Option<usize> {
+        let Curve::Custom { points } = &self.curve else {
+            return None;
+        };
+        if !self.editable || points.len() < 3 {
+            return None;
+        }
+        let (w, h) = Self::plot_size(bounds);
+        let n = points.len();
+        for (i, _) in points.iter().enumerate().skip(1).take(n - 2) {
+            let x = i as f32 / (n - 1) as f32;
+            let px = INSET + x * w;
+            let py = INSET + h - points[i].1 * h;
+            if (p.x - px).hypot(p.y - py) <= 9.0 {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn value_at(bounds: Rectangle, p: Point) -> f32 {
+        let (_, h) = Self::plot_size(bounds);
+        ((INSET + h - p.y) / h).clamp(0.0, 1.0)
+    }
+}
+
+impl canvas::Program<CurveEdit> for CurveView {
+    /// Индекс перетаскиваемой точки.
+    type State = Option<usize>;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> (canvas::event::Status, Option<CurveEdit>) {
+        if !self.editable {
+            return (canvas::event::Status::Ignored, None);
+        }
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(p) = cursor.position_in(bounds) {
+                    if let Some(i) = self.point_at(bounds, p) {
+                        *state = Some(i);
+                        return (
+                            canvas::event::Status::Captured,
+                            Some(CurveEdit::PointMoved(i, Self::value_at(bounds, p))),
+                        );
+                    }
+                }
+                (canvas::event::Status::Ignored, None)
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if let Some(i) = *state {
+                    if let Some(p) = cursor.position_in(bounds) {
+                        return (
+                            canvas::event::Status::Captured,
+                            Some(CurveEdit::PointMoved(i, Self::value_at(bounds, p))),
+                        );
+                    }
+                }
+                (canvas::event::Status::Ignored, None)
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                *state = None;
+                (canvas::event::Status::Captured, None)
+            }
+            _ => (canvas::event::Status::Ignored, None),
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if self.editable && state.is_some() {
+            return mouse::Interaction::Grabbing;
+        }
+        if let Some(p) = cursor.position_in(bounds) {
+            if self.point_at(bounds, p).is_some() {
+                return mouse::Interaction::Grab;
+            }
+        }
+        mouse::Interaction::default()
+    }
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
-        _theme: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
-        _cursor: iced::mouse::Cursor,
+        cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
+        let p = theme.palette();
+        let dark = crate::theme::palette_is_dark(&p);
+        let plot_bg = if dark {
+            Color::from_rgb(0.16, 0.17, 0.20)
+        } else {
+            Color::from_rgb(0.93, 0.94, 0.95)
+        };
+        let grid = crate::theme::mix(p.background, p.text, if dark { 0.35 } else { 0.45 });
+        let curve_color = p.primary;
         let mut frame = Frame::new(renderer, bounds.size());
-        let inset = 10.0;
-        let w = (bounds.width - inset * 2.0).max(10.0);
-        let h = (bounds.height - inset * 2.0).max(10.0);
-        let plot = Path::rectangle(Point::new(inset, inset), Size::new(w, h));
-        frame.fill(&plot, Color::from_rgb(0.16, 0.17, 0.20));
+        let (w, h) = Self::plot_size(bounds);
+        let plot = Path::rectangle(Point::new(INSET, INSET), Size::new(w, h));
+        frame.fill(&plot, plot_bg);
         frame.stroke(
             &plot,
-            canvas::Stroke::default()
-                .with_color(Color::from_rgb(0.45, 0.47, 0.52))
-                .with_width(1.0),
+            canvas::Stroke::default().with_color(grid).with_width(1.0),
         );
-        let diagonal = Path::line(Point::new(inset, inset + h), Point::new(inset + w, inset));
+        let diagonal = Path::line(Point::new(INSET, INSET + h), Point::new(INSET + w, INSET));
         frame.stroke(
             &diagonal,
-            canvas::Stroke::default()
-                .with_color(Color::from_rgb(0.35, 0.37, 0.42))
-                .with_width(1.0),
+            canvas::Stroke::default().with_color(grid).with_width(1.0),
         );
         let curve_path = Path::new(|builder| {
             const STEPS: usize = 40;
             for i in 0..=STEPS {
                 let x = i as f32 / STEPS as f32;
                 let y = self.curve.apply_unsigned(x);
-                let px = inset + x * w;
-                let py = inset + h - y * h;
+                let px = INSET + x * w;
+                let py = INSET + h - y * h;
                 if i == 0 {
                     builder.move_to(Point::new(px, py));
                 } else {
@@ -57,9 +168,33 @@ impl canvas::Program<String> for CurveView {
         frame.stroke(
             &curve_path,
             canvas::Stroke::default()
-                .with_color(Color::from_rgb(0.35, 0.60, 0.95))
+                .with_color(curve_color)
                 .with_width(2.0),
         );
+        // Точки кастомной кривой: draggable interior, закреплённые концы.
+        if let Curve::Custom { points } = &self.curve {
+            if self.editable {
+                let n = points.len();
+                let hovered = cursor
+                    .position_in(bounds)
+                    .and_then(|pt| self.point_at(bounds, pt));
+                for (i, (_, y)) in points.iter().enumerate() {
+                    let x = i as f32 / (n - 1).max(1) as f32;
+                    let center = Point::new(INSET + x * w, INSET + h - y * h);
+                    let active = *state == Some(i) || hovered == Some(i);
+                    let locked = i == 0 || i == n - 1;
+                    let r = if active { 6.0 } else { 4.5 };
+                    let color = if locked { grid } else { curve_color };
+                    frame.fill(&Path::circle(center, r), color);
+                    frame.stroke(
+                        &Path::circle(center, r),
+                        canvas::Stroke::default()
+                            .with_color(p.background)
+                            .with_width(1.5),
+                    );
+                }
+            }
+        }
         vec![frame.into_geometry()]
     }
 }

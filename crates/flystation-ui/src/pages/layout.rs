@@ -26,7 +26,10 @@ pub enum ActionKindChoice {
     Turbo,
     Toggle,
     Shift,
+    /// Макрос — последовательность шагов (Action::Combo движка).
     Combo,
+    /// Комбо — одновременное нажатие 2–4 целей (Action::Chord).
+    Chord,
 }
 
 impl ActionKindChoice {
@@ -39,7 +42,8 @@ impl ActionKindChoice {
             Self::Turbo => "Turbo",
             Self::Toggle => "Toggle",
             Self::Shift => "Shift",
-            Self::Combo => "Макрос (комбо)",
+            Self::Combo => "Макрос",
+            Self::Chord => "Комбо",
         }
     }
 
@@ -53,6 +57,7 @@ impl ActionKindChoice {
             Some(Action::Toggle { .. }) => Self::Toggle,
             Some(Action::Shift { .. }) => Self::Shift,
             Some(Action::Combo { .. }) => Self::Combo,
+            Some(Action::Chord { .. }) => Self::Chord,
         }
     }
 }
@@ -238,11 +243,61 @@ pub enum LayoutMessage {
     ApplyPreset(String),
     ClearBinding,
     ToggleAdvanced,
+    /// Комбо (одновременное нажатие): редактор целей.
+    ChordTargetKindChanged(usize, ChordTargetKind),
+    ChordTargetChanged(usize, String),
+    AddChordTarget,
+    DeleteChordTarget(usize),
     /// Ручной ввод числа (turbo/активаторы): клик по числу открывает
     /// поле, Enter применяет.
     NumberEditStarted(NumberTarget),
     NumberTextChanged(String),
     NumberSubmitted,
+}
+
+/// Тип цели комбо: префикс строки движка (`key:`/`button:`/`mouse:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChordTargetKind {
+    Key,
+    Button,
+    Mouse,
+}
+
+impl ChordTargetKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Key => "Клавиша",
+            Self::Button => "Кнопка пада",
+            Self::Mouse => "Мышь",
+        }
+    }
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::Key => "key:",
+            Self::Button => "button:",
+            Self::Mouse => "mouse:",
+        }
+    }
+    pub fn default_code(self) -> &'static str {
+        match self {
+            Self::Key => "KEY_A",
+            Self::Button => "A",
+            Self::Mouse => "BTN_LEFT",
+        }
+    }
+    pub fn from_mapping(m: &str) -> Self {
+        match input_engine::profile::parse_target(m) {
+            Some(("button", _)) => Self::Button,
+            Some(("mouse", _)) => Self::Mouse,
+            _ => Self::Key,
+        }
+    }
+}
+
+impl std::fmt::Display for ChordTargetKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
 }
 
 pub fn action_label(action: &Action) -> String {
@@ -254,6 +309,24 @@ pub fn action_label(action: &Action) -> String {
         Action::Toggle { code } => format!("toggle {code}"),
         Action::Shift { layer } => format!("shift на слой {layer}"),
         Action::Combo { name } => format!("макрос {name}"),
+        Action::Chord { targets } => format!(
+            "комбо: {}",
+            targets
+                .iter()
+                .map(|t| target_label(t))
+                .collect::<Vec<_>>()
+                .join(" + ")
+        ),
+    }
+}
+
+/// Понятная подпись цели с префиксом (`key:`/`button:`/`mouse:`).
+pub fn target_label(mapping: &str) -> String {
+    match input_engine::profile::parse_target(mapping) {
+        Some(("key", code)) => key_label(code),
+        Some(("button", code)) => short_button_name(code).to_string(),
+        Some(("mouse", code)) => mouse_button_label(code).to_string(),
+        _ => mapping.to_string(),
     }
 }
 
@@ -266,6 +339,7 @@ pub fn action_target(action: &Action) -> String {
         Action::MouseButton { button } => button.clone(),
         Action::Shift { layer } => layer.clone(),
         Action::Combo { name } => name.clone(),
+        Action::Chord { targets } => targets.join("+"),
     }
 }
 
@@ -293,6 +367,7 @@ pub fn action_badge(action: &Action) -> String {
         Action::Toggle { code } => format!("Tg:{}", short_button_name(code)),
         Action::Shift { layer } => format!("Sh:{}", layer.chars().take(4).collect::<String>()),
         Action::Combo { name } => format!("Co:{}", name.chars().take(4).collect::<String>()),
+        Action::Chord { targets } => format!("Ch{}", targets.len()),
     }
 }
 
@@ -356,6 +431,68 @@ fn chip<'a>(label: String, active: bool, msg: LayoutMessage) -> Element<'a, Layo
         .padding([5, 12])
         .on_press(msg)
         .into()
+}
+
+/// Одна цель комбо: тип + цель из списка (+ значок мыши) + удаление.
+fn chord_target_row<'a>(i: usize, mapping: &'a str) -> Element<'a, LayoutMessage> {
+    let kind = ChordTargetKind::from_mapping(mapping);
+    let code = input_engine::profile::parse_target(mapping)
+        .map(|(_, c)| c)
+        .unwrap_or(mapping);
+    let kind_picker = pick_list(
+        vec![
+            ChordTargetKind::Key,
+            ChordTargetKind::Button,
+            ChordTargetKind::Mouse,
+        ],
+        Some(kind),
+        move |k| LayoutMessage::ChordTargetKindChanged(i, k),
+    );
+    let target_picker: Element<'a, LayoutMessage> = match kind {
+        ChordTargetKind::Key => {
+            let choices = key_choices(code);
+            let current = choices.iter().find(|c| c.value == code).cloned();
+            pick_list(choices, current, move |c| {
+                LayoutMessage::ChordTargetChanged(i, c.value)
+            })
+            .into()
+        }
+        ChordTargetKind::Button => {
+            let options = options_with_current(
+                ALL_BUTTONS.iter().map(|(n, _)| n.to_string()).collect(),
+                code,
+            );
+            pick_list(options, Some(code.to_string()), move |v| {
+                LayoutMessage::ChordTargetChanged(i, v)
+            })
+            .into()
+        }
+        ChordTargetKind::Mouse => {
+            let choices = mouse_choices(code);
+            let current = choices.iter().find(|c| c.value == code).cloned();
+            row![
+                icon::mouse(icon::MousePart::from_code(code), 26.0),
+                pick_list(choices, current, move |c| {
+                    LayoutMessage::ChordTargetChanged(i, c.value)
+                }),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center)
+            .into()
+        }
+    };
+    row![
+        kind_picker,
+        target_picker,
+        button(text("Удалить").size(12))
+            .style(theme::danger_style_button)
+            .padding([4, 10])
+            .on_press(LayoutMessage::DeleteChordTarget(i)),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center)
+    .wrap()
+    .into()
 }
 
 /// Полоса слоёв: Base + Shift-слои, создание копии слоя, удаление.
@@ -454,6 +591,7 @@ pub fn button_inspector<'a>(
         ActionKindChoice::Button,
         ActionKindChoice::Key,
         ActionKindChoice::MouseButton,
+        ActionKindChoice::Chord,
         ActionKindChoice::Turbo,
         ActionKindChoice::Toggle,
         ActionKindChoice::Shift,
@@ -557,6 +695,23 @@ pub fn button_inspector<'a>(
                     .spacing(8)
                     .align_y(iced::Alignment::Center),
                 );
+            }
+            Action::Chord { targets } => {
+                col = col.push(
+                    text("Комбо — одновременное нажатие 2–4 целей, пока зажата кнопка.")
+                        .size(12)
+                        .style(theme::muted_style),
+                );
+                for (i, t) in targets.iter().enumerate() {
+                    col = col.push(chord_target_row(i, t));
+                }
+                let mut add = button(text("Добавить цель").size(13))
+                    .style(theme::secondary_style)
+                    .padding([5, 12]);
+                if targets.len() < input_engine::profile::MAX_CHORD_TARGETS {
+                    add = add.on_press(LayoutMessage::AddChordTarget);
+                }
+                col = col.push(add);
             }
         }
         if let Action::Turbo { rate_hz, .. } = action {

@@ -541,6 +541,52 @@ impl Engine {
                         }
                     }
                     Action::Shift { .. } => {}
+                    Action::Chord { targets } => {
+                        // Комбо: одновременное нажатие всех целей, пока
+                        // источник зажат. Клавиши/мышь — по краям через
+                        // владельцев, кнопки пада — покадрово в out_buttons.
+                        for t in targets {
+                            if let Some(code) = t.strip_prefix("key:") {
+                                if eff_pressed && !eff_was {
+                                    press_held(
+                                        &mut self.key_owners,
+                                        code,
+                                        Owner::Layer,
+                                        &mut pressed_keys,
+                                    );
+                                } else if !eff_pressed && eff_was {
+                                    release_held(
+                                        &mut self.key_owners,
+                                        code,
+                                        Owner::Layer,
+                                        &mut released_keys,
+                                    );
+                                }
+                            } else if let Some(code) = t.strip_prefix("button:") {
+                                if eff_pressed {
+                                    if let Some(flag) = parse_button(code) {
+                                        out_buttons.insert(flag);
+                                    }
+                                }
+                            } else if let Some(btn) = t.strip_prefix("mouse:") {
+                                if eff_pressed && !eff_was {
+                                    press_held(
+                                        &mut self.mouse_owners,
+                                        btn,
+                                        Owner::Layer,
+                                        &mut pressed_mouse,
+                                    );
+                                } else if !eff_pressed && eff_was {
+                                    release_held(
+                                        &mut self.mouse_owners,
+                                        btn,
+                                        Owner::Layer,
+                                        &mut released_mouse,
+                                    );
+                                }
+                            }
+                        }
+                    }
                     Action::Combo { name } => {
                         if eff_pressed && !eff_was {
                             if let Some(idx) =
@@ -948,6 +994,60 @@ mod tests {
         let out = e.process(&state(Buttons::M3), 0);
         assert_eq!(out.mouse_events.len(), 1);
         assert!(out.mouse_events[0].pressed);
+    }
+
+    #[test]
+    fn chord_presses_all_targets_together() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::Chord {
+                targets: vec![
+                    "key:KEY_LEFTCTRL".into(),
+                    "key:KEY_C".into(),
+                    "button:A".into(),
+                    "mouse:BTN_LEFT".into(),
+                ],
+            },
+        );
+        let mut e = Engine::new(profile_with(map));
+        let out = e.process(&state(Buttons::M1), 0);
+        // Две клавиши и кнопка мыши нажаты одновременно, кнопка пада в выходе.
+        assert_eq!(out.key_events.len(), 2);
+        assert!(out.key_events.iter().all(|k| k.pressed));
+        assert_eq!(out.mouse_events.len(), 1);
+        assert!(out.mouse_events[0].pressed);
+        assert!(out.pad.buttons.contains(Buttons::A));
+        // Удержание — без повторных событий.
+        let out = e.process(&state(Buttons::M1), 10);
+        assert!(out.key_events.is_empty());
+        assert!(out.mouse_events.is_empty());
+        assert!(out.pad.buttons.contains(Buttons::A));
+        // Отпускание — все цели отпущены.
+        let out = e.process(&state(Buttons::empty()), 20);
+        assert_eq!(out.key_events.len(), 2);
+        assert!(out.key_events.iter().all(|k| !k.pressed));
+        assert_eq!(out.mouse_events.len(), 1);
+        assert!(!out.mouse_events[0].pressed);
+        assert!(!out.pad.buttons.contains(Buttons::A));
+    }
+
+    #[test]
+    fn chord_released_on_profile_change() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::Chord {
+                targets: vec!["key:KEY_A".into(), "key:KEY_B".into()],
+            },
+        );
+        let mut e = Engine::new(profile_with(map));
+        let out = e.process(&state(Buttons::M1), 0);
+        assert_eq!(out.key_events.len(), 2);
+        // Смена профиля отпускает зажатые цели комбо (без залипания).
+        let batch = e.set_profile(profile_with(BTreeMap::new()));
+        assert_eq!(batch.key_events.len(), 2);
+        assert!(batch.key_events.iter().all(|k| !k.pressed));
     }
 
     fn profile_with_activator(
