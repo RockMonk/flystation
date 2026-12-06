@@ -194,6 +194,11 @@ pub struct Engine {
     shortcut_detector: ShortcutDetector,
     slot_detector: SlotHotkeyDetector,
     combo_players: Vec<Option<ComboPlayer>>,
+    /// Аналоговые переопределения от комбо-макросов: (владелец-комбо,
+    /// значение). Стик — (x, y), триггер — u8. Применяются поверх
+    /// обработанного ввода, сбрасываются при остановке комбо-владельца.
+    combo_stick: [Option<(usize, i16, i16)>; 2],
+    combo_trigger: [Option<(usize, u8)>; 2],
     gyro_processor: GyroProcessor,
     prev_now_ms: Option<u64>,
     stick_mouse_processor: StickToMouseProcessor,
@@ -219,6 +224,8 @@ impl Engine {
             shortcut_detector,
             slot_detector,
             combo_players,
+            combo_stick: [None; 2],
+            combo_trigger: [None; 2],
             gyro_processor: GyroProcessor::new(),
             prev_now_ms: None,
             stick_mouse_processor: StickToMouseProcessor::new(),
@@ -279,6 +286,8 @@ impl Engine {
         self.pulse_until = [0; N];
         self.prev_effective = [false; N];
         self.combo_players = vec![None; self.profile.combos.len()];
+        self.combo_stick = [None; 2];
+        self.combo_trigger = [None; 2];
         self.gyro_processor.reset();
         self.prev_now_ms = None;
         self.stick_mouse_processor.reset();
@@ -662,6 +671,12 @@ impl Engine {
                             &mut released_mouse,
                         );
                     }
+                    ComboEvent::Stick { side, x, y } => {
+                        self.combo_stick[side.index()] = Some((idx, x, y));
+                    }
+                    ComboEvent::Trigger { side, value } => {
+                        self.combo_trigger[side.index()] = Some((idx, value));
+                    }
                     ComboEvent::Rumble {
                         left,
                         right,
@@ -686,6 +701,21 @@ impl Engine {
                     Owner::Combo(idx),
                     &mut released_mouse,
                 );
+                // Снимаем аналоговые переопределения этого комбо.
+                for s in 0..2 {
+                    if self.combo_stick[s]
+                        .map(|(o, _, _)| o == idx)
+                        .unwrap_or(false)
+                    {
+                        self.combo_stick[s] = None;
+                    }
+                    if self.combo_trigger[s]
+                        .map(|(o, _)| o == idx)
+                        .unwrap_or(false)
+                    {
+                        self.combo_trigger[s] = None;
+                    }
+                }
                 self.combo_players[idx] = None;
             }
         }
@@ -825,6 +855,22 @@ impl Engine {
                 button,
                 pressed: false,
             });
+        }
+
+        // Аналоговые переопределения комбо-макросов поверх ввода.
+        if let Some((_, x, y)) = self.combo_stick[0] {
+            pad.lx = x;
+            pad.ly = y;
+        }
+        if let Some((_, x, y)) = self.combo_stick[1] {
+            pad.rx = x;
+            pad.ry = y;
+        }
+        if let Some((_, v)) = self.combo_trigger[0] {
+            pad.lt = v;
+        }
+        if let Some((_, v)) = self.combo_trigger[1] {
+            pad.rt = v;
         }
 
         pad.buttons = out_buttons;
@@ -1048,6 +1094,49 @@ mod tests {
         let batch = e.set_profile(profile_with(BTreeMap::new()));
         assert_eq!(batch.key_events.len(), 2);
         assert!(batch.key_events.iter().all(|k| !k.pressed));
+    }
+
+    #[test]
+    fn combo_analog_steps_override_pad_then_release() {
+        use crate::combos::{Combo, ComboStep, Side};
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::Combo {
+                name: "move".into(),
+            },
+        );
+        let mut p = profile_with(map);
+        p.combos.push(Combo {
+            name: "move".into(),
+            steps: vec![
+                ComboStep::Stick {
+                    side: Side::Left,
+                    x: 20000,
+                    y: -10000,
+                },
+                ComboStep::Trigger {
+                    side: Side::Right,
+                    value: 200,
+                },
+                ComboStep::Pause { ms: 100 },
+            ],
+            repeat: 1,
+        });
+        let mut e = Engine::new(p);
+        // Макрос стартовал: аналог переопределён поверх ввода.
+        let out = e.process(&state(Buttons::M1), 0);
+        assert_eq!(out.pad.lx, 20000);
+        assert_eq!(out.pad.ly, -10000);
+        assert_eq!(out.pad.rt, 200);
+        // Во время паузы положение держится, даже если ввод нулевой.
+        let out = e.process(&state(Buttons::empty()), 50);
+        assert_eq!(out.pad.lx, 20000);
+        assert_eq!(out.pad.rt, 200);
+        // Макрос завершён — переопределение снято, ввод снова проходит.
+        let out = e.process(&state(Buttons::empty()), 100);
+        assert_eq!(out.pad.lx, 0);
+        assert_eq!(out.pad.rt, 0);
     }
 
     fn profile_with_activator(

@@ -204,7 +204,19 @@ pub struct LiveState {
     pub timestamp_ms: u64,
 }
 
-/// Переход кнопки геймпада из сессии демона для записи макросов.
+/// Снимок аналоговых осей для записи макросов (стики/триггеры).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalogSample {
+    pub lx: i16,
+    pub ly: i16,
+    pub rx: i16,
+    pub ry: i16,
+    pub lt: u8,
+    pub rt: u8,
+}
+
+/// Событие ввода из сессии демона для записи макросов: переход кнопки
+/// (button/pressed) либо снимок аналога (analog, button пустой).
 /// seq монотонно растёт в пределах процесса демона; timestamp_ms —
 /// настенные часы демона (SystemTime), как в LiveState.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +225,9 @@ pub struct InputEvent {
     pub timestamp_ms: u64,
     pub button: String,
     pub pressed: bool,
+    /// Some — аналоговый снимок; None — переход кнопки.
+    #[serde(default)]
+    pub analog: Option<AnalogSample>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -695,12 +710,28 @@ mod tests {
                 timestamp_ms: 1000,
                 button: "A".into(),
                 pressed: true,
+                analog: None,
             },
             InputEvent {
                 seq: 9,
                 timestamp_ms: 1120,
                 button: "A".into(),
                 pressed: false,
+                analog: None,
+            },
+            InputEvent {
+                seq: 10,
+                timestamp_ms: 1130,
+                button: String::new(),
+                pressed: false,
+                analog: Some(AnalogSample {
+                    lx: 1000,
+                    ly: -2000,
+                    rx: 0,
+                    ry: 0,
+                    lt: 0,
+                    rt: 128,
+                }),
             },
         ];
         let response = Response::input_events(events.clone());
@@ -709,6 +740,11 @@ mod tests {
         // Старый демон без поля input_events: serde(default) даёт None.
         let old = r#"{"ok":true,"error":null,"status":null,"device_info":null}"#;
         assert_eq!(decode_response(old).unwrap().input_events, None);
+        // Старое событие кнопки без поля analog: serde(default) даёт None.
+        let old_event = r#"{"seq":1,"timestamp_ms":5,"button":"B","pressed":true}"#;
+        let parsed: InputEvent = serde_json::from_str(old_event).unwrap();
+        assert_eq!(parsed.analog, None);
+        assert_eq!(parsed.button, "B");
     }
 
     #[test]

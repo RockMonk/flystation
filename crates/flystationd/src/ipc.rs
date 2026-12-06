@@ -45,6 +45,27 @@ pub fn push_input_event(s: &mut SharedState, timestamp_ms: u64, button: &str, pr
         timestamp_ms,
         button: button.to_string(),
         pressed,
+        analog: None,
+    });
+    while s.input_events.len() > INPUT_EVENT_CAP {
+        s.input_events.pop_front();
+    }
+}
+
+/// Записать снимок аналога (стики/триггеры) в тот же буфер. Вызывается
+/// во время записи макроса с прореживанием по времени и deadband.
+pub fn push_analog_event(
+    s: &mut SharedState,
+    timestamp_ms: u64,
+    sample: flystation_ipc::AnalogSample,
+) {
+    s.input_event_seq += 1;
+    s.input_events.push_back(InputEvent {
+        seq: s.input_event_seq,
+        timestamp_ms,
+        button: String::new(),
+        pressed: false,
+        analog: Some(sample),
     });
     while s.input_events.len() > INPUT_EVENT_CAP {
         s.input_events.pop_front();

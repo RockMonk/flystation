@@ -1261,3 +1261,47 @@ LED, поля пада, пресеты кривых с drag, запись кно
     — OK; симлинки ~/.local/bin подхватят новые бинарники.
   - Живой прогон с пользователем: цвета/скорость streamlined, drag кривых,
     комбо-сочетания в играх, запись кнопки геймпада в шаг.
+
+2026-12-06 — Запись смещений стиков и триггеров в макросы
+Запрос пользователя: запись в макрос смещения стиков и триггеров;
+поддержка XInput и Switch Pro — следующими этапами (сначала XInput-режим
+V4P, затем Switch Pro), по выбору пользователя.
+Файлы:
+  - crates/input-engine/src/combos.rs, engine.rs
+  - crates/flystation-ipc/src/lib.rs
+  - crates/flystationd/src/ipc.rs, main.rs
+  - crates/flystation-ui/src/macro_recorder.rs, number_edit.rs,
+    pages/combos.rs, app.rs
+Изменения:
+  - Движок: новые шаги ComboStep::Stick{side,x,y} и Trigger{side,value}
+    (Side::Left/Right); ComboEvent тех же видов. Переопределения
+    combo_stick/combo_trigger применяются поверх обработанного ввода
+    (после gyro/stick-mouse/mouse-stick) и держатся до остановки
+    комбо-владельца, при завершении снимаются без залипания;
+    set_profile также сбрасывает переопределения.
+  - IPC: AnalogSample{lx,ly,rx,ry,lt,rt}; InputEvent получил
+    serde(default) поле analog: Option<AnalogSample> — старые события
+    кнопок и старые ответы демона остаются совместимыми.
+  - Демон: во время mute (запись макроса) снимки аналога пишутся в тот же
+    кольцевой буфер с прореживанием ~50 Гц и deadband (стики >256 i16,
+    триггеры >4); вне mute аналог в буфер не пишется, горячий путь без
+    лишних аллокаций.
+  - UI: events_to_steps превращает снимки в шаги Stick/Trigger только по
+    изменившимся осям (первый снимок фиксирует оба стика), паузы между
+    событиями сохраняют тайминги движения; панель записи показывает строки
+    аналога. Ручное редактирование: кнопки «стик L/R» и «триггер L/R»
+    добавляют шаги, координаты x/y и значение триггера правятся ручным
+    вводом чисел (кламп i16 / 0..255).
+Проверка:
+  - Новые тесты: engine (combo_analog_steps_override_pad_then_release),
+    ipc (analog roundtrip + старое событие без поля analog), ui
+    (analog_samples_become_stick_and_trigger_steps,
+    analog_and_buttons_interleave_with_pauses, recent_lines_show_analog).
+  - cargo test --workspace — 212 passed, 0 failed (flydigi-proto 28,
+    flystation-ipc 7, flystation-ui 72, flystationd 10, input-engine 76,
+    platform 18, vdev 1); cargo fmt --all — OK;
+    cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo build --release -p flystation-ui -p flystationd -p flystation-cli
+    — OK; симлинки ~/.local/bin подхватят новые бинарники.
+  - Живой прогон с пользователем: запись движения стиков/триггеров в макрос
+    и его воспроизведение, ручная правка аналоговых шагов.

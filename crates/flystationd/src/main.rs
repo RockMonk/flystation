@@ -76,6 +76,25 @@ fn find_vendor_path() -> Option<String> {
     flydigi_proto::discovery::vendor_path(&devices)
 }
 
+/// Достаточно ли изменился аналог для записи нового снимка (deadband):
+/// стики > 256 i16 (~0.8% хода), триггеры > 4. Первый снимок — всегда.
+fn analog_changed(
+    prev: Option<flystation_ipc::AnalogSample>,
+    cur: flystation_ipc::AnalogSample,
+) -> bool {
+    match prev {
+        None => true,
+        Some(p) => {
+            (p.lx as i32 - cur.lx as i32).abs() > 256
+                || (p.ly as i32 - cur.ly as i32).abs() > 256
+                || (p.rx as i32 - cur.rx as i32).abs() > 256
+                || (p.ry as i32 - cur.ry as i32).abs() > 256
+                || (p.lt as i32 - cur.lt as i32).abs() > 4
+                || (p.rt as i32 - cur.rt as i32).abs() > 4
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn run_session(
     path: &str,
@@ -176,6 +195,11 @@ fn run_session_inner(
     let mut prev_buttons = flydigi_proto::state::Buttons::empty();
     let mut muted = false;
     let mut was_muted = false;
+    // Запись аналога (стики/триггеры) во время mute: прореживание по
+    // времени (~50 Гц) и deadband, чтобы не flood-ить буфер на 1000 Гц.
+    const ANALOG_INTERVAL: Duration = Duration::from_millis(20);
+    let mut last_analog: Option<Instant> = None;
+    let mut prev_analog: Option<flystation_ipc::AnalogSample> = None;
     // Единый арбитр вибрации: FF/IPC/комбо микшируются, стоп одного
     // источника не гасит остальные (аудит P1).
     let mut mixer = platform::RumbleMixer::default();
@@ -250,6 +274,33 @@ fn run_session_inner(
                             }
                         }
                     }
+                }
+                // Запись аналога во время mute: ~50 Гц + deadband.
+                if muted {
+                    let now_inst = Instant::now();
+                    if last_analog
+                        .map(|t| now_inst.duration_since(t) >= ANALOG_INTERVAL)
+                        .unwrap_or(true)
+                    {
+                        last_analog = Some(now_inst);
+                        let sample = flystation_ipc::AnalogSample {
+                            lx: s.lx,
+                            ly: s.ly,
+                            rx: s.rx,
+                            ry: s.ry,
+                            lt: s.lt,
+                            rt: s.rt,
+                        };
+                        if analog_changed(prev_analog, sample) {
+                            prev_analog = Some(sample);
+                            if let Ok(mut shared) = shared_state.lock() {
+                                crate::ipc::push_analog_event(&mut shared, s.timestamp_ms, sample);
+                            }
+                        }
+                    }
+                } else {
+                    prev_analog = None;
+                    last_analog = None;
                 }
                 if let Some(pm) = physical_mouse.as_mut() {
                     match pm.poll_delta() {

@@ -713,6 +713,24 @@ fn change_number_text(state: &mut FlyStation, text: String) {
     }
 }
 
+/// Правка координаты стика в шаге макроса (x или y).
+fn edit_combo_stick(state: &mut FlyStation, idx: usize, j: usize, val: i16, is_x: bool) {
+    use input_engine::combos::ComboStep;
+    if let Some(draft) = &mut state.draft {
+        draft.edit(|p| {
+            if let Some(ComboStep::Stick { x, y, .. }) =
+                p.combos.get_mut(idx).and_then(|c| c.steps.get_mut(j))
+            {
+                if is_x {
+                    *x = val;
+                } else {
+                    *y = val;
+                }
+            }
+        });
+    }
+}
+
 /// Enter в поле числа: разбор (запятая тоже допускается), кламп по
 /// лимитам движка и маршрутизация в обработчик своей страницы.
 fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
@@ -750,6 +768,24 @@ fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
                             }
                             _ => {}
                         }
+                    }
+                });
+            }
+        }
+        NumberTarget::ComboStickX(idx, j) => {
+            edit_combo_stick(state, idx, j, value.clamp(-32768.0, 32767.0) as i16, true);
+        }
+        NumberTarget::ComboStickY(idx, j) => {
+            edit_combo_stick(state, idx, j, value.clamp(-32768.0, 32767.0) as i16, false);
+        }
+        NumberTarget::ComboTriggerValue(idx, j) => {
+            use input_engine::combos::ComboStep;
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| {
+                    if let Some(ComboStep::Trigger { value: v, .. }) =
+                        p.combos.get_mut(idx).and_then(|c| c.steps.get_mut(j))
+                    {
+                        *v = value.clamp(0.0, 255.0) as u8;
                     }
                 });
             }
@@ -3795,12 +3831,14 @@ mod tests {
                 timestamp_ms: 1100,
                 button: "A".into(),
                 pressed: true,
+                analog: None,
             },
             InputEvent {
                 seq: 2,
                 timestamp_ms: 1180,
                 button: "A".into(),
                 pressed: false,
+                analog: None,
             },
         ];
         let _ = update(&mut state, Message::MacroEventsLoaded(Ok(events)));
@@ -3907,6 +3945,7 @@ mod tests {
                 timestamp_ms: 100,
                 button: "B".into(),
                 pressed: true,
+                analog: None,
             }])),
         );
         assert!(state.combo_button_armed);
@@ -3919,6 +3958,7 @@ mod tests {
                 timestamp_ms: 200,
                 button: "A".into(),
                 pressed: true,
+                analog: None,
             }])),
         );
         assert!(state.combo_button_capture.is_none());
