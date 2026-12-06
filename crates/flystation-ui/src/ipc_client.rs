@@ -168,10 +168,10 @@ pub async fn save_profile_file(toml: String) -> Result<String, String> {
     }
 }
 
-pub async fn list_profiles() -> Result<Vec<String>, String> {
+pub async fn list_profiles() -> Result<Vec<flystation_ipc::ProfileSummary>, String> {
     match req(Request::ListProfiles, Duration::from_millis(500)).await {
         Ok(resp) if resp.ok => resp
-            .profiles
+            .profile_summaries
             .ok_or_else(|| "сервис не вернул список профилей".to_string()),
         Ok(resp) => Err(resp
             .error

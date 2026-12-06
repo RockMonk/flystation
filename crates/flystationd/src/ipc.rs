@@ -291,7 +291,7 @@ impl IpcServer {
                 }
             }
             Request::ListProfiles => match list_profiles() {
-                Ok(names) => Response::profiles(names),
+                Ok(summaries) => Response::profile_summaries(summaries),
                 Err(e) => Response::error(format!("не удалось перечислить профили: {e}")),
             },
             Request::CurrentProfile => {
@@ -314,6 +314,23 @@ impl IpcServer {
                 };
                 if let Err(e) = profile.validate() {
                     return Response::error(format!("профиль не прошёл валидацию: {e}"));
+                }
+                if let Ok(s) = self.state.lock() {
+                    let kind = s.device_kind.clone();
+                    if !kind.is_empty()
+                        && !input_engine::profile::profile_matches_connected(&profile.device, &kind)
+                    {
+                        return Response::error(format!(
+                            "профиль '{}' создан для {} и не подходит для подключённого геймпада ({})",
+                            profile.name,
+                            input_engine::profile::device_label(&profile.device),
+                            if kind == "xinput" {
+                                "XInput Controller"
+                            } else {
+                                "Vader 4 Pro"
+                            }
+                        ));
+                    }
                 }
                 match self.state.lock() {
                     Ok(mut s) => {
@@ -438,17 +455,32 @@ impl IpcServer {
                 }
             }
             Request::GetProfile => {
-                let pending = self
+                let (pending, kind) = self
                     .state
                     .lock()
                     .ok()
-                    .and_then(|s| s.pending_profile.clone());
-                match pending {
+                    .map(|s| (s.pending_profile.clone(), s.device_kind.clone()))
+                    .unwrap_or_default();
+                // Pending отдаём только если движок реально его применил:
+                // чужой или непарсящийся профиль сессия отклоняет в пользу
+                // default для подключённого типа.
+                let usable = pending.and_then(|p| {
+                    let profile = input_engine::profile::Profile::from_toml(&p.toml).ok()?;
+                    if kind.is_empty()
+                        || input_engine::profile::profile_matches_connected(&profile.device, &kind)
+                    {
+                        Some(p)
+                    } else {
+                        None
+                    }
+                });
+                match usable {
                     Some(p) => Response::profile(p.name, p.toml),
                     None => {
-                        // Ничего не применялось — активен passthrough-default;
-                        // UI может редактировать и применить его (аудит P3).
-                        let p = input_engine::profile::Profile::default();
+                        // Ничего применимого нет — активен passthrough-default
+                        // для подключённого типа; UI может редактировать и
+                        // применить его (аудит P3).
+                        let p = input_engine::profile::Profile::default_for_connected_kind(&kind);
                         match p.to_toml() {
                             Ok(toml) => Response::profile(p.name, toml),
                             Err(e) => Response::error(format!(
@@ -494,6 +526,23 @@ impl IpcServer {
                     Ok(p) => p,
                     Err(e) => return Response::error(e),
                 };
+                if let Ok(s) = self.state.lock() {
+                    let kind = s.device_kind.clone();
+                    if !kind.is_empty()
+                        && !input_engine::profile::profile_matches_connected(&profile.device, &kind)
+                    {
+                        return Response::error(format!(
+                            "профиль '{}' создан для {} и не подходит для подключённого геймпада ({})",
+                            profile.name,
+                            input_engine::profile::device_label(&profile.device),
+                            if kind == "xinput" {
+                                "XInput Controller"
+                            } else {
+                                "Vader 4 Pro"
+                            }
+                        ));
+                    }
+                }
                 profile.gyro = settings.gyro.clone();
                 profile.stick_to_mouse = settings.stick_to_mouse;
                 profile.mouse_to_stick = settings.mouse_to_stick;
@@ -692,22 +741,31 @@ fn delete_profile_toml(stem: &str, active_name: Option<&str>) -> Result<(), Stri
     std::fs::remove_file(&path).map_err(|e| format!("не удалось удалить профиль {stem}: {e}"))
 }
 
-fn list_profiles() -> std::io::Result<Vec<String>> {
+fn list_profiles() -> std::io::Result<Vec<flystation_ipc::ProfileSummary>> {
     let dir = profiles_dir();
     if !dir.exists() {
         return Ok(Vec::new());
     }
-    let mut names = Vec::new();
+    let mut summaries = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         if path.extension().and_then(|e| e.to_str()) == Some("toml") {
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                names.push(stem.to_string());
+                let (name, device) = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|text| input_engine::profile::Profile::from_toml(&text).ok())
+                    .map(|p| (p.name, p.device))
+                    .unwrap_or_else(|| (stem.to_string(), String::new()));
+                summaries.push(flystation_ipc::ProfileSummary {
+                    stem: stem.to_string(),
+                    name,
+                    device,
+                });
             }
         }
     }
-    names.sort();
-    Ok(names)
+    summaries.sort_by(|a, b| a.stem.cmp(&b.stem));
+    Ok(summaries)
 }
 
 #[cfg(test)]

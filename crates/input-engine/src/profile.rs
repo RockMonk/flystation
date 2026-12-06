@@ -21,6 +21,52 @@ pub struct AnalogSettings {
     pub right_trigger: TriggerSettings,
 }
 
+/// Значения поля `device` профиля и соответствующие им типы
+/// подключённого устройства (`DaemonStatus.device_kind`).
+pub const DEVICE_VADER4PRO: &str = "vader4pro";
+pub const DEVICE_XINPUT: &str = "xinput";
+
+/// Тип подключённого устройства, для которого создан профиль:
+/// `vader4pro` (и legacy `flydigi-v1`) — «flydigi-v1», `xinput` —
+/// «xinput». Неизвестное значение — None.
+pub fn connected_kind_of(device: &str) -> Option<&'static str> {
+    match device {
+        "vader4pro" | "flydigi-v1" => Some("flydigi-v1"),
+        "xinput" => Some("xinput"),
+        _ => None,
+    }
+}
+
+/// Можно ли применить профиль к подключённому геймпаду этого типа.
+/// Пустой connected_kind (геймпад не подключён) — нельзя.
+pub fn profile_matches_connected(device: &str, connected_kind: &str) -> bool {
+    if connected_kind.is_empty() {
+        return false;
+    }
+    match connected_kind_of(device) {
+        Some(kind) => kind == connected_kind,
+        None => device == connected_kind,
+    }
+}
+
+/// Значение `device` для нового профиля под подключённый тип.
+pub fn default_device_for_connected_kind(connected_kind: &str) -> &'static str {
+    if connected_kind == "xinput" {
+        DEVICE_XINPUT
+    } else {
+        DEVICE_VADER4PRO
+    }
+}
+
+/// Человекочитаемая подпись типа геймпада профиля для UI.
+pub fn device_label(device: &str) -> &'static str {
+    match connected_kind_of(device) {
+        Some("xinput") => "XInput Controller",
+        Some(_) => "Vader 4 Pro",
+        None => "другой геймпад",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
     pub name: String,
@@ -129,6 +175,16 @@ pub enum ProfileError {
 }
 
 impl Profile {
+    /// Passthrough-профиль по умолчанию для подключённого типа
+    /// геймпада: device соответствует типу, чтобы черновик в UI
+    /// можно было применить к этому геймпаду.
+    pub fn default_for_connected_kind(connected_kind: &str) -> Self {
+        Self {
+            device: default_device_for_connected_kind(connected_kind).to_string(),
+            ..Self::default()
+        }
+    }
+
     pub fn from_toml(s: &str) -> Result<Self, ProfileError> {
         Ok(toml::from_str(s)?)
     }
@@ -369,5 +425,19 @@ mod tests {
                 .insert("M1".into(), Action::Chord { targets: bad });
             assert!(p.validate().is_err());
         }
+    }
+
+    #[test]
+    fn profile_device_matching() {
+        assert!(profile_matches_connected("vader4pro", "flydigi-v1"));
+        assert!(profile_matches_connected("flydigi-v1", "flydigi-v1"));
+        assert!(profile_matches_connected("xinput", "xinput"));
+        assert!(!profile_matches_connected("vader4pro", "xinput"));
+        assert!(!profile_matches_connected("xinput", "flydigi-v1"));
+        assert!(!profile_matches_connected("vader4pro", ""));
+        assert_eq!(device_label("vader4pro"), "Vader 4 Pro");
+        assert_eq!(device_label("xinput"), "XInput Controller");
+        assert_eq!(default_device_for_connected_kind("xinput"), "xinput");
+        assert_eq!(default_device_for_connected_kind("flydigi-v1"), "vader4pro");
     }
 }

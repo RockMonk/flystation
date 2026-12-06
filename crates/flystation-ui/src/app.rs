@@ -82,8 +82,12 @@ pub struct FlyStation {
     draft: Option<ProfileDraft>,
     draft_error: Option<String>,
     toasts: Vec<Toast>,
-    profiles: Vec<String>,
+    profiles: Vec<flystation_ipc::ProfileSummary>,
     profiles_error: Option<String>,
+    /// Просмотр чужого профиля в «Профилях»: профиль и stem файла.
+    /// Черновик и применённый профиль при этом не меняются.
+    preview_profile: Option<Profile>,
+    preview_stem: Option<String>,
     new_profile_name: String,
     confirm_delete: Option<String>,
     export_path: String,
@@ -147,6 +151,8 @@ impl Default for FlyStation {
             toasts: Vec::new(),
             profiles: Vec::new(),
             profiles_error: None,
+            preview_profile: None,
+            preview_stem: None,
             new_profile_name: String::new(),
             confirm_delete: None,
             export_path: String::new(),
@@ -217,9 +223,13 @@ pub enum Message {
     DismissToast(usize),
     LiveTick,
     LiveStateLoaded(Result<LiveState, String>),
-    ProfilesLoaded(Result<Vec<String>, String>),
+    ProfilesLoaded(Result<Vec<flystation_ipc::ProfileSummary>, String>),
     Profiles(ProfilesMessage),
     NamedProfileForApply(Result<(String, String), String>),
+    NamedProfileForPreview {
+        source_stem: String,
+        result: Result<(String, String), String>,
+    },
     NamedProfileForDuplicate {
         source_stem: String,
         result: Result<(String, String), String>,
@@ -519,6 +529,16 @@ fn named_for_apply_task(stem: String) -> Task<Message> {
     Task::perform(
         ipc_client::load_named_profile(stem),
         Message::NamedProfileForApply,
+    )
+}
+
+fn named_for_preview_task(stem: String) -> Task<Message> {
+    Task::perform(
+        ipc_client::load_named_profile(stem.clone()),
+        move |result| Message::NamedProfileForPreview {
+            source_stem: stem.clone(),
+            result,
+        },
     )
 }
 
@@ -1284,6 +1304,20 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 push_toast(state, "нет загруженного профиля для применения".into());
                 return Task::none();
             };
+            let kind = connected_kind(state);
+            if !kind.is_empty()
+                && !input_engine::profile::profile_matches_connected(&draft.current().device, kind)
+            {
+                push_toast(
+                    state,
+                    format!(
+                        "профиль '{}' создан для {} и не подходит для подключённого геймпада",
+                        draft.current().name,
+                        input_engine::profile::device_label(&draft.current().device)
+                    ),
+                );
+                return Task::none();
+            }
             match draft.current().to_toml() {
                 Ok(toml) => apply_profile_task(toml),
                 Err(e) => {
@@ -1346,6 +1380,8 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             match result {
                 Ok(name) => {
                     state.profile_name = Some(name.clone());
+                    state.preview_profile = None;
+                    state.preview_stem = None;
                     sync_motion_from_draft(state);
                     push_toast(state, format!("профиль применён: {name}"));
                 }
@@ -1453,6 +1489,26 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 Task::none()
             }
         },
+        Message::NamedProfileForPreview {
+            source_stem,
+            result,
+        } => match result {
+            Ok((_name, toml)) => match Profile::from_toml(&toml) {
+                Ok(profile) => {
+                    state.preview_profile = Some(profile);
+                    state.preview_stem = Some(source_stem);
+                    Task::none()
+                }
+                Err(e) => {
+                    push_toast(state, format!("профиль не парсится: {e}"));
+                    Task::none()
+                }
+            },
+            Err(e) => {
+                push_toast(state, format!("не удалось загрузить профиль: {e}"));
+                Task::none()
+            }
+        },
         Message::NamedProfileForDuplicate {
             source_stem,
             result,
@@ -1516,7 +1572,38 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
 
 fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> Task<Message> {
     match msg {
-        ProfilesMessage::Apply(stem) => named_for_apply_task(stem),
+        ProfilesMessage::Apply(stem) => {
+            let kind = connected_kind(state);
+            let mismatched = state
+                .profiles
+                .iter()
+                .find(|s| s.stem == stem)
+                .map(|s| {
+                    !kind.is_empty()
+                        && !input_engine::profile::profile_matches_connected(&s.device, kind)
+                })
+                .unwrap_or(false);
+            if mismatched {
+                if let Some(summary) = state.profiles.iter().find(|s| s.stem == stem) {
+                    push_toast(
+                        state,
+                        format!(
+                            "профиль '{}' создан для {} и не подходит для подключённого геймпада",
+                            summary.name,
+                            input_engine::profile::device_label(&summary.device)
+                        ),
+                    );
+                }
+                return Task::none();
+            }
+            named_for_apply_task(stem)
+        }
+        ProfilesMessage::View(stem) => named_for_preview_task(stem),
+        ProfilesMessage::ClosePreview => {
+            state.preview_profile = None;
+            state.preview_stem = None;
+            Task::none()
+        }
         ProfilesMessage::Duplicate(stem) => named_for_duplicate_task(stem),
         ProfilesMessage::ConfirmDelete(stem) => {
             state.confirm_delete = Some(stem);
@@ -1543,6 +1630,9 @@ fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> Task<Message
                 .map(|d| d.current().clone())
                 .unwrap_or_default();
             profile.name = name;
+            profile.device =
+                input_engine::profile::default_device_for_connected_kind(connected_kind(state))
+                    .to_string();
             let created = profile
                 .validate()
                 .map_err(|e| e.to_string())
@@ -2466,6 +2556,15 @@ fn is_xinput(state: &FlyStation) -> bool {
         .is_some_and(|s| s.device_kind == "xinput")
 }
 
+/// Тип подключённого геймпада из статуса сервиса ("" — нет устройства).
+fn connected_kind(state: &FlyStation) -> &str {
+    state
+        .status
+        .as_ref()
+        .map(|s| s.device_kind.as_str())
+        .unwrap_or("")
+}
+
 fn diagnostics_text(state: &FlyStation) -> String {
     let daemon = match &state.status {
         Some(s) => format!("сервис: pid {}, версия {}, протокол {}, uptime {} мс\nустройство: {}\nтип: {}\nпуть: {}\nкадры: {} Гц, p50/p95/max: {}/{}/{} мкс", s.pid, s.daemon_version, s.protocol_version, s.uptime_ms, if s.device_connected { "подключено" } else { "нет" }, if s.device_kind.is_empty() { "-" } else { s.device_kind.as_str() }, s.device_path.as_deref().unwrap_or("-"), s.frames_hz, s.latency_p50_us, s.latency_p95_us, s.latency_max_us),
@@ -3161,7 +3260,12 @@ fn header(state: &FlyStation) -> Element<'_, Message> {
         if dirty {
             revert = revert.on_press(Message::DraftRevert);
             save = save.on_press(Message::DraftSave);
-            apply = apply.on_press(Message::DraftApply);
+            let kind = connected_kind(state);
+            if kind.is_empty()
+                || input_engine::profile::profile_matches_connected(&draft.current().device, kind)
+            {
+                apply = apply.on_press(Message::DraftApply);
+            }
         }
         controls = controls
             .push(undo)
@@ -3226,7 +3330,7 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
     let device_card = container(
         column![
             text(if is_xinput(state) {
-                "Vader 4 Pro (XInput)"
+                "XInput Controller"
             } else {
                 "Vader 4 Pro"
             })
@@ -3567,11 +3671,11 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
         .map(|s| s.buttons.clone())
         .unwrap_or_default();
     let layer_name = layout_layer_name(state);
-    let mapped: Vec<(String, String)> = state
-        .draft
-        .as_ref()
-        .and_then(|d| {
-            let profile = d.current();
+    // Просмотр чужого профиля: бейджи берутся из него, а схема пада —
+    // по его типу геймпада, а не по подключённому.
+    let preview = state.preview_profile.as_ref();
+    let mapped: Vec<(String, String)> = preview
+        .map(|profile| {
             profile
                 .layers
                 .iter()
@@ -3583,9 +3687,32 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
                         .map(|(name, action)| (name.clone(), layout::action_badge(action)))
                         .collect()
                 })
+                .unwrap_or_default()
         })
-        .unwrap_or_default();
-    let xinput = is_xinput(state);
+        .unwrap_or_else(|| {
+            state
+                .draft
+                .as_ref()
+                .and_then(|d| {
+                    let profile = d.current();
+                    profile
+                        .layers
+                        .iter()
+                        .find(|l| l.name == layer_name)
+                        .or(profile.layers.first())
+                        .map(|l| {
+                            l.map
+                                .iter()
+                                .map(|(name, action)| (name.clone(), layout::action_badge(action)))
+                                .collect()
+                        })
+                })
+                .unwrap_or_default()
+        });
+    let xinput = match preview {
+        Some(p) => input_engine::profile::connected_kind_of(&p.device) == Some("xinput"),
+        None => is_xinput(state),
+    };
     let pad_view = if xinput {
         PadView::Top
     } else {
@@ -3620,18 +3747,48 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
         ));
     }
     let view_row = view_row.wrap();
-    let pad = column![view_row, pad_canvas]
+    let mut pad_col = column![view_row, pad_canvas]
         .spacing(10)
         .align_x(Alignment::Center)
         .height(Length::Fill);
-    let mut profiles_col = column![profiles::view(
-        &state.profiles,
-        state.profile_name.as_deref(),
-        &state.new_profile_name,
-        state.confirm_delete.as_deref(),
-        &state.export_path,
-        &state.import_path,
-    )
+    if let Some(profile) = preview {
+        let kind = connected_kind(state);
+        let note = if !kind.is_empty()
+            && !input_engine::profile::profile_matches_connected(&profile.device, kind)
+        {
+            "только просмотр, применить нельзя"
+        } else {
+            "применённый профиль не изменён"
+        };
+        let banner = row![
+            text(format!(
+                "Просмотр профиля «{}» ({}) — {}",
+                profile.name,
+                input_engine::profile::device_label(&profile.device),
+                note
+            ))
+            .size(12)
+            .style(theme::muted_style),
+            button(text("Вернуться к подключённому геймпаду").size(12))
+                .style(theme::secondary_style)
+                .padding([4, 10])
+                .on_press(Message::Profiles(ProfilesMessage::ClosePreview)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        pad_col = column![banner, pad_col].spacing(8).height(Length::Fill);
+    }
+    let pad = pad_col;
+    let mut profiles_col = column![profiles::view(profiles::ProfilesView {
+        profiles: &state.profiles,
+        active: state.profile_name.as_deref(),
+        connected_kind: connected_kind(state),
+        preview_stem: state.preview_stem.as_deref(),
+        new_name: &state.new_profile_name,
+        confirm_delete: state.confirm_delete.as_deref(),
+        export_path: &state.export_path,
+        import_path: &state.import_path,
+    })
     .map(Message::Profiles)]
     .spacing(8);
     if let Some(err) = &state.profiles_error {
