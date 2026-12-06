@@ -19,13 +19,19 @@ use iced::mouse;
 use iced::widget::canvas::{self, Event, Frame, Geometry, Path, Text};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector};
 
-pub const PAD_WIDTH: f32 = 640.0;
-pub const PAD_HEIGHT: f32 = 400.0;
+/// Видимая область схемы: поля слева/справа/снизу уменьшены в 2.4 раза
+/// (замечание пользователя 2026-12-06), чтобы пад занимал больше места
+/// в карточке. Координаты кнопок остаются в исходной системе 640×400;
+/// виджет показывает окно 524×373 со смещением (58, 0).
+pub const PAD_WIDTH: f32 = 524.0;
+pub const PAD_HEIGHT: f32 = 373.0;
+pub const PAD_ORIGIN_X: f32 = 58.0;
+pub const PAD_ORIGIN_Y: f32 = 0.0;
 /// Центр крестовины: выровнен с правым стиком по высоте (замечание
 /// пользователя 2026-12-06) и сдвинут правее, чтобы не мешать левому стику.
 pub const DPAD_CENTER: (f32, f32) = (260.0, 228.0);
 
-/// Масштаб и смещение схемы 640×400 под произвольные bounds виджета:
+/// Масштаб и центрирующее смещение видимой области под bounds виджета:
 /// вписываем целиком, не увеличиваем больше 1:1, центрируем.
 fn fit_transform(bounds: Rectangle) -> (f32, Vector) {
     let s = (bounds.width / PAD_WIDTH)
@@ -118,15 +124,19 @@ pub struct PadDiagram {
 }
 
 impl PadDiagram {
-    /// Курсор в координатах схемы 640×400 (обратно к fit_transform).
+    /// Курсор в координатах схемы 640×400 (обратно к fit_transform
+    /// и смещению видимой области).
     fn cursor_in_pad(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Point> {
         let (s, off) = fit_transform(bounds);
         if s <= f32::EPSILON {
             return None;
         }
-        cursor
-            .position_in(bounds)
-            .map(|p| Point::new((p.x - off.x) / s, (p.y - off.y) / s))
+        cursor.position_in(bounds).map(|p| {
+            Point::new(
+                (p.x - off.x) / s + PAD_ORIGIN_X,
+                (p.y - off.y) / s + PAD_ORIGIN_Y,
+            )
+        })
     }
 
     fn hit(&self, p: Point) -> Option<String> {
@@ -271,10 +281,12 @@ impl canvas::Program<String> for PadDiagram {
         };
 
         let mut frame = Frame::new(renderer, bounds.size());
-        // Схема 640×400 вписывается в доступный размер виджета.
+        // Видимая область 524×373 (поля обрезаны) вписывается в bounds;
+        // координаты кнопок остаются в исходной системе 640×400.
         let (s, off) = fit_transform(bounds);
         frame.translate(off);
         frame.scale(s);
+        frame.translate(Vector::new(-PAD_ORIGIN_X, -PAD_ORIGIN_Y));
 
         // Силуэт корпуса.
         let body_shape = body_path();
@@ -695,13 +707,23 @@ mod tests {
 
     #[test]
     fn fit_transform_centers_and_never_upscales() {
-        let (s, off) = fit_transform(Rectangle::new(Point::ORIGIN, Size::new(320.0, 200.0)));
+        let (s, off) = fit_transform(Rectangle::new(
+            Point::ORIGIN,
+            Size::new(PAD_WIDTH, PAD_HEIGHT),
+        ));
+        assert!((s - 1.0).abs() < 1e-6);
+        assert!(off.x.abs() < 1e-6 && off.y.abs() < 1e-6);
+        // Половинный размер — масштаб 0.5, без смещения.
+        let (s, off) = fit_transform(Rectangle::new(
+            Point::ORIGIN,
+            Size::new(PAD_WIDTH / 2.0, PAD_HEIGHT / 2.0),
+        ));
         assert!((s - 0.5).abs() < 1e-6);
         assert!(off.x.abs() < 1e-6 && off.y.abs() < 1e-6);
         // Широкие bounds: масштаб по высоте, центрирование по горизонтали.
-        let (s, off) = fit_transform(Rectangle::new(Point::ORIGIN, Size::new(1000.0, 200.0)));
-        assert!((s - 0.5).abs() < 1e-6);
-        assert!((off.x - 340.0).abs() < 1e-6);
+        let (s, off) = fit_transform(Rectangle::new(Point::ORIGIN, Size::new(1000.0, PAD_HEIGHT)));
+        assert!((s - 1.0).abs() < 1e-6);
+        assert!((off.x - (1000.0 - PAD_WIDTH) / 2.0).abs() < 1e-6);
         // Больше 1:1 не увеличиваем.
         let (s, _) = fit_transform(Rectangle::new(Point::ORIGIN, Size::new(1280.0, 800.0)));
         assert!((s - 1.0).abs() < 1e-6);

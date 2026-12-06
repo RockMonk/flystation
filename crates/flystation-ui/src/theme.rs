@@ -8,7 +8,7 @@ use iced::widget::{button, container, text};
 use iced::{Background, Border, Color, Theme};
 
 pub const ACCENT_DARK: Color = Color::from_rgb(0.56, 0.74, 0.62); // #8FBC9F шалфей
-pub const ACCENT_LIGHT: Color = Color::from_rgb(0.31, 0.54, 0.41); // #4E8A69
+pub const ACCENT_LIGHT: Color = Color::from_rgb(0.20, 0.45, 0.32); // #337351 глубже для контраста на белом
 pub const ON_ACCENT_DARK: Color = Color::from_rgb(0.06, 0.14, 0.10);
 pub const ON_ACCENT_LIGHT: Color = Color::WHITE;
 pub const SUCCESS: Color = Color::from_rgb(0.25, 0.73, 0.31);
@@ -26,8 +26,8 @@ pub fn app_theme(dark: bool) -> Theme {
         }
     } else {
         iced::theme::Palette {
-            background: Color::from_rgb(0.957, 0.961, 0.969), // #F4F5F7
-            text: Color::from_rgb(0.11, 0.12, 0.15),          // #1C1F26
+            background: Color::from_rgb(1.0, 1.0, 1.0), // #FFFFFF белый для контраста
+            text: Color::from_rgb(0.078, 0.086, 0.102), // #14161A почти чёрный
             primary: ACCENT_LIGHT,
             success: SUCCESS,
             danger: DANGER,
@@ -43,13 +43,13 @@ pub fn palette_is_dark(p: &iced::theme::Palette) -> bool {
     0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b < 0.5
 }
 
-/// Панель/карточка: фон чуть светлее (тёмная) или белее (светлая)
-/// основного фона, тонкая граница, радиус 12.
+/// Панель/карточка: фон чуть светлее (тёмная) или серее (светлая)
+/// основного фона, заметная граница, радиус 12.
 pub fn card_style(theme: &Theme) -> container::Style {
     let p = theme.palette();
     let dark = palette_is_dark(&p);
-    let bg = mix(p.background, p.text, if dark { 0.045 } else { 0.02 });
-    let border = mix(p.background, p.text, if dark { 0.14 } else { 0.16 });
+    let bg = mix(p.background, p.text, if dark { 0.045 } else { 0.035 });
+    let border = mix(p.background, p.text, if dark { 0.14 } else { 0.30 });
     container::Style {
         background: Some(Background::Color(bg)),
         text_color: Some(p.text),
@@ -62,11 +62,13 @@ pub fn card_style(theme: &Theme) -> container::Style {
     }
 }
 
-/// Приглушённый текст (подписи, пояснения).
+/// Приглушённый текст (подписи, пояснения): в светлой теме темнее,
+/// чтобы не выглядел блеклым.
 pub fn muted_style(theme: &Theme) -> text::Style {
     let p = theme.palette();
+    let t = if palette_is_dark(&p) { 0.62 } else { 0.52 };
     text::Style {
-        color: Some(mix(p.background, p.text, 0.62)),
+        color: Some(mix(p.background, p.text, t)),
     }
 }
 
@@ -141,7 +143,11 @@ pub fn nav_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
             };
             button::Style {
                 background: Some(Background::Color(bg)),
-                text_color: mix(p.background, p.text, 0.75),
+                text_color: mix(
+                    p.background,
+                    p.text,
+                    if palette_is_dark(&p) { 0.75 } else { 0.62 },
+                ),
                 border: Border {
                     radius: 8.0.into(),
                     ..Border::default()
@@ -157,10 +163,11 @@ pub fn nav_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
 pub fn chip_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         let p = theme.palette();
+        let dark = palette_is_dark(&p);
         let border_color = if active {
             p.primary
         } else {
-            mix(p.background, p.text, 0.16)
+            mix(p.background, p.text, if dark { 0.16 } else { 0.30 })
         };
         let bg = match status {
             button::Status::Hovered => mix(p.background, p.text, 0.08),
@@ -172,7 +179,7 @@ pub fn chip_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::St
             text_color: if active {
                 p.primary
             } else {
-                mix(p.background, p.text, 0.8)
+                mix(p.background, p.text, if dark { 0.8 } else { 0.7 })
             },
             border: Border {
                 color: border_color,
@@ -201,7 +208,11 @@ pub fn secondary_style(theme: &Theme, status: button::Status) -> button::Style {
             p.text
         },
         border: Border {
-            color: mix(p.background, p.text, 0.16),
+            color: mix(
+                p.background,
+                p.text,
+                if palette_is_dark(&p) { 0.16 } else { 0.28 },
+            ),
             width: 1.0,
             radius: 8.0.into(),
         },

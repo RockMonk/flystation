@@ -16,7 +16,6 @@ pub enum NumberTarget {
     ActivatorLong,
     Deadzone(AnalogControl),
     Exponent(AnalogControl),
-    CustomMid(AnalogControl),
     ZoneMin(AnalogControl, usize),
     ZoneMax(AnalogControl, usize),
     GyroFullScale,
@@ -34,6 +33,9 @@ pub enum NumberTarget {
     StickMouseDeadzone,
     LedBrightness,
     LedSpeed,
+    LedR,
+    LedG,
+    LedB,
 }
 
 /// Буфер ручного ввода (пустой до первого символа).
@@ -53,7 +55,6 @@ pub fn input_id(target: &NumberTarget) -> text_input::Id {
         NumberTarget::ActivatorLong => "num-activator-long".to_string(),
         NumberTarget::Deadzone(c) => format!("num-deadzone-{c:?}"),
         NumberTarget::Exponent(c) => format!("num-exponent-{c:?}"),
-        NumberTarget::CustomMid(c) => format!("num-custom-mid-{c:?}"),
         NumberTarget::ZoneMin(c, i) => format!("num-zone-min-{c:?}-{i}"),
         NumberTarget::ZoneMax(c, i) => format!("num-zone-max-{c:?}-{i}"),
         NumberTarget::GyroFullScale => "num-gyro-full-scale".to_string(),
@@ -71,6 +72,9 @@ pub fn input_id(target: &NumberTarget) -> text_input::Id {
         NumberTarget::StickMouseDeadzone => "num-stick-mouse-deadzone".to_string(),
         NumberTarget::LedBrightness => "num-led-brightness".to_string(),
         NumberTarget::LedSpeed => "num-led-speed".to_string(),
+        NumberTarget::LedR => "num-led-r".to_string(),
+        NumberTarget::LedG => "num-led-g".to_string(),
+        NumberTarget::LedB => "num-led-b".to_string(),
     };
     text_input::Id::new(key)
 }

@@ -15,13 +15,15 @@ pub enum DeviceMessage {
     RefreshLed,
     RefreshDevice,
     ColorChanged(String),
+    /// Точная настройка цвета ползунком канала R/G/B (0..255).
+    RgbChanged(usize, f32),
     BrightnessChanged(f32),
     SpeedChanged(f32),
     ApplySteady,
     ApplyStreamlined,
     ApplyOff,
-    /// Ручной ввод числа (яркость/скорость): клик по числу открывает
-    /// поле, Enter применяет.
+    /// Ручной ввод числа (яркость/скорость/каналы): клик по числу
+    /// открывает поле, Enter применяет.
     NumberEditStarted(NumberTarget),
     NumberTextChanged(String),
     NumberSubmitted,
@@ -57,18 +59,39 @@ pub fn parse_hex_color(s: &str) -> Result<[u8; 3], String> {
     ])
 }
 
-/// Быстрая палитра: (подпись, HEX).
+/// Быстрая палитра чистых цветов: (подпись, HEX). Прежде свотчи были
+/// пастельными (FF3B30 и т.п.) — на светодиодах красный выглядел
+/// розовым, оранжевый жёлтым, зелёный голубым (замечание 2026-12-06).
 pub const SWATCHES: [(&str, &str); 9] = [
     ("Белый", "FFFFFF"),
-    ("Красный", "FF3B30"),
-    ("Оранжевый", "FF9500"),
-    ("Жёлтый", "FFD60A"),
-    ("Зелёный", "34C759"),
-    ("Голубой", "32ADE6"),
-    ("Синий", "0A84FF"),
-    ("Фиолетовый", "BF5AF2"),
+    ("Красный", "FF0000"),
+    ("Оранжевый", "FF8000"),
+    ("Жёлтый", "FFFF00"),
+    ("Зелёный", "00FF00"),
+    ("Голубой", "00FFFF"),
+    ("Синий", "0000FF"),
+    ("Фиолетовый", "FF00FF"),
     ("Выкл", "000000"),
 ];
+
+/// Шкала скорости streamlined → loop_time устройства. Минимум = бывшие
+/// 50 (loop_time 50): ниже visually одинаково медленно. Шкала
+/// логарифмическая — быстрые значения растянуты (больше шагов у верха);
+/// 100 — предельный режим без задержки (loop_time 0). Промежуточных
+/// целых значений между 99 и 100 у устройства нет.
+pub fn speed_to_loop_time(v: f32) -> u8 {
+    let v = v.clamp(0.0, 100.0);
+    if v >= 100.0 {
+        return 0;
+    }
+    let lt = 50.0_f32.powf((100.0 - v) / 100.0);
+    lt.round().clamp(1.0, 50.0) as u8
+}
+
+/// HEX-строка из каналов RGB.
+pub fn rgb_to_hex(rgb: [u8; 3]) -> String {
+    format!("{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
+}
 
 /// Состояние страницы для `view`: одним параметром вместо восьми,
 /// чтобы не ловить clippy `too_many_arguments`.
@@ -78,6 +101,7 @@ pub struct DeviceViewState<'a> {
     pub device_summary: Option<&'a str>,
     pub device_error: Option<&'a str>,
     pub color_text: &'a str,
+    pub led_rgb: [u8; 3],
     pub brightness: f32,
     pub speed: f32,
     pub busy: bool,
@@ -121,6 +145,7 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
         device_summary,
         device_error,
         color_text,
+        led_rgb,
         brightness,
         speed,
         busy,
@@ -163,6 +188,24 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
         .align_y(iced::Alignment::Center)
         .wrap(),
     );
+    // Точная настройка цвета по каналам R/G/B (0..255) с ручным вводом.
+    for (ch, name) in [(0usize, "R"), (1, "G"), (2, "B")] {
+        let val = led_rgb[ch] as f32;
+        let target = match ch {
+            0 => NumberTarget::LedR,
+            1 => NumberTarget::LedG,
+            _ => NumberTarget::LedB,
+        };
+        led = led.push(
+            row![
+                text(format!("{name}: {val:.0}")).size(13),
+                slider(0.0..=255.0, val, move |v| DeviceMessage::RgbChanged(ch, v)).step(1.0_f32),
+                nf(target, format!("{val:.0}"), number_edit),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+        );
+    }
     led = led.push(
         row![
             text(format!("Яркость: {brightness:.0}%")).size(13),
@@ -184,6 +227,11 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),
+    );
+    led = led.push(
+        text("Скорость: 0 — медленно (бывшие 50), 100 — предельно быстро (без задержки). Шкала нелинейная: у быстрых значений больше шагов.")
+            .size(12)
+            .style(theme::muted_style),
     );
 
     let mut steady = button(text("Применить: статичный цвет").size(13))
@@ -269,5 +317,37 @@ mod tests {
         for (_, hex) in SWATCHES {
             assert!(parse_hex_color(hex).is_ok(), "swatch {hex}");
         }
+    }
+
+    #[test]
+    fn swatches_are_pure_primaries() {
+        assert_eq!(parse_hex_color("FF0000"), Ok([255, 0, 0]));
+        assert!(SWATCHES.iter().any(|(_, h)| *h == "FF0000"));
+        assert!(SWATCHES.iter().any(|(_, h)| *h == "00FF00"));
+        assert!(SWATCHES.iter().any(|(_, h)| *h == "0000FF"));
+    }
+
+    #[test]
+    fn speed_scale_min_is_old_50_and_monotonic() {
+        // Минимум = бывшие 50 (loop_time 50), максимум = loop_time 0.
+        assert_eq!(speed_to_loop_time(0.0), 50);
+        assert_eq!(speed_to_loop_time(100.0), 0);
+        let mut prev = 51u8;
+        for v in 0..=100 {
+            let lt = speed_to_loop_time(v as f32);
+            assert!(lt <= prev, "шкала должна быть неубывающей по скорости");
+            prev = lt;
+        }
+        // Быстрые значения растянуты: loop_time 1 занимает много шагов.
+        let ones = (0..100)
+            .filter(|v| speed_to_loop_time(*v as f32) == 1)
+            .count();
+        assert!(ones >= 8, "у верха должно быть больше шагов, got {ones}");
+    }
+
+    #[test]
+    fn rgb_hex_roundtrip() {
+        assert_eq!(rgb_to_hex([255, 128, 0]), "FF8000");
+        assert_eq!(parse_hex_color(&rgb_to_hex([1, 2, 3])), Ok([1, 2, 3]));
     }
 }

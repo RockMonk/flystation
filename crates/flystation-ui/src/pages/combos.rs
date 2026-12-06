@@ -48,6 +48,9 @@ pub enum CombosMessage {
     CaptureKey(usize, usize),
     KeyCaptured(String),
     CancelKeyCapture,
+    /// Запись первой нажатой кнопки геймпада в шаг PressButton/ReleaseButton.
+    CaptureButton(usize, usize),
+    CancelButtonCapture,
     /// Ручной ввод числа (повторы/пауза/вибрация): клик по числу
     /// открывает поле, Enter применяет.
     NumberEditStarted(NumberTarget),
@@ -219,19 +222,21 @@ pub fn view<'a>(
     selected: Option<usize>,
     recording: Option<&RecordingView>,
     key_capture: Option<(usize, usize)>,
+    button_capture: Option<(usize, usize)>,
     number_edit: Option<&'a NumberEdit>,
 ) -> Element<'a, CombosMessage> {
     let mut col = column![
         text("Макросы").size(16),
         recorder_block(recording),
         text(
-            "Макрос (комбо движка) запускается кнопкой геймпада: запишите его \
-             с геймпада или соберите вручную, затем на схеме выберите кнопку → \
-             действие «Макрос (комбо)» → «Применить» в шапке. Шаги идут сверху \
-             вниз; нажатие и отпускание добавляйте парой. Клавиши в шагах \
-             записываются кнопкой «Записать клавишу». Числа (повторы, паузы) \
-             можно вбить вручную: кликните по числу, введите и нажмите Enter. \
-             Повторов 0 — бесконечно, break прерывает повтор."
+            "Макрос — последовательность шагов, запускается кнопкой геймпада: \
+             запишите его с геймпада («Записать макрос») или соберите вручную, \
+             затем на схеме выберите кнопку → действие «Макрос» → «Применить». \
+             Шаги идут сверху вниз; нажатие и отпускание добавляйте парой. \
+             Клавиши записываются кнопкой «Записать клавишу», кнопки геймпада — \
+             «Записать кнопку». Числа (повторы, паузы) можно вбить вручную: \
+             кликните по числу, введите и нажмите Enter. Повторов 0 — бесконечно, \
+             break прерывает повтор."
         )
         .size(12)
         .style(theme::muted_style),
@@ -277,7 +282,13 @@ pub fn view<'a>(
             .wrap(),
         );
         if selected == Some(i) {
-            col = col.push(combo_editor(i, combo, key_capture, number_edit));
+            col = col.push(combo_editor(
+                i,
+                combo,
+                key_capture,
+                button_capture,
+                number_edit,
+            ));
             let status = match combo.validate() {
                 Ok(()) => "комбо валидно".to_string(),
                 Err(e) => format!("ошибка комбо: {e}"),
@@ -289,13 +300,15 @@ pub fn view<'a>(
 }
 
 /// Редактор цели шага: кнопки пада и мыши выбираются списком,
-/// клавиши — кодом (`KEY_*`) или кнопкой «Записать клавишу»
-/// (перехват первой нажатой физической клавиши).
+/// клавиши — кодом (`KEY_*`) или кнопкой «Записать клавишу»,
+/// кнопки геймпада — списком или «Записать кнопку» (перехват
+/// первого нажатия с пада).
 fn step_target_picker<'a>(
     idx: usize,
     j: usize,
     step: &'a ComboStep,
     key_capture: Option<(usize, usize)>,
+    button_capture: Option<(usize, usize)>,
 ) -> Option<Element<'a, CombosMessage>> {
     let target = step_target(step)?;
     match step {
@@ -305,10 +318,34 @@ fn step_target_picker<'a>(
                 ALL_BUTTONS.iter().map(|(n, _)| n.to_string()).collect(),
                 current,
             );
+            let capturing = button_capture == Some((idx, j));
             Some(
-                pick_list(options, Some(current.to_string()), move |v| {
-                    CombosMessage::StepTargetChanged(idx, j, v)
-                })
+                row![
+                    pick_list(options, Some(current.to_string()), move |v| {
+                        CombosMessage::StepTargetChanged(idx, j, v)
+                    }),
+                    button(
+                        text(if capturing {
+                            "Нажмите кнопку…"
+                        } else {
+                            "Записать кнопку"
+                        })
+                        .size(12),
+                    )
+                    .style(if capturing {
+                        theme::danger_style_button
+                    } else {
+                        theme::secondary_style
+                    })
+                    .padding([4, 8])
+                    .on_press(if capturing {
+                        CombosMessage::CancelButtonCapture
+                    } else {
+                        CombosMessage::CaptureButton(idx, j)
+                    }),
+                ]
+                .spacing(6)
+                .align_y(iced::Alignment::Center)
                 .into(),
             )
         }
@@ -367,6 +404,7 @@ fn combo_editor<'a>(
     idx: usize,
     combo: &'a Combo,
     key_capture: Option<(usize, usize)>,
+    button_capture: Option<(usize, usize)>,
     number_edit: Option<&'a NumberEdit>,
 ) -> Element<'a, CombosMessage> {
     let mut col = column![
@@ -394,7 +432,7 @@ fn combo_editor<'a>(
     .spacing(8);
     for (j, step) in combo.steps.iter().enumerate() {
         let mut r = row![text(format!("{}. {}", j + 1, step_summary(step)))].spacing(8);
-        if let Some(picker) = step_target_picker(idx, j, step, key_capture) {
+        if let Some(picker) = step_target_picker(idx, j, step, key_capture, button_capture) {
             r = r.push(picker);
         }
         if let Some(num) = step_number(step) {

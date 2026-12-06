@@ -24,7 +24,7 @@ pub fn view<'a>(pad: Element<'a, Message>, profiles: Element<'a, Message>) -> El
     )
     .style(theme::card_style)
     .padding(14)
-    .width(Length::FillPortion(5))
+    .width(Length::FillPortion(9))
     .height(Length::Fill);
 
     let profiles_card = container(
@@ -37,7 +37,7 @@ pub fn view<'a>(pad: Element<'a, Message>, profiles: Element<'a, Message>) -> El
     )
     .style(theme::card_style)
     .padding(14)
-    .width(Length::FillPortion(4))
+    .width(Length::FillPortion(10))
     .height(Length::Fill);
 
     row![pad_card, profiles_card]

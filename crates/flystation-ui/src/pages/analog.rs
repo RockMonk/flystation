@@ -51,27 +51,88 @@ impl AnalogControl {
     }
 }
 
+/// Пресеты кривой отклика. «Своя» — 7 точек с перетаскиванием на
+/// графике (замечание пользователя 2026-12-06).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CurveKindChoice {
+pub enum CurvePreset {
     Linear,
-    Exponential,
+    Smooth,
+    Standard,
+    Sharp,
+    SCurve,
+    Staircase,
     Custom,
 }
 
-impl CurveKindChoice {
+impl CurvePreset {
     pub fn label(self) -> &'static str {
         match self {
             Self::Linear => "Линейная",
-            Self::Exponential => "Степенная",
-            Self::Custom => "Своя (3 точки)",
+            Self::Smooth => "Плавная",
+            Self::Standard => "Стандарт",
+            Self::Sharp => "Резкая",
+            Self::SCurve => "S-кривая",
+            Self::Staircase => "Ступень",
+            Self::Custom => "Своя (7 точек)",
         }
     }
 
-    pub fn from_curve(curve: &Curve) -> Self {
-        match curve {
-            Curve::Linear => Self::Linear,
-            Curve::Exponential { .. } => Self::Exponential,
-            Curve::Custom { .. } => Self::Custom,
+    /// Кривая пресета; «Своя» сэмплирует текущую кривую в 7 точек.
+    pub fn to_curve(self, current: &Curve) -> Curve {
+        match self {
+            Self::Linear => Curve::Linear,
+            Self::Smooth => Curve::Exponential { exponent: 0.6 },
+            Self::Standard => Curve::Exponential { exponent: 1.5 },
+            Self::Sharp => Curve::Exponential { exponent: 2.5 },
+            Self::SCurve => Curve::Custom {
+                points: vec![
+                    (0.0, 0.0),
+                    (1.0 / 6.0, 0.04),
+                    (2.0 / 6.0, 0.18),
+                    (0.5, 0.5),
+                    (4.0 / 6.0, 0.82),
+                    (5.0 / 6.0, 0.96),
+                    (1.0, 1.0),
+                ],
+            },
+            Self::Staircase => Curve::Custom {
+                points: vec![
+                    (0.0, 0.0),
+                    (1.0 / 6.0, 0.12),
+                    (2.0 / 6.0, 0.12),
+                    (0.5, 0.5),
+                    (4.0 / 6.0, 0.5),
+                    (5.0 / 6.0, 0.88),
+                    (1.0, 1.0),
+                ],
+            },
+            Self::Custom => {
+                let points = (0..7)
+                    .map(|i| {
+                        let x = i as f32 / 6.0;
+                        (x, current.apply_unsigned(x))
+                    })
+                    .collect();
+                Curve::Custom { points }
+            }
+        }
+    }
+
+    /// Активен ли пресет для текущей кривой (для подсветки чипа).
+    pub fn is_active(self, curve: &Curve) -> bool {
+        match (self, curve) {
+            (Self::Linear, Curve::Linear) => true,
+            (Self::Smooth, Curve::Exponential { exponent }) => (*exponent - 0.6).abs() < 0.05,
+            (Self::Standard, Curve::Exponential { exponent }) => (*exponent - 1.5).abs() < 0.05,
+            (Self::Sharp, Curve::Exponential { exponent }) => (*exponent - 2.5).abs() < 0.05,
+            (Self::Custom, Curve::Custom { .. }) => true,
+            (Self::SCurve, Curve::Custom { points }) => {
+                points.len() == 7 && (points[1].1 - 0.04).abs() < 0.02
+            }
+            (Self::Staircase, Curve::Custom { points }) => {
+                points.len() == 7 && (points[1].1 - 0.12).abs() < 0.02 && points[1].1 == points[2].1
+            }
+            _ => false,
         }
     }
 }
@@ -81,9 +142,10 @@ pub enum AnalogMessage {
     Ignore,
     SelectControl(AnalogControl),
     DeadzoneChanged(f32),
-    SetCurveKind(CurveKindChoice),
+    ApplyCurvePreset(CurvePreset),
     ExponentChanged(f32),
-    CustomMidChanged(f32),
+    /// Перетаскивание точки кастомной кривой на графике.
+    CustomPointChanged(usize, f32),
     InvertX(bool),
     InvertY(bool),
     ZoneNameChanged(usize, String),
@@ -407,19 +469,22 @@ pub fn control_editor<'a>(
         .align_y(iced::Alignment::Center),
     );
     let curve = curve_of(profile, control);
-    let kind = CurveKindChoice::from_curve(curve);
     let mut curve_row = row![text("Кривая").size(13).style(theme::muted_style)]
         .spacing(6)
         .align_y(iced::Alignment::Center);
-    for k in [
-        CurveKindChoice::Linear,
-        CurveKindChoice::Exponential,
-        CurveKindChoice::Custom,
+    for preset in [
+        CurvePreset::Linear,
+        CurvePreset::Smooth,
+        CurvePreset::Standard,
+        CurvePreset::Sharp,
+        CurvePreset::SCurve,
+        CurvePreset::Staircase,
+        CurvePreset::Custom,
     ] {
         curve_row = curve_row.push(chip(
-            k.label().to_string(),
-            kind == k,
-            AnalogMessage::SetCurveKind(k),
+            preset.label().to_string(),
+            preset.is_active(curve),
+            AnalogMessage::ApplyCurvePreset(preset),
         ));
     }
     col = col.push(curve_row.wrap());
@@ -438,29 +503,27 @@ pub fn control_editor<'a>(
             .align_y(iced::Alignment::Center),
         );
     }
-    if let Curve::Custom { points } = curve {
-        let mid = points.get(1).map(|p| p.1).unwrap_or(0.5);
+    let editable = matches!(curve, Curve::Custom { .. });
+    let curve_el: Element<'a, crate::widgets::curve_view::CurveEdit> =
+        canvas::Canvas::new(CurveView {
+            curve: curve.clone(),
+            editable,
+        })
+        .width(Length::Fixed(280.0))
+        .height(Length::Fixed(180.0))
+        .into();
+    col = col.push(curve_el.map(|e| match e {
+        crate::widgets::curve_view::CurveEdit::PointMoved(i, y) => {
+            AnalogMessage::CustomPointChanged(i, y)
+        }
+    }));
+    if editable {
         col = col.push(
-            row![
-                text(format!("Средняя точка (0.5: {mid:.2})")).size(13),
-                slider(0.0..=1.0, mid, AnalogMessage::CustomMidChanged).step(0.05_f32),
-                nf(
-                    NumberTarget::CustomMid(control),
-                    format!("{mid:.2}"),
-                    number_edit,
-                ),
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center),
+            text("Тяните точки на графике вверх/вниз (концы закреплены). Кривая сэмплируется в 7 точек.")
+                .size(12)
+                .style(theme::muted_style),
         );
     }
-    let curve_el: Element<'a, String> = canvas::Canvas::new(CurveView {
-        curve: curve.clone(),
-    })
-    .width(Length::Fixed(280.0))
-    .height(Length::Fixed(180.0))
-    .into();
-    col = col.push(curve_el.map(|_| AnalogMessage::Ignore));
     if control.is_stick() {
         let (inv_x, inv_y) = match control {
             AnalogControl::LeftStick => (
@@ -794,10 +857,10 @@ mod tests {
         assert_eq!(deadzone_of(&p, AnalogControl::RightStick), 0.2);
         assert_eq!(deadzone_of(&p, AnalogControl::LeftStick), 0.08);
         *curve_mut(&mut p, AnalogControl::LeftTrigger) = Curve::Exponential { exponent: 2.0 };
-        assert_eq!(
-            CurveKindChoice::from_curve(curve_of(&p, AnalogControl::LeftTrigger)),
-            CurveKindChoice::Exponential
-        );
+        assert!(matches!(
+            curve_of(&p, AnalogControl::LeftTrigger),
+            Curve::Exponential { .. }
+        ));
         assert_eq!(zones_of(&p, AnalogControl::LeftStick).len(), 2);
         zones_mut(&mut p, AnalogControl::RightTrigger).push(AnalogZone {
             name: "half".into(),
@@ -830,5 +893,33 @@ mod tests {
             build_zone_mapping(ZoneMappingKind::Button, "LT"),
             "button:LT"
         );
+    }
+
+    #[test]
+    fn curve_presets_build_valid_curves_and_custom_has_7_points() {
+        for preset in [
+            CurvePreset::Linear,
+            CurvePreset::Smooth,
+            CurvePreset::Standard,
+            CurvePreset::Sharp,
+            CurvePreset::SCurve,
+            CurvePreset::Staircase,
+        ] {
+            let curve = preset.to_curve(&Curve::Linear);
+            assert!(curve.is_valid(), "пресет {preset:?} невалиден");
+            assert!(preset.is_active(&curve), "пресет {preset:?} не активен");
+        }
+        // «Своя» сэмплирует текущую кривую в 7 точек.
+        let custom = CurvePreset::Custom.to_curve(&Curve::Exponential { exponent: 2.0 });
+        match &custom {
+            Curve::Custom { points } => {
+                assert_eq!(points.len(), 7);
+                assert_eq!(points[0], (0.0, 0.0));
+                assert_eq!(points[6].0, 1.0);
+                assert!((points[6].1 - 1.0).abs() < 1e-6);
+            }
+            other => panic!("ожидалась кастомная кривая, получен {other:?}"),
+        }
+        assert!(CurvePreset::Custom.is_active(&custom));
     }
 }

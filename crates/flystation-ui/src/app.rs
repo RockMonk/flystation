@@ -17,7 +17,7 @@ use crate::ipc_client::{self, DaemonSnapshot};
 use crate::keymap;
 use crate::macro_recorder::{self, MacroRecording};
 use crate::number_edit::{self, NumberEdit, NumberTarget};
-use crate::pages::analog::{self, AnalogControl, AnalogMessage, CurveKindChoice};
+use crate::pages::analog::{self, AnalogControl, AnalogMessage};
 use crate::pages::combos::{self, CombosMessage};
 use crate::pages::device::{self, DeviceMessage};
 use crate::pages::layout::{self, ActionKindChoice, LayoutMessage};
@@ -104,6 +104,7 @@ pub struct FlyStation {
     device_summary: Option<String>,
     device_error: Option<String>,
     led_color_text: String,
+    led_rgb: [u8; 3],
     led_brightness: f32,
     led_speed: f32,
     device_busy: bool,
@@ -116,6 +117,11 @@ pub struct FlyStation {
     daemon_autostart_done: bool,
     macro_recording: Option<MacroRecording>,
     combo_key_capture: Option<(usize, usize)>,
+    /// Захват кнопки геймпада в шаг макроса: (комбо, шаг), последний
+    /// seq буфера событий и признак «пропустили старые события».
+    combo_button_capture: Option<(usize, usize)>,
+    combo_button_seq: u64,
+    combo_button_armed: bool,
     number_edit: Option<NumberEdit>,
     service_installed: bool,
     service_busy: bool,
@@ -161,8 +167,9 @@ impl Default for FlyStation {
             device_summary: None,
             device_error: None,
             led_color_text: "FF0000".to_string(),
+            led_rgb: [255, 0, 0],
             led_brightness: 100.0,
-            led_speed: 50.0,
+            led_speed: 0.0,
             device_busy: false,
             combo_selected: None,
             app_settings: AppSettings::default(),
@@ -173,6 +180,9 @@ impl Default for FlyStation {
             daemon_autostart_done: false,
             macro_recording: None,
             combo_key_capture: None,
+            combo_button_capture: None,
+            combo_button_seq: 0,
+            combo_button_armed: false,
             number_edit: None,
             service_installed: false,
             service_busy: false,
@@ -236,6 +246,8 @@ pub enum Message {
     MacroRecordTick,
     MacroEventsLoaded(Result<Vec<InputEvent>, String>),
     MacroMuteSet(Result<(), String>),
+    ComboButtonTick,
+    ComboButtonEventsLoaded(Result<Vec<InputEvent>, String>),
     ServiceOpDone(Result<String, String>),
 }
 
@@ -256,6 +268,11 @@ pub fn subscription(state: &FlyStation) -> Subscription<Message> {
         if !state.app_settings.live_monitor {
             timers.push(iced::time::every(Duration::from_millis(33)).map(|_| Message::LiveTick));
         }
+    }
+    // Захват кнопки геймпада в шаг: опрос буфера событий 10 Гц.
+    if state.combo_button_capture.is_some() {
+        timers
+            .push(iced::time::every(Duration::from_millis(100)).map(|_| Message::ComboButtonTick));
     }
     let timers = Subscription::batch(timers);
     // В режиме записи клавиши слушаем только её: иначе Ctrl+S/Ctrl+Z
@@ -356,6 +373,33 @@ fn macro_events_task(since_seq: u64) -> Task<Message> {
         ipc_client::load_input_events(since_seq),
         Message::MacroEventsLoaded,
     )
+}
+
+fn button_events_task(since_seq: u64) -> Task<Message> {
+    Task::perform(
+        ipc_client::load_input_events(since_seq),
+        Message::ComboButtonEventsLoaded,
+    )
+}
+
+/// Завершение захвата кнопки геймпада: код пишется в шаг, mute снимается.
+fn finish_button_capture(state: &mut FlyStation, code: String) -> Task<Message> {
+    use input_engine::combos::ComboStep;
+    let Some((idx, j)) = state.combo_button_capture.take() else {
+        return macro_mute_task(false);
+    };
+    state.combo_button_armed = false;
+    if let Some(draft) = &mut state.draft {
+        draft.edit(|p| {
+            if let Some(ComboStep::PressButton { code: c } | ComboStep::ReleaseButton { code: c }) =
+                p.combos.get_mut(idx).and_then(|c| c.steps.get_mut(j))
+            {
+                *c = code.clone();
+            }
+        });
+    }
+    push_toast(state, format!("кнопка записана: {code}"));
+    macro_mute_task(false)
 }
 
 fn macro_mute_task(muted: bool) -> Task<Message> {
@@ -742,13 +786,6 @@ fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
                 AnalogMessage::ExponentChanged(value.clamp(0.1, 5.0) as f32),
             );
         }
-        NumberTarget::CustomMid(c) => {
-            state.analog_control = c;
-            return update_analog(
-                state,
-                AnalogMessage::CustomMidChanged(value.clamp(0.0, 1.0) as f32),
-            );
-        }
         NumberTarget::ZoneMin(c, idx) => {
             state.analog_control = c;
             return update_analog(
@@ -853,6 +890,24 @@ fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
                 DeviceMessage::SpeedChanged(value.clamp(0.0, 100.0) as f32),
             );
         }
+        NumberTarget::LedR => {
+            return update_device(
+                state,
+                DeviceMessage::RgbChanged(0, value.clamp(0.0, 255.0) as f32),
+            );
+        }
+        NumberTarget::LedG => {
+            return update_device(
+                state,
+                DeviceMessage::RgbChanged(1, value.clamp(0.0, 255.0) as f32),
+            );
+        }
+        NumberTarget::LedB => {
+            return update_device(
+                state,
+                DeviceMessage::RgbChanged(2, value.clamp(0.0, 255.0) as f32),
+            );
+        }
     }
     Task::none()
 }
@@ -918,6 +973,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         Message::Navigate(page) => {
             state.layout_key_capture = false;
             state.combo_key_capture = None;
+            state.combo_button_capture = None;
             state.number_edit = None;
             state.page = page;
             match page {
@@ -950,6 +1006,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             state.mapping_panel = panel;
             state.layout_key_capture = false;
             state.combo_key_capture = None;
+            state.combo_button_capture = None;
             state.number_edit = None;
             if panel == MappingPanel::Gyro && state.motion.is_none() {
                 state.motion_error = None;
@@ -1092,6 +1149,47 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 push_toast(state, format!("mute вывода: {e}"));
             }
             Task::none()
+        }
+        Message::ComboButtonTick => {
+            if state.combo_button_capture.is_none() {
+                return Task::none();
+            }
+            button_events_task(state.combo_button_seq)
+        }
+        Message::ComboButtonEventsLoaded(result) => {
+            if state.combo_button_capture.is_none() {
+                return Task::none();
+            }
+            match result {
+                Ok(events) => {
+                    let max_seq = events.iter().map(|e| e.seq).max();
+                    if !state.combo_button_armed {
+                        // Первый запрос: пропускаем историю буфера, ждём новых.
+                        if let Some(seq) = max_seq {
+                            state.combo_button_seq = seq;
+                        }
+                        state.combo_button_armed = true;
+                        return Task::none();
+                    }
+                    if let Some(ev) = events.iter().find(|e| e.pressed) {
+                        let code = ev.button.clone();
+                        if let Some(seq) = max_seq {
+                            state.combo_button_seq = seq;
+                        }
+                        return finish_button_capture(state, code);
+                    }
+                    if let Some(seq) = max_seq {
+                        state.combo_button_seq = seq;
+                    }
+                    Task::none()
+                }
+                Err(e) => {
+                    state.combo_button_capture = None;
+                    state.combo_button_armed = false;
+                    push_toast(state, format!("запись кнопки прервана: {e}"));
+                    macro_mute_task(false)
+                }
+            }
         }
         Message::MotionLoaded(result) => {
             match result {
@@ -1593,6 +1691,12 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
                     ActionKindChoice::Combo => Action::Combo {
                         name: combo_name.clone().unwrap_or_default(),
                     },
+                    ActionKindChoice::Chord => Action::Chord {
+                        targets: match &existing {
+                            Some(Action::Chord { targets }) => targets.clone(),
+                            _ => vec!["key:KEY_LEFTCTRL".into(), "key:KEY_C".into()],
+                        },
+                    },
                 };
                 layer.map.insert(selected.clone(), action);
             });
@@ -1628,6 +1732,8 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
                         Action::MouseButton { button } => *button = target.clone(),
                         Action::Shift { layer } => *layer = target.clone(),
                         Action::Combo { name } => *name = target.clone(),
+                        // Цели комбо правятся отдельными сообщениями.
+                        Action::Chord { .. } => {}
                     }
                 }
             });
@@ -1887,6 +1993,92 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
             Task::none()
         }
         LayoutMessage::NumberSubmitted => submit_number_edit(state),
+        LayoutMessage::ChordTargetKindChanged(i, kind) => {
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                if let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) {
+                    if let Some(Action::Chord { targets }) = layer.map.get_mut(&selected) {
+                        if let Some(t) = targets.get_mut(i) {
+                            let old = layout::ChordTargetKind::from_mapping(t);
+                            let code = input_engine::profile::parse_target(t)
+                                .map(|(_, c)| c.to_string())
+                                .unwrap_or_default();
+                            let new_code = if old == kind {
+                                code
+                            } else {
+                                kind.default_code().to_string()
+                            };
+                            *t = format!("{}{new_code}", kind.prefix());
+                        }
+                    }
+                }
+            });
+            Task::none()
+        }
+        LayoutMessage::ChordTargetChanged(i, code) => {
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                if let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) {
+                    if let Some(Action::Chord { targets }) = layer.map.get_mut(&selected) {
+                        if let Some(t) = targets.get_mut(i) {
+                            let kind = layout::ChordTargetKind::from_mapping(t);
+                            *t = format!("{}{code}", kind.prefix());
+                        }
+                    }
+                }
+            });
+            Task::none()
+        }
+        LayoutMessage::AddChordTarget => {
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                if let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) {
+                    if let Some(Action::Chord { targets }) = layer.map.get_mut(&selected) {
+                        if targets.len() < input_engine::profile::MAX_CHORD_TARGETS {
+                            targets.push("key:KEY_A".into());
+                        }
+                    }
+                }
+            });
+            Task::none()
+        }
+        LayoutMessage::DeleteChordTarget(i) => {
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                if let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) {
+                    if let Some(Action::Chord { targets }) = layer.map.get_mut(&selected) {
+                        if i < targets.len() {
+                            targets.remove(i);
+                        }
+                    }
+                }
+            });
+            Task::none()
+        }
     }
 }
 
@@ -1909,28 +2101,13 @@ fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<Message> {
             draft.edit(|p| *analog::deadzone_mut(p, control) = v.clamp(0.0, 0.9));
             Task::none()
         }
-        AnalogMessage::SetCurveKind(kind) => {
+        AnalogMessage::ApplyCurvePreset(preset) => {
             let Some(draft) = &mut state.draft else {
                 return Task::none();
             };
             draft.edit(|p| {
                 let curve = analog::curve_mut(p, control);
-                match kind {
-                    CurveKindChoice::Linear => *curve = Curve::Linear,
-                    CurveKindChoice::Exponential => {
-                        let exponent = match curve {
-                            Curve::Exponential { exponent } => *exponent,
-                            _ => 1.5,
-                        };
-                        *curve = Curve::Exponential { exponent };
-                    }
-                    CurveKindChoice::Custom => {
-                        let mid = curve.apply_unsigned(0.5);
-                        *curve = Curve::Custom {
-                            points: vec![(0.0, 0.0), (0.5, mid), (1.0, 1.0)],
-                        };
-                    }
-                }
+                *curve = preset.to_curve(curve);
             });
             Task::none()
         }
@@ -1945,15 +2122,15 @@ fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<Message> {
             });
             Task::none()
         }
-        AnalogMessage::CustomMidChanged(v) => {
+        AnalogMessage::CustomPointChanged(i, v) => {
             let Some(draft) = &mut state.draft else {
                 return Task::none();
             };
             draft.edit(|p| {
                 if let Curve::Custom { points } = analog::curve_mut(p, control) {
-                    if points.len() >= 3 {
-                        points[1].0 = 0.5;
-                        points[1].1 = v.clamp(0.0, 1.0);
+                    // Концы (0,0) и (1,1) закреплены — двигаем только interior.
+                    if i > 0 && i < points.len().saturating_sub(1) {
+                        points[i].1 = v.clamp(0.0, 1.0);
                     }
                 }
             });
@@ -2342,6 +2519,7 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
         }
         CombosMessage::CancelKeyCapture => {
             state.combo_key_capture = None;
+            state.combo_button_capture = None;
             Task::none()
         }
         CombosMessage::KeyCaptured(code) => {
@@ -2360,6 +2538,33 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
             }
             push_toast(state, format!("клавиша записана: {code}"));
             Task::none()
+        }
+        CombosMessage::CaptureButton(idx, j) => {
+            if state
+                .status
+                .as_ref()
+                .map(|s| s.device_connected)
+                .unwrap_or(false)
+            {
+                state.combo_key_capture = None;
+                state.combo_button_capture = None;
+                state.combo_button_capture = Some((idx, j));
+                state.combo_button_armed = false;
+                state.combo_button_seq = 0;
+                // Mute глушит вывод, первый запрос пропускает историю буфера.
+                Task::batch([macro_mute_task(true), button_events_task(0)])
+            } else {
+                push_toast(
+                    state,
+                    "запись кнопки недоступна: устройство не подключено".into(),
+                );
+                Task::none()
+            }
+        }
+        CombosMessage::CancelButtonCapture => {
+            state.combo_button_capture = None;
+            state.combo_button_armed = false;
+            macro_mute_task(false)
         }
         CombosMessage::NumberEditStarted(target) => start_number_edit(state, target),
         CombosMessage::NumberTextChanged(text) => {
@@ -2399,6 +2604,7 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
         }
         CombosMessage::Delete(idx) => {
             state.combo_key_capture = None;
+            state.combo_button_capture = None;
             state.number_edit = None;
             let Some((name, used)) = state.draft.as_ref().and_then(|d| {
                 let p = d.current();
@@ -2483,6 +2689,7 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
         }
         CombosMessage::DeleteStep(idx, j) => {
             state.combo_key_capture = None;
+            state.combo_button_capture = None;
             state.number_edit = None;
             let Some(draft) = &mut state.draft else {
                 return Task::none();
@@ -2498,6 +2705,7 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
         }
         CombosMessage::MoveStepUp(idx, j) => {
             state.combo_key_capture = None;
+            state.combo_button_capture = None;
             state.number_edit = None;
             let Some(draft) = &mut state.draft else {
                 return Task::none();
@@ -2513,6 +2721,7 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
         }
         CombosMessage::MoveStepDown(idx, j) => {
             state.combo_key_capture = None;
+            state.combo_button_capture = None;
             state.number_edit = None;
             let Some(draft) = &mut state.draft else {
                 return Task::none();
@@ -2581,7 +2790,20 @@ fn update_device(state: &mut FlyStation, msg: DeviceMessage) -> Task<Message> {
             device_config_task(true)
         }
         DeviceMessage::ColorChanged(s) => {
-            state.led_color_text = s;
+            // HEX и каналы R/G/B синхронны: валидный HEX обновляет каналы.
+            if let Ok(rgb) = device::parse_hex_color(&s) {
+                state.led_rgb = rgb;
+                state.led_color_text = device::rgb_to_hex(rgb);
+            } else {
+                state.led_color_text = s;
+            }
+            Task::none()
+        }
+        DeviceMessage::RgbChanged(ch, v) => {
+            if ch < 3 {
+                state.led_rgb[ch] = v.clamp(0.0, 255.0) as u8;
+                state.led_color_text = device::rgb_to_hex(state.led_rgb);
+            }
             Task::none()
         }
         DeviceMessage::BrightnessChanged(v) => {
@@ -2592,23 +2814,19 @@ fn update_device(state: &mut FlyStation, msg: DeviceMessage) -> Task<Message> {
             state.led_speed = v.clamp(0.0, 100.0);
             Task::none()
         }
-        DeviceMessage::ApplySteady => match device::parse_hex_color(&state.led_color_text) {
-            Ok(rgb) => {
-                state.device_busy = true;
-                let brightness = state.led_brightness as u8;
-                Task::perform(
-                    ipc_client::set_led_steady(rgb, Some(brightness)),
-                    Message::LedWriteDone,
-                )
-            }
-            Err(e) => {
-                push_toast(state, format!("цвет не задан: {e}"));
-                Task::none()
-            }
-        },
+        DeviceMessage::ApplySteady => {
+            state.device_busy = true;
+            let rgb = state.led_rgb;
+            let brightness = state.led_brightness as u8;
+            Task::perform(
+                ipc_client::set_led_steady(rgb, Some(brightness)),
+                Message::LedWriteDone,
+            )
+        }
         DeviceMessage::ApplyStreamlined => {
             state.device_busy = true;
-            let speed = state.led_speed as u8;
+            // UI-шкала 0..100 → loop_time устройства (минимум = бывшие 50).
+            let speed = 100u8.saturating_sub(device::speed_to_loop_time(state.led_speed));
             let brightness = state.led_brightness as u8;
             Task::perform(
                 ipc_client::set_led_streamlined(speed, Some(brightness)),
@@ -3145,7 +3363,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         .height(Length::Fill),
     ]
     .spacing(12)
-    .width(Length::FillPortion(5))
+    .width(Length::FillPortion(9))
     .height(Length::Fill);
 
     let recording_view = state
@@ -3216,6 +3434,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             state.combo_selected,
             recording_view.as_ref(),
             state.combo_key_capture,
+            state.combo_button_capture,
             state.number_edit.as_ref(),
         )
         .map(Message::Combos),
@@ -3226,7 +3445,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
     let right = container(scrollable(inspector_body).height(Length::Fill))
         .style(theme::card_style)
         .padding(14)
-        .width(Length::FillPortion(4))
+        .width(Length::FillPortion(10))
         .height(Length::Fill);
 
     row![left, right].spacing(12).height(Length::Fill).into()
@@ -3323,6 +3542,7 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
             device_summary: state.device_summary.as_deref(),
             device_error: state.device_error.as_deref(),
             color_text: &state.led_color_text,
+            led_rgb: state.led_rgb,
             brightness: state.led_brightness,
             speed: state.led_speed,
             busy: state.device_busy,
@@ -3654,6 +3874,146 @@ mod tests {
             .toasts
             .iter()
             .any(|t| t.text.contains("клавиша записана")));
+    }
+
+    #[test]
+    fn combo_button_capture_writes_step_code() {
+        use input_engine::combos::ComboStep;
+        let mut state = FlyStation {
+            draft: Some(ProfileDraft::new(Profile::default())),
+            status: Some(connected_status()),
+            ..Default::default()
+        };
+        let _ = update(&mut state, Message::Combos(CombosMessage::AddCombo));
+        // Шаг PressButton добавляется в конец (индекс 3).
+        let _ = update(
+            &mut state,
+            Message::Combos(CombosMessage::AddStep(
+                0,
+                combos::StepKindChoice::PressButton,
+            )),
+        );
+        // Первый запрос (since 0) только продвигает seq за историю буфера.
+        let _ = update(
+            &mut state,
+            Message::Combos(CombosMessage::CaptureButton(0, 3)),
+        );
+        assert_eq!(state.combo_button_capture, Some((0, 3)));
+        assert!(!state.combo_button_armed);
+        let _ = update(
+            &mut state,
+            Message::ComboButtonEventsLoaded(Ok(vec![InputEvent {
+                seq: 5,
+                timestamp_ms: 100,
+                button: "B".into(),
+                pressed: true,
+            }])),
+        );
+        assert!(state.combo_button_armed);
+        assert_eq!(state.combo_button_seq, 5);
+        // Новое нажатие после armed записывает кнопку в шаг.
+        let _ = update(
+            &mut state,
+            Message::ComboButtonEventsLoaded(Ok(vec![InputEvent {
+                seq: 6,
+                timestamp_ms: 200,
+                button: "A".into(),
+                pressed: true,
+            }])),
+        );
+        assert!(state.combo_button_capture.is_none());
+        match &state.draft.as_ref().unwrap().current().combos[0].steps[3] {
+            ComboStep::PressButton { code } => assert_eq!(code, "A"),
+            other => panic!("ожидался PressButton, получен {other:?}"),
+        }
+        assert!(state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("кнопка записана")));
+    }
+
+    #[test]
+    fn chord_editor_adds_changes_and_deletes_targets() {
+        let mut state = FlyStation {
+            draft: Some(ProfileDraft::new(Profile::default())),
+            layout_selected: Some("M1".into()),
+            ..Default::default()
+        };
+        let _ = update(
+            &mut state,
+            Message::Layout(LayoutMessage::SetActionKind(ActionKindChoice::Chord)),
+        );
+        // По умолчанию две цели (Ctrl+C).
+        fn targets(state: &FlyStation) -> Vec<String> {
+            match &state.draft.as_ref().unwrap().current().layers[0].map["M1"] {
+                Action::Chord { targets } => targets.clone(),
+                other => panic!("ожидался Chord, получен {other:?}"),
+            }
+        }
+        assert_eq!(targets(&state).len(), 2);
+        let _ = update(&mut state, Message::Layout(LayoutMessage::AddChordTarget));
+        assert_eq!(targets(&state).len(), 3);
+        let _ = update(
+            &mut state,
+            Message::Layout(LayoutMessage::ChordTargetChanged(2, "KEY_V".into())),
+        );
+        assert_eq!(targets(&state)[2], "key:KEY_V");
+        let _ = update(
+            &mut state,
+            Message::Layout(LayoutMessage::ChordTargetKindChanged(
+                2,
+                layout::ChordTargetKind::Mouse,
+            )),
+        );
+        assert_eq!(targets(&state)[2], "mouse:BTN_LEFT");
+        let _ = update(
+            &mut state,
+            Message::Layout(LayoutMessage::DeleteChordTarget(0)),
+        );
+        assert_eq!(targets(&state).len(), 2);
+        assert!(state.draft.as_ref().unwrap().current().validate().is_ok());
+    }
+
+    #[test]
+    fn curve_preset_and_point_drag_edit_draft() {
+        let mut state = FlyStation {
+            draft: Some(ProfileDraft::new(Profile::default())),
+            analog_control: AnalogControl::LeftStick,
+            ..Default::default()
+        };
+        let _ = update(
+            &mut state,
+            Message::Analog(AnalogMessage::ApplyCurvePreset(
+                crate::pages::analog::CurvePreset::Custom,
+            )),
+        );
+        fn points(state: &FlyStation) -> Vec<(f32, f32)> {
+            match &state
+                .draft
+                .as_ref()
+                .unwrap()
+                .current()
+                .analog
+                .left_stick
+                .curve
+            {
+                Curve::Custom { points } => points.clone(),
+                other => panic!("ожидалась Custom, получен {other:?}"),
+            }
+        }
+        assert_eq!(points(&state).len(), 7);
+        // Перетаскивание interior точки меняет y, концы закреплены.
+        let _ = update(
+            &mut state,
+            Message::Analog(AnalogMessage::CustomPointChanged(3, 0.8)),
+        );
+        assert!((points(&state)[3].1 - 0.8).abs() < 1e-6);
+        let _ = update(
+            &mut state,
+            Message::Analog(AnalogMessage::CustomPointChanged(0, 0.9)),
+        );
+        assert_eq!(points(&state)[0], (0.0, 0.0));
+        assert!(state.draft.as_ref().unwrap().current().validate().is_ok());
     }
 
     #[test]
