@@ -620,6 +620,13 @@ fn run_xinput_session_inner(
             if !path.exists() {
                 anyhow::bail!("XInput-устройство отключено");
             }
+            // XInput — event-driven: в простое событий нет, поэтому
+            // stall-таймаут на молчание здесь неприменим. Живость
+            // проверяем ioctl-пробником; при ENODEV сессия завершается
+            // и внешний цикл переоткроет устройство.
+            if let Err(e) = xpad.check_alive() {
+                anyhow::bail!("XInput-устройство недоступно: {e}");
+            }
         }
         let mut s = xpad.state();
         s.timestamp_ms = now_wall_ms();
@@ -853,8 +860,7 @@ fn handle_slot_request(shared_state: &Arc<Mutex<SharedState>>, slot: usize) {
                 .unwrap_or_default();
             let matches = Profile::from_toml(&p.toml)
                 .map(|profile| {
-                    kind.is_empty()
-                        || input_engine::profile::profile_matches_connected(&profile.device, &kind)
+                    input_engine::profile::profile_matches_connected(&profile.device, &kind)
                 })
                 .unwrap_or(false);
             if !matches {
@@ -945,9 +951,7 @@ fn engine_from_shared(shared_state: &Arc<Mutex<SharedState>>) -> (Engine, Option
     if let Some(p) = pending {
         match Profile::from_toml(&p.toml) {
             Ok(profile) if profile.validate().is_ok() => {
-                if kind.is_empty()
-                    || input_engine::profile::profile_matches_connected(&profile.device, &kind)
-                {
+                if input_engine::profile::profile_matches_connected(&profile.device, &kind) {
                     if let Ok(mut s) = shared_state.lock() {
                         s.active_profile_name = Some(profile.name.clone());
                     }
@@ -992,11 +996,7 @@ fn apply_pending_profile(
     match Profile::from_toml(&pending.toml) {
         Ok(profile)
             if profile.validate().is_ok()
-                && (kind.is_empty()
-                    || input_engine::profile::profile_matches_connected(
-                        &profile.device,
-                        &kind,
-                    )) =>
+                && input_engine::profile::profile_matches_connected(&profile.device, &kind) =>
         {
             tracing::info!(profile = %profile.name, "горячая замена профиля в сессии");
             if let Ok(mut s) = shared_state.lock() {

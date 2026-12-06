@@ -1444,3 +1444,20 @@ V4P, затем Switch Pro), по выбору пользователя.
   - Живой прогон с пользователем: вибрация LT и RT по отдельности
     в XInput, общий уровень вибрации на тесте и в игре, новая
     раскладка шапки/сайдбара/карточки пада.
+
+2026-12-06 — Аудит P0, этап 1
+Файлы:
+  - crates/input-engine/src/combos.rs, engine.rs, profile.rs
+  - crates/platform/src/linux.rs, windows.rs
+  - crates/flystationd/src/device_op.rs, ipc.rs, main.rs
+  - crates/flystation-ui/src/app.rs, pages/profiles.rs
+  - FIXES.txt
+Изменения:
+  - ComboPlayer::update выполняет не больше одного прохода шагов за вызов: повтор с repeat = 0 продолжается на следующих кадрах, а не внутри одного update. Комбо из одних мгновенных шагов больше не зависает и не наращивает события без bound; добавлен тест infinite_repeat_of_instant_steps_is_bounded_per_update, тест повтора обновлён под покадровую семантику.
+  - XInput: добавлен XInputPad::check_alive через get_abs_state (EVIOCGABS). Сессия раз в секунду проверяет путь и живость fd; при ошибке завершается и переоткрывается внешним циклом. Молчание evdev в простое не считается stall, потому что XInput event-driven, в отличие от стримящего V1.
+  - Убраны паники в рабочем коде: DeviceOpRunner больше не делает expect на ридере и сессии записи, а завершает операцию ошибкой; engine обрабатывает отсутствие активатора/плеера без expect; Windows create_pad возвращает PlatformError вместо todo!().
+  - profile_matches_connected теперь возвращает true при пустом connected_kind: нет конфликта для просмотра и редактирования. Добавлен can_apply_to_connected для проверки применения к подключённому железу; дублирующие проверки kind.is_empty() у вызывающих в UI и демоне убраны, тест profile_device_matching обновлён.
+Проверка:
+  - cargo fmt --all — применён; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo test --workspace — 221 passed, 0 failed (flydigi-proto 32, flystation-ipc 7, flystation-ui 74, flystationd 10, input-engine 78, platform 19, vdev 1).
+  - cargo build --release — OK; сервис перезапущен на новой сборке, статус проверен через flystation-cli status.

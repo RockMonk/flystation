@@ -37,16 +37,24 @@ pub fn connected_kind_of(device: &str) -> Option<&'static str> {
     }
 }
 
-/// Можно ли применить профиль к подключённому геймпаду этого типа.
-/// Пустой connected_kind (геймпад не подключён) — нельзя.
+/// Совместим ли профиль с подключённым геймпадом этого типа.
+/// Пустой connected_kind (геймпад не подключён) — конфликта нет:
+/// профиль можно просматривать и редактировать. Применять к железу
+/// можно только при подключённом устройстве — см. `can_apply_to_connected`.
 pub fn profile_matches_connected(device: &str, connected_kind: &str) -> bool {
     if connected_kind.is_empty() {
-        return false;
+        return true;
     }
     match connected_kind_of(device) {
         Some(kind) => kind == connected_kind,
         None => device == connected_kind,
     }
+}
+
+/// Можно ли прямо сейчас применить профиль к подключённому железу:
+/// устройство должно быть подключено и совпадать по типу.
+pub fn can_apply_to_connected(device: &str, connected_kind: &str) -> bool {
+    !connected_kind.is_empty() && profile_matches_connected(device, connected_kind)
 }
 
 /// Значение `device` для нового профиля под подключённый тип.
@@ -446,7 +454,10 @@ mod tests {
         assert!(profile_matches_connected("xinput", "xinput"));
         assert!(!profile_matches_connected("vader4pro", "xinput"));
         assert!(!profile_matches_connected("xinput", "flydigi-v1"));
-        assert!(!profile_matches_connected("vader4pro", ""));
+        assert!(profile_matches_connected("vader4pro", ""));
+        assert!(can_apply_to_connected("vader4pro", "flydigi-v1"));
+        assert!(!can_apply_to_connected("vader4pro", "xinput"));
+        assert!(!can_apply_to_connected("vader4pro", ""));
         assert_eq!(device_label("vader4pro"), "Vader 4 Pro");
         assert_eq!(device_label("xinput"), "XInput Controller");
         assert_eq!(default_device_for_connected_kind("xinput"), "xinput");

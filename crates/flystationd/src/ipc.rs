@@ -317,9 +317,7 @@ impl IpcServer {
                 }
                 if let Ok(s) = self.state.lock() {
                     let kind = s.device_kind.clone();
-                    if !kind.is_empty()
-                        && !input_engine::profile::profile_matches_connected(&profile.device, &kind)
-                    {
+                    if !input_engine::profile::profile_matches_connected(&profile.device, &kind) {
                         return Response::error(format!(
                             "профиль '{}' создан для {} и не подходит для подключённого геймпада ({})",
                             profile.name,
@@ -466,9 +464,7 @@ impl IpcServer {
                 // default для подключённого типа.
                 let usable = pending.and_then(|p| {
                     let profile = input_engine::profile::Profile::from_toml(&p.toml).ok()?;
-                    if kind.is_empty()
-                        || input_engine::profile::profile_matches_connected(&profile.device, &kind)
-                    {
+                    if input_engine::profile::profile_matches_connected(&profile.device, &kind) {
                         Some(p)
                     } else {
                         None
@@ -528,9 +524,7 @@ impl IpcServer {
                 };
                 if let Ok(s) = self.state.lock() {
                     let kind = s.device_kind.clone();
-                    if !kind.is_empty()
-                        && !input_engine::profile::profile_matches_connected(&profile.device, &kind)
-                    {
+                    if !input_engine::profile::profile_matches_connected(&profile.device, &kind) {
                         return Response::error(format!(
                             "профиль '{}' создан для {} и не подходит для подключённого геймпада ({})",
                             profile.name,
