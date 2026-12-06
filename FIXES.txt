@@ -1484,3 +1484,22 @@ V4P, затем Switch Pro), по выбору пользователя.
   - cargo fmt --all — применён; cargo clippy --workspace --all-targets -- -D warnings — OK.
   - cargo test --workspace — 222 passed, 0 failed (flydigi-proto 32, flystation-ipc 7, flystation-ui 74, flystationd 10, input-engine 78, platform 20, vdev 1).
   - cargo build --release — OK; сервис перезапущен на новой сборке: pid=527275, устройство на момент проверки не подключено, демон в цикле ожидания и подхватит геймпад при включении.
+
+2026-12-06 — Аудит P2, этап 3
+Файлы:
+  - Cargo.toml
+  - PLAN.md, README.md, docs/UI_CONCEPT.md
+  - docs/PROFILES.md, docs/TROUBLESHOOTING.md (новые)
+  - crates/flystation-ui/src/app.rs, crates/flystation-ui/src/app/tests.rs (новый)
+  - crates/platform/src/linux.rs, crates/vdev/src/lib.rs
+  - FIXES.txt
+Изменения:
+  - Убрана мёртвая зависимость interprocess = "2" из workspace Cargo.toml: в коде её использований нет, реальный IPC — Unix-сокеты через std; named pipes для Windows — задача фазы 9, а не уже заложенная зависимость.
+  - PadModel стал честным: Linux create_pad возвращает ошибку для моделей кроме Xbox360 вместо молчаливой подмены Xbox360; TODO в vdev закрыт, в документации зафиксировано, что DS4/Switch Pro через uhid — отдельная задача ядра.
+  - Первый шаг разбиения app.rs: тесты вынесены из app.rs (4773 строки) в crates/flystation-ui/src/app/tests.rs (716 строк), app.rs — 4056 строк; полное разделение состояния/обновления/view по страницам не входит в этот этап.
+  - Документация приведена к факту: README — статус на 2026-12-06, XInput, разделение профилей по типу геймпада, rumble_level, 222 теста, ссылки на новые руководства; PLAN — IPC описан как Unix-сокет с newline-delimited JSON вместо interprocess/JSON-RPC, исправлены утверждения про Windows и CI; UI_CONCEPT — убрана устаревшая ссылка на 157 тестов.
+  - Новые руководства: docs/PROFILES.md — поле device, rumble_level, слои и действия, зоны, комбо (repeat 0..=1000, пауза до 60000 мс), gyro/мышь, валидация и лимит IPC; docs/TROUBLESHOOTING.md — проверка статуса, старая версия/XInput, неприменение чужого профиля, вибрация триггеров в XInput, сервис и логи, двойной ввод в Steam/SDL, медленный ресайз.
+Проверка:
+  - cargo fmt --all — применён; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo test --workspace — 222 passed, 0 failed (flydigi-proto 32, flystation-ipc 7, flystation-ui 74, flystationd 10, input-engine 78, platform 20, vdev 1).
+  - cargo build --release — OK; сервис перезапущен на новой сборке: pid=539295, устройство=подключено [/dev/input/event5].

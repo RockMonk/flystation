@@ -4,18 +4,21 @@
 спроектированная под будущий порт на **Windows**. Первый геймпад — **Flydigi Vader 4 Pro**,
 архитектура расширяема на другие устройства. UI — **iced**.
 
-> Статус: **фазы 0–6 выполнены и проверены на Vader 4 Pro** (2026-12-04).
+> Статус: **фазы 0–6 выполнены и проверены на Vader 4 Pro**; 2026-12-06 добавлена поддержка XInput-режима и закрыты этапы 1–2 аудита (P0/P1), этап 3 (P2 и документация) выполняется.
 > Работают passthrough, виртуальный пад, ремап, профили с горячей заменой, активаторы,
 > Shift-слои, слоты, комбо, зоны, gyro→mouse/stick, flick stick, stick→mouse и
 > mouse→stick, конфигурация устройства (LED, кривые стиков, backup/restore) и GUI на iced.
+> Автоматическая проверка: `cargo test --workspace` — 222 теста, `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
 > Дальше: фаза 7 — упаковка и релиз **v0.1 Linux**; опционально 6b (per-app/tray),
 > 4b (radial menu), 8 (другие геймпады), 9 (Windows).
-> См. [`RESEARCH.md`](./RESEARCH.md), [`PLAN.md`](./PLAN.md) и [`FIXES.txt`](./FIXES.txt).
+> См. [`RESEARCH.md`](./RESEARCH.md), [`PLAN.md`](./PLAN.md), [`FIXES.txt`](./FIXES.txt), [`docs/PROFILES.md`](./docs/PROFILES.md) и [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md).
 
 ## Что уже работает
 - Чтение Vader 4 Pro: все кнопки (M1–M4, C/Z), стики, триггеры, gyro, крестовина.
+- XInput-режим через донгл (045e:028e, evdev/xpad): универсальный «XInput Controller», Xbox-раскладка UI без M1–M4, C/Z, gyro и LED; вибрация триггеров отображается на моторы грипов.
 - Виртуальный пад (uinput), клавиатура и мышь; ремап кнопка→кнопка/клавиша/мышь, mute, swap.
-- Профили TOML: hot-reload, 4 слота с хоткеями, Shift-слои, шорткаты.
+- Профили TOML: hot-reload, 4 слота с хоткеями, Shift-слои, шорткаты. Профиль применяется только к своему типу геймпада; чужой профиль можно просмотреть на его схеме пада, но нельзя применить.
+- Общий уровень вибрации профиля (`rumble_level`, 0–100%) для игровой FF и комбо, с тестом в панели «Виброотклик».
 - Активаторы single/double/triple/long/start/release, turbo, toggle.
 - Комбо/макросы с паузами, вибрацией и циклами.
 - Deadzones, кривые, зоны стиков/триггеров.
@@ -47,6 +50,7 @@ Cargo workspace, ядро без ОС-зависимостей, всё ОС-сп
 | `vdev` | модели виртуальных устройств |
 | `platform` | PAL: Linux (evdev/uinput/uhid/udev) / Windows (ViGEm/SendInput) |
 | `flystationd` | демон + логирование (tracing) |
+| `flystation-ipc` | IPC-протокол демона (Unix-сокет, JSON) |
 | `flystation-cli` | CLI (clap) |
 | `flystation-ui` | GUI (iced) |
 

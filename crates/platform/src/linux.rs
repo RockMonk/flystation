@@ -23,7 +23,14 @@ use std::time::{Duration, Instant};
 pub struct LinuxOutput;
 
 impl OutputBackend for LinuxOutput {
-    fn create_pad(&self, _model: vdev::PadModel) -> Result<Box<dyn VirtualPad>, PlatformError> {
+    fn create_pad(&self, model: vdev::PadModel) -> Result<Box<dyn VirtualPad>, PlatformError> {
+        // Реализован только Xbox360 на uinput; остальные модели требуют
+        // uhid и не должны молча подменяться Xbox360 (аудит P2).
+        if model != vdev::PadModel::Xbox360 {
+            return Err(PlatformError::Other(format!(
+                "виртуальный пад {model:?} пока не реализован: доступен только Xbox360"
+            )));
+        }
         let pad = LinuxPad::new().map_err(|e| PlatformError::Other(e.to_string()))?;
         Ok(Box::new(pad))
     }
