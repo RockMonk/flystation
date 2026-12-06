@@ -66,8 +66,7 @@ pub fn view<'a>(params: ProfilesView<'a>) -> Element<'a, ProfilesMessage> {
         let is_active =
             Some(summary.stem.as_str()) == active || Some(summary.name.as_str()) == active;
         let is_preview = Some(summary.stem.as_str()) == preview_stem;
-        let compatible =
-            connected_kind.is_empty() || profile_matches_connected(&summary.device, connected_kind);
+        let compatible = profile_matches_connected(&summary.device, connected_kind);
         let mut title_row = row![
             text(summary.name.clone()).size(14),
             text(device_label(&summary.device))

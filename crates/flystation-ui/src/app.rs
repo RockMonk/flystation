@@ -1343,9 +1343,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 return Task::none();
             };
             let kind = connected_kind(state);
-            if !kind.is_empty()
-                && !input_engine::profile::profile_matches_connected(&draft.current().device, kind)
-            {
+            if !input_engine::profile::profile_matches_connected(&draft.current().device, kind) {
                 push_toast(
                     state,
                     format!(
@@ -1627,10 +1625,7 @@ fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> Task<Message
                 .profiles
                 .iter()
                 .find(|s| s.stem == stem)
-                .map(|s| {
-                    !kind.is_empty()
-                        && !input_engine::profile::profile_matches_connected(&s.device, kind)
-                })
+                .map(|s| !input_engine::profile::profile_matches_connected(&s.device, kind))
                 .unwrap_or(false);
             if mismatched {
                 if let Some(summary) = state.profiles.iter().find(|s| s.stem == stem) {
@@ -3448,9 +3443,7 @@ fn draft_sidebar_controls(state: &FlyStation) -> Element<'_, Message> {
         revert = revert.on_press(Message::DraftRevert);
         save = save.on_press(Message::DraftSave);
         let kind = connected_kind(state);
-        if kind.is_empty()
-            || input_engine::profile::profile_matches_connected(&draft.current().device, kind)
-        {
+        if input_engine::profile::profile_matches_connected(&draft.current().device, kind) {
             apply = apply.on_press(Message::DraftApply);
         }
     }
@@ -3884,9 +3877,7 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
         .height(Length::Fill);
     if let Some(profile) = preview {
         let kind = connected_kind(state);
-        let note = if !kind.is_empty()
-            && !input_engine::profile::profile_matches_connected(&profile.device, kind)
-        {
+        let note = if !input_engine::profile::profile_matches_connected(&profile.device, kind) {
             "только просмотр, применить нельзя"
         } else {
             "применённый профиль не изменён"

@@ -426,8 +426,8 @@ impl Engine {
                         }
                         let fired = slot
                             .as_mut()
-                            .expect("активатор только что создан")
-                            .update(pressed, now_ms);
+                            .map(|activator| activator.update(pressed, now_ms))
+                            .unwrap_or(false);
                         if fired {
                             self.pulse_until[i] = now_ms + 50;
                         }
@@ -606,9 +606,10 @@ impl Engine {
                                     *slot =
                                         Some(ComboPlayer::new(self.profile.combos[idx].clone()));
                                 }
-                                let player = slot.as_mut().expect("плеер только что создан");
-                                if !player.is_running() {
-                                    player.start(now_ms);
+                                if let Some(player) = slot.as_mut() {
+                                    if !player.is_running() {
+                                        player.start(now_ms);
+                                    }
                                 }
                             }
                         }

@@ -163,8 +163,13 @@ impl DeviceOpRunner {
             }
             Stage::Read => {
                 if self.reader.is_finished() {
-                    let blob = self.reader.data().expect("ридер завершён").to_vec();
-                    self.on_read_done(blob, now);
+                    match self.reader.data() {
+                        Some(data) => {
+                            let blob = data.to_vec();
+                            self.on_read_done(blob, now);
+                        }
+                        None => self.fail("ридер конфига завершён без данных".to_string()),
+                    }
                 } else if now >= self.deadline {
                     self.attempt += 1;
                     if self.attempt >= MAX_READ_ATTEMPTS {
@@ -203,7 +208,10 @@ impl DeviceOpRunner {
                     self.acked = false;
                     self.send_current_packet(io, now);
                 } else if now >= self.deadline {
-                    let session = self.session.as_mut().expect("сессия записи есть");
+                    let Some(session) = self.session.as_mut() else {
+                        self.fail("сессия записи конфига потеряна".to_string());
+                        return self.result.take();
+                    };
                     // Последний пакет устройство штатно не подтверждает —
                     // решение принимает read-back.
                     if session.index() + 1 >= session.parcel_count() {

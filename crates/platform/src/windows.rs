@@ -6,7 +6,8 @@ pub struct WindowsOutput;
 
 impl OutputBackend for WindowsOutput {
     fn create_pad(&self, _model: vdev::PadModel) -> Result<Box<dyn VirtualPad>, PlatformError> {
-        // TODO(Фаза 9): ViGEmBus (vigem-client).
-        todo!("Windows virtual pad — Фаза 9")
+        Err(PlatformError::Other(
+            "виртуальный пад Windows пока не реализован (Фаза 9)".into(),
+        ))
     }
 }

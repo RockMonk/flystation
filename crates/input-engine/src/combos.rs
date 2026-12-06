@@ -211,6 +211,10 @@ impl ComboPlayer {
 
     /// Обработать кадр: вернуть все события, чей момент наступил.
     /// Pause и Rumble с длительностью приостанавливают следующие шаги.
+    /// За один вызов выполняется максимум один проход шагов: повтор
+    /// (`repeat = 0` — бесконечно) продолжается на следующих кадрах,
+    /// а не внутри одного вызова — иначе комбо из одних мгновенных
+    /// шагов с `repeat = 0` никогда не возвращает управление (P0).
     pub fn update(&mut self, now_ms: u64) -> Vec<ComboEvent> {
         let mut events = Vec::new();
         if !self.running {
@@ -222,6 +226,10 @@ impl ComboPlayer {
             }
             self.wait_until = None;
         }
+        if self.combo.steps.is_empty() {
+            self.running = false;
+            return events;
+        }
         while self.running {
             if self.index >= self.combo.steps.len() {
                 self.completed_loops += 1;
@@ -229,11 +237,9 @@ impl ComboPlayer {
                     self.running = false;
                     break;
                 }
+                // Проход завершён: следующий проход — на следующем кадре.
                 self.index = 0;
-                if self.combo.steps.is_empty() {
-                    self.running = false;
-                    break;
-                }
+                break;
             }
             let step = self.combo.steps[self.index].clone();
             self.index += 1;
@@ -339,8 +345,24 @@ mod tests {
         assert!(!p.is_running());
         let mut p = ComboPlayer::new(combo(vec![ComboStep::PressButton { code: "A".into() }], 2));
         p.start(clock.now_ms());
-        assert_eq!(p.update(clock.now_ms()).len(), 2);
+        // Один проход шагов за вызов: второй проход — на следующем кадре.
+        assert_eq!(p.update(clock.now_ms()).len(), 1);
+        assert!(p.is_running());
+        assert_eq!(p.update(clock.now_ms()).len(), 1);
         assert!(!p.is_running());
+    }
+
+    #[test]
+    fn infinite_repeat_of_instant_steps_is_bounded_per_update() {
+        // P0: комбо из одних мгновенных шагов с repeat = 0 раньше
+        // крутило while внутри одного update и никогда не возвращалось.
+        let clock = VirtualClock::new();
+        let mut p = ComboPlayer::new(combo(vec![ComboStep::PressButton { code: "A".into() }], 0));
+        p.start(clock.now_ms());
+        for _ in 0..10 {
+            assert_eq!(p.update(clock.now_ms()).len(), 1);
+            assert!(p.is_running());
+        }
     }
 
     #[test]
