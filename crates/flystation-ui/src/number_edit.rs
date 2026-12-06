@@ -39,6 +39,12 @@ pub enum NumberTarget {
     LedR,
     LedG,
     LedB,
+    RumbleLeft,
+    RumbleRight,
+    RumbleLeftTrigger,
+    RumbleRightTrigger,
+    RumbleDuration,
+    RumbleLevel,
 }
 
 /// Буфер ручного ввода (пустой до первого символа).
@@ -81,6 +87,12 @@ pub fn input_id(target: &NumberTarget) -> text_input::Id {
         NumberTarget::LedR => "num-led-r".to_string(),
         NumberTarget::LedG => "num-led-g".to_string(),
         NumberTarget::LedB => "num-led-b".to_string(),
+        NumberTarget::RumbleLeft => "num-rumble-left".to_string(),
+        NumberTarget::RumbleRight => "num-rumble-right".to_string(),
+        NumberTarget::RumbleLeftTrigger => "num-rumble-lt".to_string(),
+        NumberTarget::RumbleRightTrigger => "num-rumble-rt".to_string(),
+        NumberTarget::RumbleDuration => "num-rumble-duration".to_string(),
+        NumberTarget::RumbleLevel => "num-rumble-level".to_string(),
     };
     text_input::Id::new(key)
 }

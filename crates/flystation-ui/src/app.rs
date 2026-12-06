@@ -24,6 +24,7 @@ use crate::pages::layout::{self, ActionKindChoice, LayoutMessage};
 use crate::pages::motion::{self, MotionMessage};
 use crate::pages::overview;
 use crate::pages::profiles::{self, ProfilesMessage};
+use crate::pages::rumble::{self, RumbleMessage};
 use crate::pages::settings::{self as settings_page, AppSettings, SettingsMessage};
 use crate::service;
 use crate::theme;
@@ -56,7 +57,7 @@ pub enum Page {
     Settings,
 }
 
-/// Панель инспектора в маппинге: что показано справа от пада.
+/// Панель настроек в маппинге: что показано в нижней панели.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MappingPanel {
     #[default]
@@ -64,6 +65,7 @@ pub enum MappingPanel {
     Analog,
     Gyro,
     Combos,
+    Rumble,
     Bindings,
 }
 
@@ -126,6 +128,12 @@ pub struct FlyStation {
     combo_button_capture: Option<(usize, usize)>,
     combo_button_seq: u64,
     combo_button_armed: bool,
+    /// Панель «Виброотклик»: сила моторов 0..=255 и длительность теста.
+    rumble_left: f32,
+    rumble_right: f32,
+    rumble_left_trigger: f32,
+    rumble_right_trigger: f32,
+    rumble_duration_ms: f32,
     number_edit: Option<NumberEdit>,
     service_installed: bool,
     service_busy: bool,
@@ -189,6 +197,11 @@ impl Default for FlyStation {
             combo_button_capture: None,
             combo_button_seq: 0,
             combo_button_armed: false,
+            rumble_left: 200.0,
+            rumble_right: 120.0,
+            rumble_left_trigger: 0.0,
+            rumble_right_trigger: 0.0,
+            rumble_duration_ms: 500.0,
             number_edit: None,
             service_installed: false,
             service_busy: false,
@@ -244,6 +257,7 @@ pub enum Message {
     Analog(AnalogMessage),
     Device(DeviceMessage),
     Combos(CombosMessage),
+    Rumble(RumbleMessage),
     Settings(SettingsMessage),
     AppSettingsLoaded(AppSettings),
     AppSettingsSaved(Result<(), String>),
@@ -251,7 +265,7 @@ pub enum Message {
     LedLoaded(Result<String, String>),
     DeviceConfigLoaded(Result<String, String>),
     LedWriteDone(Result<(), String>),
-    StartDaemon,
+    RumbleTestDone(Result<(), String>),
     DaemonStarted(Result<bool, String>),
     MacroRecordTick,
     MacroEventsLoaded(Result<Vec<InputEvent>, String>),
@@ -934,6 +948,42 @@ fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
                 MotionMessage::StickMouseDeadzone(value.clamp(0.0, 0.9) as f32),
             );
         }
+        NumberTarget::RumbleLeft => {
+            return update_rumble(
+                state,
+                RumbleMessage::LeftChanged(value.clamp(0.0, 255.0) as f32),
+            );
+        }
+        NumberTarget::RumbleRight => {
+            return update_rumble(
+                state,
+                RumbleMessage::RightChanged(value.clamp(0.0, 255.0) as f32),
+            );
+        }
+        NumberTarget::RumbleLeftTrigger => {
+            return update_rumble(
+                state,
+                RumbleMessage::LeftTriggerChanged(value.clamp(0.0, 255.0) as f32),
+            );
+        }
+        NumberTarget::RumbleRightTrigger => {
+            return update_rumble(
+                state,
+                RumbleMessage::RightTriggerChanged(value.clamp(0.0, 255.0) as f32),
+            );
+        }
+        NumberTarget::RumbleDuration => {
+            return update_rumble(
+                state,
+                RumbleMessage::DurationChanged(value.clamp(100.0, 5000.0) as f32),
+            );
+        }
+        NumberTarget::RumbleLevel => {
+            return update_rumble(
+                state,
+                RumbleMessage::LevelChanged(value.clamp(0.0, 100.0) as f32),
+            );
+        }
         NumberTarget::LedBrightness => {
             return update_device(
                 state,
@@ -1112,18 +1162,6 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             state.live_state = snap.live_state;
             state.live_error = snap.live_error;
             Task::none()
-        }
-        Message::StartDaemon => {
-            if state.daemon_starting || state.service_busy {
-                return Task::none();
-            }
-            state.daemon_starting = true;
-            state.daemon_autostart_done = true;
-            if service::is_installed() {
-                Task::perform(service::start(), Message::ServiceOpDone)
-            } else {
-                daemon_task()
-            }
         }
         Message::ServiceOpDone(result) => {
             state.service_busy = false;
@@ -1421,6 +1459,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         Message::Analog(msg) => update_analog(state, msg),
         Message::Device(msg) => update_device(state, msg),
         Message::Combos(msg) => update_combos(state, msg),
+        Message::Rumble(msg) => update_rumble(state, msg),
         Message::Settings(msg) => update_settings(state, msg),
         Message::AppSettingsLoaded(settings) => {
             state.app_settings = settings;
@@ -1482,6 +1521,16 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 }
             }
         }
+        Message::RumbleTestDone(result) => match result {
+            Ok(()) => {
+                push_toast(state, "вибрация отправлена на геймпад".into());
+                Task::none()
+            }
+            Err(e) => {
+                push_toast(state, format!("вибрация не удалась: {e}"));
+                Task::none()
+            }
+        },
         Message::NamedProfileForApply(result) => match result {
             Ok((_name, toml)) => apply_profile_task(toml),
             Err(e) => {
@@ -2929,6 +2978,71 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
     }
 }
 
+fn update_rumble(state: &mut FlyStation, msg: RumbleMessage) -> Task<Message> {
+    match msg {
+        RumbleMessage::LeftChanged(v) => {
+            state.rumble_left = v.clamp(0.0, 255.0);
+            Task::none()
+        }
+        RumbleMessage::RightChanged(v) => {
+            state.rumble_right = v.clamp(0.0, 255.0);
+            Task::none()
+        }
+        RumbleMessage::LeftTriggerChanged(v) => {
+            state.rumble_left_trigger = v.clamp(0.0, 255.0);
+            Task::none()
+        }
+        RumbleMessage::RightTriggerChanged(v) => {
+            state.rumble_right_trigger = v.clamp(0.0, 255.0);
+            Task::none()
+        }
+        RumbleMessage::DurationChanged(v) => {
+            state.rumble_duration_ms = v.clamp(100.0, 5000.0);
+            Task::none()
+        }
+        RumbleMessage::LevelChanged(v) => {
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| {
+                    p.rumble_level = v.clamp(0.0, 100.0) as u8;
+                });
+            }
+            Task::none()
+        }
+        RumbleMessage::Test => {
+            // Тест сразу учитывает уровень черновика, чтобы ползунок
+            // был слышен до «Применить»; игровую FF масштабирует
+            // микшер демона по уровню применённого профиля.
+            let level = state
+                .draft
+                .as_ref()
+                .map(|d| d.current().rumble_level)
+                .unwrap_or(100) as f32
+                / 100.0;
+            let scale = |v: f32| (v * level).round().clamp(0.0, 255.0) as u8;
+            Task::perform(
+                ipc_client::send_rumble(
+                    scale(state.rumble_left),
+                    scale(state.rumble_right),
+                    scale(state.rumble_left_trigger),
+                    scale(state.rumble_right_trigger),
+                    state.rumble_duration_ms as u64,
+                ),
+                Message::RumbleTestDone,
+            )
+        }
+        RumbleMessage::Stop => Task::perform(
+            ipc_client::send_rumble(0, 0, 0, 0, 100),
+            Message::RumbleTestDone,
+        ),
+        RumbleMessage::NumberEditStarted(target) => start_number_edit(state, target),
+        RumbleMessage::NumberTextChanged(text) => {
+            change_number_text(state, text);
+            Task::none()
+        }
+        RumbleMessage::NumberSubmitted => submit_number_edit(state),
+    }
+}
+
 fn update_device(state: &mut FlyStation, msg: DeviceMessage) -> Task<Message> {
     match msg {
         DeviceMessage::RefreshLed => {
@@ -3203,11 +3317,11 @@ fn disclosure_chip(label: &'static str, open: bool, msg: Message) -> Element<'st
     .into()
 }
 
-/// Шапка: активный профиль, индикатор черновика, Undo/Redo/Revert,
-/// Сохранить и явное «Применить», статус демона.
-fn header(state: &FlyStation) -> Element<'_, Message> {
+/// Строка профиля внутри карточки пада: имя применённого профиля
+/// и индикатор несохранённого черновика.
+fn profile_info_row(state: &FlyStation) -> Element<'_, Message> {
     let dirty = state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false);
-    let mut left = row![
+    let mut info = row![
         text("Профиль").size(12).style(theme::muted_style),
         text(
             state
@@ -3220,7 +3334,7 @@ fn header(state: &FlyStation) -> Element<'_, Message> {
     .spacing(8)
     .align_y(Alignment::Center);
     if dirty {
-        left = left.push(
+        info = info.push(
             row![
                 icon::dot(theme::WARNING, 8.0),
                 text("изменён")
@@ -3234,73 +3348,115 @@ fn header(state: &FlyStation) -> Element<'_, Message> {
         );
     }
 
-    let mut controls = row![].spacing(6).align_y(Alignment::Center);
-    if let Some(draft) = &state.draft {
-        let mut undo = button(icon::icon(Icon::Undo, 14.0, Tone::Text))
-            .style(theme::secondary_style)
-            .padding([4, 10]);
-        if draft.can_undo() {
-            undo = undo.on_press(Message::DraftUndo);
-        }
-        let mut redo = button(icon::icon(Icon::Redo, 14.0, Tone::Text))
-            .style(theme::secondary_style)
-            .padding([4, 10]);
-        if draft.can_redo() {
-            redo = redo.on_press(Message::DraftRedo);
-        }
-        let mut revert = button(text("Сбросить").size(13))
-            .style(theme::secondary_style)
-            .padding([4, 10]);
-        let mut save = button(text("Сохранить").size(13))
-            .style(theme::secondary_style)
-            .padding([4, 12]);
-        let mut apply = button(text("Применить").size(13))
-            .style(theme::primary_style)
-            .padding([4, 14]);
-        if dirty {
-            revert = revert.on_press(Message::DraftRevert);
-            save = save.on_press(Message::DraftSave);
-            let kind = connected_kind(state);
-            if kind.is_empty()
-                || input_engine::profile::profile_matches_connected(&draft.current().device, kind)
-            {
-                apply = apply.on_press(Message::DraftApply);
-            }
-        }
-        controls = controls
-            .push(undo)
-            .push(redo)
-            .push(revert)
-            .push(save)
-            .push(apply);
+    info.into()
+}
+
+/// Верх основного окна: на «Маппинге» — переключатель разделов
+/// настроек («Кнопки», «Стики и триггеры», ...). Профиль и слой —
+/// в карточке пада, кнопки черновика — в сайдбаре.
+fn header(state: &FlyStation) -> Element<'_, Message> {
+    if state.page != Page::Mapping {
+        return row![].into();
     }
-    let daemon_color = if state.status.is_some() {
-        theme::SUCCESS
-    } else {
-        theme::DANGER
+    let Some(draft) = &state.draft else {
+        return row![].into();
     };
-    controls = controls.push(
-        row![
-            icon::dot(daemon_color, 10.0),
-            text(if state.status.is_some() {
-                "сервис"
-            } else {
-                "нет сервиса"
-            })
-            .size(12)
-            .style(theme::muted_style),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center),
-    );
-    row![
-        left,
-        iced::widget::horizontal_space().width(Length::Fill),
-        controls,
+    let profile = draft.current();
+    let xinput = is_xinput(state);
+    let panel = match state.mapping_panel {
+        MappingPanel::Gyro if xinput => MappingPanel::Button,
+        other => other,
+    };
+    let mut panel_row = row![
+        app_chip(
+            "Кнопки".to_string(),
+            panel == MappingPanel::Button,
+            Message::SetPanel(MappingPanel::Button)
+        ),
+        app_chip(
+            "Стики и триггеры".to_string(),
+            panel == MappingPanel::Analog,
+            Message::SetPanel(MappingPanel::Analog)
+        ),
     ]
-    .spacing(12)
-    .align_y(Alignment::Center)
-    .into()
+    .spacing(6);
+    if !xinput {
+        panel_row = panel_row.push(app_chip(
+            "Gyro и мышь".to_string(),
+            panel == MappingPanel::Gyro,
+            Message::SetPanel(MappingPanel::Gyro),
+        ));
+    }
+    let panel_row = panel_row
+        .push(app_chip(
+            format!("Макросы ({})", profile.combos.len()),
+            panel == MappingPanel::Combos,
+            Message::SetPanel(MappingPanel::Combos),
+        ))
+        .push(app_chip(
+            "Виброотклик".to_string(),
+            panel == MappingPanel::Rumble,
+            Message::SetPanel(MappingPanel::Rumble),
+        ))
+        .push(app_chip(
+            "Список биндов".to_string(),
+            panel == MappingPanel::Bindings,
+            Message::SetPanel(MappingPanel::Bindings),
+        ))
+        .wrap();
+    container(panel_row)
+        .style(theme::card_style)
+        .padding(10)
+        .width(Length::Fill)
+        .into()
+}
+
+/// Низ сайдбара: undo/redo одной строкой, ниже — Сбросить,
+/// Сохранить и Применить (явное применение черновика).
+fn draft_sidebar_controls(state: &FlyStation) -> Element<'_, Message> {
+    let Some(draft) = &state.draft else {
+        return column![].into();
+    };
+    let dirty = draft.is_dirty();
+    let mut undo = button(icon::icon(Icon::Undo, 14.0, Tone::Text))
+        .style(theme::secondary_style)
+        .padding([4, 10])
+        .width(Length::Fill);
+    if draft.can_undo() {
+        undo = undo.on_press(Message::DraftUndo);
+    }
+    let mut redo = button(icon::icon(Icon::Redo, 14.0, Tone::Text))
+        .style(theme::secondary_style)
+        .padding([4, 10])
+        .width(Length::Fill);
+    if draft.can_redo() {
+        redo = redo.on_press(Message::DraftRedo);
+    }
+    let mut revert = button(text("Сбросить").size(13))
+        .style(theme::secondary_style)
+        .padding([4, 10])
+        .width(Length::Fill);
+    let mut save = button(text("Сохранить").size(13))
+        .style(theme::secondary_style)
+        .padding([4, 12])
+        .width(Length::Fill);
+    let mut apply = button(text("Применить").size(13))
+        .style(theme::primary_style)
+        .padding([4, 14])
+        .width(Length::Fill);
+    if dirty {
+        revert = revert.on_press(Message::DraftRevert);
+        save = save.on_press(Message::DraftSave);
+        let kind = connected_kind(state);
+        if kind.is_empty()
+            || input_engine::profile::profile_matches_connected(&draft.current().device, kind)
+        {
+            apply = apply.on_press(Message::DraftApply);
+        }
+    }
+    column![row![undo, redo].spacing(6), revert, save, apply]
+        .spacing(6)
+        .into()
 }
 
 /// Сайдбар: карточка устройства и 5 разделов.
@@ -3351,29 +3507,7 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
     .style(theme::card_style)
     .padding(10)
     .width(Length::Fill);
-    // Низ сайдбара: кнопка запуска сервиса, когда он не отвечает;
-    // при работе — тихий индикатор, при запуске — текст ожидания.
-    let daemon_block: Element<'_, Message> = if state.status.is_some() {
-        row![
-            icon::dot(theme::SUCCESS, 10.0),
-            text("сервис работает").size(12).style(theme::muted_style),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .into()
-    } else if state.daemon_starting {
-        text("запуск сервиса…")
-            .size(12)
-            .style(theme::muted_style)
-            .into()
-    } else {
-        button(text("Запустить сервис").size(13))
-            .style(theme::primary_style)
-            .padding([6, 12])
-            .width(Length::Fill)
-            .on_press(Message::StartDaemon)
-            .into()
-    };
+    // Блок сервиса из сайдбара убран: управление сервисом — в «Настройках».
     let nav = column![
         text("FlyStation").size(22).style(theme::accent_style),
         device_card,
@@ -3402,7 +3536,7 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
             state.page == Page::Settings,
         ),
         vertical_space().height(Length::Fill),
-        daemon_block,
+        draft_sidebar_controls(state),
     ]
     .spacing(6)
     .padding(14)
@@ -3411,8 +3545,8 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
     container(nav).style(theme::card_style).into()
 }
 
-/// Маппинг: слева слои + векторный пад + чипы панелей, справа
-/// контекстный инспектор.
+/// Маппинг: слева карточка пада с профилем и слоем, справа
+/// контекстный инспектор; переключатель разделов — в шапке окна.
 fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
     let Some(draft) = &state.draft else {
         return column![
@@ -3511,54 +3645,23 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         MappingPanel::Analog => MappingPanel::Analog,
         MappingPanel::Gyro => MappingPanel::Gyro,
         MappingPanel::Combos => MappingPanel::Combos,
+        MappingPanel::Rumble => MappingPanel::Rumble,
         MappingPanel::Bindings => MappingPanel::Bindings,
     };
-    let mut panel_row = row![
-        app_chip(
-            "Кнопки".to_string(),
-            panel == MappingPanel::Button,
-            Message::SetPanel(MappingPanel::Button),
-        ),
-        app_chip(
-            "Стики и триггеры".to_string(),
-            panel == MappingPanel::Analog,
-            Message::SetPanel(MappingPanel::Analog),
-        ),
-    ]
-    .spacing(6);
-    if !xinput {
-        panel_row = panel_row.push(app_chip(
-            "Gyro и мышь".to_string(),
-            panel == MappingPanel::Gyro,
-            Message::SetPanel(MappingPanel::Gyro),
-        ));
-    }
-    let panel_row = panel_row
-        .push(app_chip(
-            format!("Макросы ({})", profile.combos.len()),
-            panel == MappingPanel::Combos,
-            Message::SetPanel(MappingPanel::Combos),
-        ))
-        .push(app_chip(
-            "Список биндов".to_string(),
-            panel == MappingPanel::Bindings,
-            Message::SetPanel(MappingPanel::Bindings),
-        ))
-        .wrap();
-
-    let left = column![
-        layout::layer_strip(profile, &layer_name, &state.layout_new_layer).map(Message::Layout),
-        container(
-            column![view_row, pad_canvas, panel_row]
-                .spacing(10)
-                .align_x(Alignment::Center)
-                .height(Length::Fill),
-        )
-        .style(theme::card_style)
-        .padding(14)
-        .width(Length::Fill)
+    let left = column![container(
+        column![
+            profile_info_row(state),
+            layout::layer_strip(profile, &layer_name, &state.layout_new_layer).map(Message::Layout),
+            view_row,
+            pad_canvas,
+        ]
+        .spacing(10)
         .height(Length::Fill),
-    ]
+    )
+    .style(theme::card_style)
+    .padding(14)
+    .width(Length::Fill)
+    .height(Length::Fill),]
     .spacing(12)
     .width(Length::FillPortion(9))
     .height(Length::Fill);
@@ -3647,6 +3750,17 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             xinput,
         )
         .map(Message::Combos),
+        MappingPanel::Rumble => rumble::view(rumble::RumbleViewState {
+            left: state.rumble_left,
+            right: state.rumble_right,
+            left_trigger: state.rumble_left_trigger,
+            right_trigger: state.rumble_right_trigger,
+            duration_ms: state.rumble_duration_ms,
+            level: profile.rumble_level as f32,
+            xinput,
+            number_edit: state.number_edit.as_ref(),
+        })
+        .map(Message::Rumble),
         MappingPanel::Bindings => {
             layout::bindings_list(profile, &layer_name, &state.layout_search, xinput)
                 .map(Message::Layout)
@@ -3674,12 +3788,22 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
     // Просмотр чужого профиля: бейджи берутся из него, а схема пада —
     // по его типу геймпада, а не по подключённому.
     let preview = state.preview_profile.as_ref();
+    // Слой предпросмотра выбирается по слоям самого профиля, а не
+    // черновика: иначе слой, которого нет в черновике, не показать.
+    let preview_layer_name: Option<String> = preview.and_then(|profile| {
+        state
+            .layout_layer
+            .as_deref()
+            .filter(|name| profile.layers.iter().any(|l| l.name == *name))
+            .map(|name| name.to_string())
+            .or_else(|| profile.layers.first().map(|l| l.name.clone()))
+    });
     let mapped: Vec<(String, String)> = preview
         .map(|profile| {
             profile
                 .layers
                 .iter()
-                .find(|l| l.name == layer_name)
+                .find(|l| Some(l.name.as_str()) == preview_layer_name.as_deref())
                 .or(profile.layers.first())
                 .map(|l| {
                     l.map
@@ -3746,6 +3870,13 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
             Message::Layout(LayoutMessage::SetView(PadView::Back)),
         ));
     }
+    if preview.is_some() {
+        view_row = view_row.push(app_chip(
+            "Назад".to_string(),
+            false,
+            Message::Profiles(ProfilesMessage::ClosePreview),
+        ));
+    }
     let view_row = view_row.wrap();
     let mut pad_col = column![view_row, pad_canvas]
         .spacing(10)
@@ -3760,23 +3891,36 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
         } else {
             "применённый профиль не изменён"
         };
-        let banner = row![
-            text(format!(
-                "Просмотр профиля «{}» ({}) — {}",
-                profile.name,
-                input_engine::profile::device_label(&profile.device),
-                note
-            ))
-            .size(12)
-            .style(theme::muted_style),
-            button(text("Вернуться к подключённому геймпаду").size(12))
-                .style(theme::secondary_style)
-                .padding([4, 10])
-                .on_press(Message::Profiles(ProfilesMessage::ClosePreview)),
+        let banner = text(format!(
+            "Просмотр профиля «{}» ({}) — {}",
+            profile.name,
+            input_engine::profile::device_label(&profile.device),
+            note
+        ))
+        .size(12)
+        .style(theme::muted_style);
+        let mut layer_row = row![text("Слой").size(13).style(theme::muted_style)]
+            .spacing(6)
+            .align_y(Alignment::Center);
+        for l in &profile.layers {
+            layer_row = layer_row.push(app_chip(
+                l.name.clone(),
+                Some(l.name.as_str()) == preview_layer_name.as_deref(),
+                Message::Layout(LayoutMessage::SelectLayer(l.name.clone())),
+            ));
+        }
+        pad_col = column![banner, layer_row.wrap(), pad_col]
+            .spacing(8)
+            .height(Length::Fill);
+    } else if let Some(draft) = &state.draft {
+        pad_col = column![
+            profile_info_row(state),
+            layout::layer_strip(draft.current(), &layer_name, &state.layout_new_layer)
+                .map(Message::Layout),
+            pad_col,
         ]
         .spacing(8)
-        .align_y(Alignment::Center);
-        pad_col = column![banner, pad_col].spacing(8).height(Length::Fill);
+        .height(Length::Fill);
     }
     let pad = pad_col;
     let mut profiles_col = column![profiles::view(profiles::ProfilesView {
@@ -3967,16 +4111,6 @@ mod tests {
         // Демон так и не ответил, но повторного автозапуска нет.
         let _ = update(&mut state, Message::Tick);
         assert!(!state.daemon_starting);
-    }
-
-    #[test]
-    fn start_daemon_button_ignores_double_press() {
-        let mut state = FlyStation::default();
-        let _ = update(&mut state, Message::StartDaemon);
-        assert!(state.daemon_starting);
-        assert!(state.daemon_autostart_done);
-        let _ = update(&mut state, Message::StartDaemon);
-        assert!(state.daemon_starting);
     }
 
     #[test]

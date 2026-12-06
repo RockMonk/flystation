@@ -96,7 +96,7 @@ pub fn view<'a>(params: ProfilesView<'a>) -> Element<'a, ProfilesMessage> {
         }
         if is_preview {
             actions = actions.push(
-                button(text("Вернуться к подключённому").size(13))
+                button(text("Назад").size(13))
                     .style(theme::secondary_style)
                     .padding([4, 12])
                     .on_press(ProfilesMessage::ClosePreview),

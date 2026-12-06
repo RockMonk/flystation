@@ -489,10 +489,18 @@ impl XInputPad {
         Ok(changed)
     }
 
-    /// Вибрация через evdev FF_RUMBLE. Триггерных моторов у XInput нет,
-    /// поэтому left_trigger/right_trigger игнорируются. Эффект
-    /// загружается один раз и переиспользуется через update().
+    /// Вибрация через evdev FF_RUMBLE. Отдельных моторов триггеров
+    /// у XInput нет, поэтому LT добавляется к левому мотору, а RT —
+    /// к правому: иначе проверка триггеров молчала (при left=right=0
+    /// код сразу уходил в стоп). Эффект загружается один раз и
+    /// переиспользуется через update().
     pub fn set_rumble(&mut self, cmd: RumbleCommand) -> std::io::Result<()> {
+        let cmd = RumbleCommand {
+            left: cmd.left.max(cmd.left_trigger),
+            right: cmd.right.max(cmd.right_trigger),
+            left_trigger: 0,
+            right_trigger: 0,
+        };
         if cmd == self.last_rumble {
             return Ok(());
         }

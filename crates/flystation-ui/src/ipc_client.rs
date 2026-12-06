@@ -102,6 +102,36 @@ pub async fn set_output_mute(muted: bool) -> Result<(), String> {
     }
 }
 
+/// Проверка вибрации: сервис ставит pending_rumble, сессия применяет
+/// его через RumbleMixer к физическому геймпаду (V1 — HID-пакет,
+/// XInput — evdev FF_RUMBLE; моторов триггеров у XInput нет).
+pub async fn send_rumble(
+    left: u8,
+    right: u8,
+    left_trigger: u8,
+    right_trigger: u8,
+    duration_ms: u64,
+) -> Result<(), String> {
+    match req(
+        Request::Rumble {
+            left,
+            right,
+            left_trigger,
+            right_trigger,
+            duration_ms,
+        },
+        Duration::from_secs(2),
+    )
+    .await
+    {
+        Ok(resp) if resp.ok => Ok(()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис отклонил вибрацию".into())),
+        Err(e) => Err(e),
+    }
+}
+
 pub async fn load_motion() -> Result<MotionSettings, String> {
     match req(Request::GetMotionSettings, Duration::from_millis(500)).await {
         Ok(resp) if resp.ok => resp

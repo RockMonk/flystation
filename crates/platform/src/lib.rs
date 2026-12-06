@@ -61,6 +61,18 @@ impl RumbleCommand {
             right_trigger: self.right_trigger.max(other.right_trigger),
         }
     }
+
+    /// Масштабирование общим уровнем вибрации (0..=100 %).
+    pub fn scaled(self, percent: u8) -> Self {
+        let p = u32::from(percent.min(100));
+        let s = |v: u16| ((u32::from(v) * p + 50) / 100) as u16;
+        Self {
+            left: s(self.left),
+            right: s(self.right),
+            left_trigger: s(self.left_trigger),
+            right_trigger: s(self.right_trigger),
+        }
+    }
 }
 
 /// Единый арбитр вибрации: FF из игры, IPC-rumble (CLI/UI) и rumble комбо
@@ -74,6 +86,8 @@ pub struct RumbleMixer {
     ipc_until: Option<std::time::Instant>,
     combo: RumbleCommand,
     combo_until: Option<std::time::Instant>,
+    /// Общий уровень вибрации профиля, 0..=100 %.
+    level_percent: u8,
     last_sent: RumbleCommand,
 }
 
@@ -85,6 +99,7 @@ impl Default for RumbleMixer {
             ipc_until: None,
             combo: RumbleCommand::STOP,
             combo_until: None,
+            level_percent: 100,
             // Устройство при старте не вибрирует — первый poll не шлёт
             // лишний стоп-пакет.
             last_sent: RumbleCommand::STOP,
@@ -110,6 +125,11 @@ impl RumbleMixer {
         self.combo_until = Some(until);
     }
 
+    /// Общий уровень вибрации из применённого профиля (0..=100 %).
+    pub fn set_level(&mut self, percent: u8) {
+        self.level_percent = percent.min(100);
+    }
+
     /// Истёкшие источники гасятся; если итог изменился — вернуть команду
     /// для записи в устройство, иначе None (лишних пакетов нет).
     pub fn poll(&mut self, now: std::time::Instant) -> Option<RumbleCommand> {
@@ -121,7 +141,14 @@ impl RumbleMixer {
             self.combo = RumbleCommand::STOP;
             self.combo_until = None;
         }
-        let mix = self.ff.max(self.ipc).max(self.combo);
+        // Общий уровень профиля масштабирует игровую FF и комбо.
+        // IPC-проверка из UI не масштабируется здесь: UI сам применяет
+        // уровень черновика, чтобы тест показывал ползунок до «Применить».
+        let mix = self
+            .ff
+            .scaled(self.level_percent)
+            .max(self.ipc)
+            .max(self.combo.scaled(self.level_percent));
         if mix != self.last_sent {
             self.last_sent = mix;
             Some(mix)
@@ -227,6 +254,20 @@ mod tests {
         let mut m = RumbleMixer::default();
         let now = Instant::now();
         assert_eq!(m.poll(now), None);
+    }
+
+    #[test]
+    fn mixer_level_scales_ff_and_combo_but_not_ipc() {
+        let mut m = RumbleMixer::default();
+        let now = Instant::now();
+        m.set_level(50);
+        m.set_ff(cmd(0x8000, 0x4000));
+        assert_eq!(m.poll(now), Some(cmd(0x4000, 0x2000)));
+        // IPC-проверка из UI уже масштабирована уровнем черновика.
+        m.set_ipc(cmd(0x8000, 0x8000), now + Duration::from_secs(2));
+        assert_eq!(m.poll(now), Some(cmd(0x8000, 0x8000)));
+        assert_eq!(cmd(0xFFFF, 0x0000).scaled(0), RumbleCommand::STOP);
+        assert_eq!(cmd(0x8000, 0x8000).scaled(100), cmd(0x8000, 0x8000));
     }
 
     #[test]
