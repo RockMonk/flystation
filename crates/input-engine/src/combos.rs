@@ -7,6 +7,23 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Сторона аналогового входа/выхода (стик или триггер).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Left => 0,
+            Self::Right => 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ComboStep {
@@ -27,6 +44,17 @@ pub enum ComboStep {
     },
     ReleaseMouse {
         button: String,
+    },
+    /// Абсолютное положение виртуального стика (запись движения).
+    Stick {
+        side: Side,
+        x: i16,
+        y: i16,
+    },
+    /// Абсолютное значение виртуального триггера (0..255).
+    Trigger {
+        side: Side,
+        value: u8,
     },
     Pause {
         ms: u64,
@@ -62,6 +90,15 @@ pub enum ComboEvent {
     },
     ReleaseMouse {
         button: String,
+    },
+    Stick {
+        side: Side,
+        x: i16,
+        y: i16,
+    },
+    Trigger {
+        side: Side,
+        value: u8,
     },
     Rumble {
         left: u8,
@@ -123,6 +160,8 @@ impl Combo {
                         return Err("rumble в комбо не дольше 10000 мс".into());
                     }
                 }
+                // Аналоговые шаги: диапазоны заданы типами (i16/u8).
+                ComboStep::Stick { .. } | ComboStep::Trigger { .. } => {}
                 ComboStep::Break => {}
             }
         }
@@ -208,6 +247,10 @@ impl ComboPlayer {
                 ComboStep::PressMouse { button } => events.push(ComboEvent::PressMouse { button }),
                 ComboStep::ReleaseMouse { button } => {
                     events.push(ComboEvent::ReleaseMouse { button })
+                }
+                ComboStep::Stick { side, x, y } => events.push(ComboEvent::Stick { side, x, y }),
+                ComboStep::Trigger { side, value } => {
+                    events.push(ComboEvent::Trigger { side, value })
                 }
                 ComboStep::Pause { ms } => {
                     if ms > 0 {

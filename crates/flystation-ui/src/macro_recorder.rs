@@ -3,8 +3,8 @@
 //! События приходят из кольцевого буфера демона (точные timestamps
 //! каждого кадра), UI опрашивает их каждые 100 мс во время записи.
 
-use flystation_ipc::InputEvent;
-use input_engine::combos::ComboStep;
+use flystation_ipc::{AnalogSample, InputEvent};
+use input_engine::combos::{ComboStep, Side};
 
 /// Лимит событий записи: ~2048 переходов ≈ 4000 шагов — TOML профиля
 /// помещается в лимит IPC-запроса (256 КБ).
@@ -60,13 +60,15 @@ impl MacroRecording {
     }
 }
 
-/// События → шаги комбо: паузы между переходами сохраняют тайминги
-/// (удержание кнопки и промежутки), зажатые в конце кнопки отпускаются.
-/// Паузы длиннее 60000 мс клампятся — лимит валидации движка.
+/// События → шаги комбо: паузы между событиями сохраняют тайминги
+/// (удержание кнопки, промежутки и движение аналога), зажатые в конце
+/// кнопки отпускаются. Аналоговые снимки дают шаги Stick/Trigger только
+/// по изменившимся осям. Паузы длиннее 60000 мс клампятся.
 pub fn events_to_steps(events: &[InputEvent]) -> Vec<ComboStep> {
     let mut steps = Vec::new();
     let mut last_t: Option<u64> = None;
     let mut held: Vec<String> = Vec::new();
+    let mut prev_analog: Option<AnalogSample> = None;
     for e in events {
         if let Some(prev) = last_t {
             let gap = e.timestamp_ms.saturating_sub(prev);
@@ -77,7 +79,10 @@ pub fn events_to_steps(events: &[InputEvent]) -> Vec<ComboStep> {
             }
         }
         last_t = Some(e.timestamp_ms);
-        if e.pressed {
+        if let Some(sample) = e.analog {
+            push_analog_steps(sample, prev_analog, &mut steps);
+            prev_analog = Some(sample);
+        } else if e.pressed {
             steps.push(ComboStep::PressButton {
                 code: e.button.clone(),
             });
@@ -97,6 +102,52 @@ pub fn events_to_steps(events: &[InputEvent]) -> Vec<ComboStep> {
     steps
 }
 
+/// Шаги аналога: только изменившиеся оси (первый снимок — все).
+fn push_analog_steps(sample: AnalogSample, prev: Option<AnalogSample>, steps: &mut Vec<ComboStep>) {
+    let left_changed = match prev {
+        None => true,
+        Some(p) => p.lx != sample.lx || p.ly != sample.ly,
+    };
+    let right_changed = match prev {
+        None => true,
+        Some(p) => p.rx != sample.rx || p.ry != sample.ry,
+    };
+    let lt_changed = match prev {
+        None => sample.lt > 0,
+        Some(p) => p.lt != sample.lt,
+    };
+    let rt_changed = match prev {
+        None => sample.rt > 0,
+        Some(p) => p.rt != sample.rt,
+    };
+    if left_changed {
+        steps.push(ComboStep::Stick {
+            side: Side::Left,
+            x: sample.lx,
+            y: sample.ly,
+        });
+    }
+    if right_changed {
+        steps.push(ComboStep::Stick {
+            side: Side::Right,
+            x: sample.rx,
+            y: sample.ry,
+        });
+    }
+    if lt_changed {
+        steps.push(ComboStep::Trigger {
+            side: Side::Left,
+            value: sample.lt,
+        });
+    }
+    if rt_changed {
+        steps.push(ComboStep::Trigger {
+            side: Side::Right,
+            value: sample.rt,
+        });
+    }
+}
+
 /// Последние n событий строками для панели записи (свежие внизу).
 pub fn recent_lines(events: &[InputEvent], start_wall_ms: u64, n: usize) -> Vec<String> {
     events
@@ -106,15 +157,22 @@ pub fn recent_lines(events: &[InputEvent], start_wall_ms: u64, n: usize) -> Vec<
         .rev()
         .map(|e| {
             let t = e.timestamp_ms.saturating_sub(start_wall_ms) as f64 / 1000.0;
-            format!(
-                "{t:.2} с — {} {}",
-                e.button,
-                if e.pressed {
-                    "нажать"
-                } else {
-                    "отпустить"
-                }
-            )
+            if let Some(a) = e.analog {
+                format!(
+                    "{t:.2} с — аналог L({}, {}) R({}, {}) LT {} RT {}",
+                    a.lx, a.ly, a.rx, a.ry, a.lt, a.rt
+                )
+            } else {
+                format!(
+                    "{t:.2} с — {} {}",
+                    e.button,
+                    if e.pressed {
+                        "нажать"
+                    } else {
+                        "отпустить"
+                    }
+                )
+            }
         })
         .collect()
 }
@@ -129,6 +187,28 @@ mod tests {
             timestamp_ms,
             button: button.into(),
             pressed,
+            analog: None,
+        }
+    }
+
+    fn analog_ev(seq: u64, timestamp_ms: u64, sample: AnalogSample) -> InputEvent {
+        InputEvent {
+            seq,
+            timestamp_ms,
+            button: String::new(),
+            pressed: false,
+            analog: Some(sample),
+        }
+    }
+
+    fn sample(lx: i16, ly: i16, rx: i16, ry: i16, lt: u8, rt: u8) -> AnalogSample {
+        AnalogSample {
+            lx,
+            ly,
+            rx,
+            ry,
+            lt,
+            rt,
         }
     }
 
@@ -208,5 +288,84 @@ mod tests {
         assert!(lines[0].contains("0.12"));
         assert!(lines[1].contains("B"));
         assert!(lines[1].contains("нажать"));
+    }
+
+    #[test]
+    fn analog_samples_become_stick_and_trigger_steps() {
+        let steps = events_to_steps(&[
+            analog_ev(1, 1000, sample(10000, -5000, 0, 0, 0, 128)),
+            analog_ev(2, 1020, sample(12000, -5000, 0, 0, 0, 128)),
+            analog_ev(3, 1040, sample(12000, -5000, 0, 0, 0, 200)),
+        ]);
+        // Первый снимок: оба стика + правый триггер; далее только изменения.
+        assert_eq!(
+            steps,
+            vec![
+                ComboStep::Stick {
+                    side: Side::Left,
+                    x: 10000,
+                    y: -5000
+                },
+                ComboStep::Stick {
+                    side: Side::Right,
+                    x: 0,
+                    y: 0
+                },
+                ComboStep::Trigger {
+                    side: Side::Right,
+                    value: 128
+                },
+                ComboStep::Pause { ms: 20 },
+                ComboStep::Stick {
+                    side: Side::Left,
+                    x: 12000,
+                    y: -5000
+                },
+                ComboStep::Pause { ms: 20 },
+                ComboStep::Trigger {
+                    side: Side::Right,
+                    value: 200
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn analog_and_buttons_interleave_with_pauses() {
+        let steps = events_to_steps(&[
+            ev(1, 1000, "A", true),
+            analog_ev(2, 1050, sample(0, 0, 8000, 0, 0, 0)),
+            ev(3, 1100, "A", false),
+        ]);
+        assert_eq!(
+            steps,
+            vec![
+                ComboStep::PressButton { code: "A".into() },
+                ComboStep::Pause { ms: 50 },
+                ComboStep::Stick {
+                    side: Side::Left,
+                    x: 0,
+                    y: 0
+                },
+                ComboStep::Stick {
+                    side: Side::Right,
+                    x: 8000,
+                    y: 0
+                },
+                ComboStep::Pause { ms: 50 },
+                ComboStep::ReleaseButton { code: "A".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn recent_lines_show_analog() {
+        let lines = recent_lines(
+            &[analog_ev(1, 1000, sample(100, 200, 0, 0, 0, 50))],
+            1000,
+            1,
+        );
+        assert!(lines[0].contains("аналог"));
+        assert!(lines[0].contains("100"));
     }
 }

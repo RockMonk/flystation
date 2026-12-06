@@ -11,6 +11,9 @@ use iced::widget::text_input;
 pub enum NumberTarget {
     ComboRepeat(usize),
     ComboStep(usize, usize),
+    ComboStickX(usize, usize),
+    ComboStickY(usize, usize),
+    ComboTriggerValue(usize, usize),
     TurboRate,
     ActivatorWindow,
     ActivatorLong,
@@ -50,6 +53,9 @@ pub fn input_id(target: &NumberTarget) -> text_input::Id {
     let key = match target {
         NumberTarget::ComboRepeat(i) => format!("num-combo-repeat-{i}"),
         NumberTarget::ComboStep(i, j) => format!("num-combo-step-{i}-{j}"),
+        NumberTarget::ComboStickX(i, j) => format!("num-combo-stick-x-{i}-{j}"),
+        NumberTarget::ComboStickY(i, j) => format!("num-combo-stick-y-{i}-{j}"),
+        NumberTarget::ComboTriggerValue(i, j) => format!("num-combo-trigger-{i}-{j}"),
         NumberTarget::TurboRate => "num-turbo-rate".to_string(),
         NumberTarget::ActivatorWindow => "num-activator-window".to_string(),
         NumberTarget::ActivatorLong => "num-activator-long".to_string(),

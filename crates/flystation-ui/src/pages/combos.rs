@@ -11,7 +11,7 @@ use crate::widgets::icon;
 use crate::widgets::number_field::number_field;
 use iced::widget::{button, column, pick_list, row, slider, text, text_input};
 use iced::Element;
-use input_engine::combos::{Combo, ComboStep};
+use input_engine::combos::{Combo, ComboStep, Side};
 use input_engine::engine::ALL_BUTTONS;
 use input_engine::profile::Profile;
 
@@ -23,6 +23,10 @@ pub enum StepKindChoice {
     ReleaseKey,
     PressMouse,
     ReleaseMouse,
+    LeftStick,
+    RightStick,
+    LeftTrigger,
+    RightTrigger,
     Pause,
     Rumble,
     Break,
@@ -93,6 +97,24 @@ pub fn default_step(kind: StepKindChoice) -> ComboStep {
         StepKindChoice::ReleaseMouse => ComboStep::ReleaseMouse {
             button: "BTN_LEFT".into(),
         },
+        StepKindChoice::LeftStick => ComboStep::Stick {
+            side: Side::Left,
+            x: 0,
+            y: 0,
+        },
+        StepKindChoice::RightStick => ComboStep::Stick {
+            side: Side::Right,
+            x: 0,
+            y: 0,
+        },
+        StepKindChoice::LeftTrigger => ComboStep::Trigger {
+            side: Side::Left,
+            value: 0,
+        },
+        StepKindChoice::RightTrigger => ComboStep::Trigger {
+            side: Side::Right,
+            value: 0,
+        },
         StepKindChoice::Pause => ComboStep::Pause { ms: 100 },
         StepKindChoice::Rumble => ComboStep::Rumble {
             left: 255,
@@ -125,6 +147,14 @@ pub fn step_summary(step: &ComboStep) -> String {
             )
         }
         ComboStep::Pause { ms } => format!("пауза {ms} мс"),
+        ComboStep::Stick { side, x, y } => format!(
+            "стик {}: ({x}, {y})",
+            if *side == Side::Left { "L" } else { "R" }
+        ),
+        ComboStep::Trigger { side, value } => format!(
+            "триггер {}: {value}",
+            if *side == Side::Left { "L" } else { "R" }
+        ),
         ComboStep::Rumble {
             left,
             right,
@@ -144,7 +174,11 @@ pub fn step_target(step: &ComboStep) -> Option<&str> {
         ComboStep::PressButton { code } | ComboStep::ReleaseButton { code } => Some(code),
         ComboStep::PressKey { code } | ComboStep::ReleaseKey { code } => Some(code),
         ComboStep::PressMouse { button } | ComboStep::ReleaseMouse { button } => Some(button),
-        ComboStep::Pause { .. } | ComboStep::Rumble { .. } | ComboStep::Break => None,
+        ComboStep::Pause { .. }
+        | ComboStep::Rumble { .. }
+        | ComboStep::Stick { .. }
+        | ComboStep::Trigger { .. }
+        | ComboStep::Break => None,
     }
 }
 
@@ -396,7 +430,11 @@ fn step_target_picker<'a>(
                 .into(),
             )
         }
-        ComboStep::Pause { .. } | ComboStep::Rumble { .. } | ComboStep::Break => None,
+        ComboStep::Pause { .. }
+        | ComboStep::Rumble { .. }
+        | ComboStep::Stick { .. }
+        | ComboStep::Trigger { .. }
+        | ComboStep::Break => None,
     }
 }
 
@@ -448,6 +486,31 @@ fn combo_editor<'a>(
                 number_edit,
             ));
         }
+        // Аналоговые шаги: ручной ввод координат стика / значения триггера.
+        match step {
+            ComboStep::Stick { x, y, .. } => {
+                r = r.push(text("x:").size(12));
+                r = r.push(nf(
+                    NumberTarget::ComboStickX(idx, j),
+                    x.to_string(),
+                    number_edit,
+                ));
+                r = r.push(text("y:").size(12));
+                r = r.push(nf(
+                    NumberTarget::ComboStickY(idx, j),
+                    y.to_string(),
+                    number_edit,
+                ));
+            }
+            ComboStep::Trigger { value, .. } => {
+                r = r.push(nf(
+                    NumberTarget::ComboTriggerValue(idx, j),
+                    value.to_string(),
+                    number_edit,
+                ));
+            }
+            _ => {}
+        }
         r = r.push(button("Вверх").on_press(CombosMessage::MoveStepUp(idx, j)));
         r = r.push(button("Вниз").on_press(CombosMessage::MoveStepDown(idx, j)));
         r = r.push(button("Удалить").on_press(CombosMessage::DeleteStep(idx, j)));
@@ -476,6 +539,16 @@ fn combo_editor<'a>(
             button("пауза").on_press(CombosMessage::AddStep(idx, StepKindChoice::Pause)),
             button("вибрация").on_press(CombosMessage::AddStep(idx, StepKindChoice::Rumble)),
             button("break").on_press(CombosMessage::AddStep(idx, StepKindChoice::Break)),
+        ]
+        .spacing(8)
+        .wrap(),
+    );
+    col = col.push(
+        row![
+            button("стик L").on_press(CombosMessage::AddStep(idx, StepKindChoice::LeftStick)),
+            button("стик R").on_press(CombosMessage::AddStep(idx, StepKindChoice::RightStick)),
+            button("триггер L").on_press(CombosMessage::AddStep(idx, StepKindChoice::LeftTrigger)),
+            button("триггер R").on_press(CombosMessage::AddStep(idx, StepKindChoice::RightTrigger)),
         ]
         .spacing(8)
         .wrap(),
