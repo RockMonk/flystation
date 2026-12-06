@@ -1,0 +1,98 @@
+//! Ручной ввод чисел рядом со слайдерами — общий механизм для всех
+//! страниц: клик по числу открывает поле, Enter применяет значение
+//! с клампом по лимитам движка. Слайдер и поле правят одну величину;
+//! какое именно поле редактируется, хранится в состоянии приложения.
+
+use crate::pages::analog::AnalogControl;
+use iced::widget::text_input;
+
+/// Какое число редактируется вручную.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NumberTarget {
+    ComboRepeat(usize),
+    ComboStep(usize, usize),
+    TurboRate,
+    ActivatorWindow,
+    ActivatorLong,
+    Deadzone(AnalogControl),
+    Exponent(AnalogControl),
+    CustomMid(AnalogControl),
+    ZoneMin(AnalogControl, usize),
+    ZoneMax(AnalogControl, usize),
+    GyroFullScale,
+    FlickThreshold,
+    FlickDuration,
+    FlickCooldown,
+    FlickMagnitude,
+    VirtualScale,
+    GyroSensX,
+    GyroSensY,
+    GyroDeadzone,
+    GyroSmoothing,
+    StickMouseSensX,
+    StickMouseSensY,
+    StickMouseDeadzone,
+    LedBrightness,
+    LedSpeed,
+}
+
+/// Буфер ручного ввода (пустой до первого символа).
+#[derive(Debug, Clone)]
+pub struct NumberEdit {
+    pub target: NumberTarget,
+    pub text: String,
+}
+
+/// Уникальный id поля ввода для фокусировки при открытии.
+pub fn input_id(target: &NumberTarget) -> text_input::Id {
+    let key = match target {
+        NumberTarget::ComboRepeat(i) => format!("num-combo-repeat-{i}"),
+        NumberTarget::ComboStep(i, j) => format!("num-combo-step-{i}-{j}"),
+        NumberTarget::TurboRate => "num-turbo-rate".to_string(),
+        NumberTarget::ActivatorWindow => "num-activator-window".to_string(),
+        NumberTarget::ActivatorLong => "num-activator-long".to_string(),
+        NumberTarget::Deadzone(c) => format!("num-deadzone-{c:?}"),
+        NumberTarget::Exponent(c) => format!("num-exponent-{c:?}"),
+        NumberTarget::CustomMid(c) => format!("num-custom-mid-{c:?}"),
+        NumberTarget::ZoneMin(c, i) => format!("num-zone-min-{c:?}-{i}"),
+        NumberTarget::ZoneMax(c, i) => format!("num-zone-max-{c:?}-{i}"),
+        NumberTarget::GyroFullScale => "num-gyro-full-scale".to_string(),
+        NumberTarget::FlickThreshold => "num-flick-threshold".to_string(),
+        NumberTarget::FlickDuration => "num-flick-duration".to_string(),
+        NumberTarget::FlickCooldown => "num-flick-cooldown".to_string(),
+        NumberTarget::FlickMagnitude => "num-flick-magnitude".to_string(),
+        NumberTarget::VirtualScale => "num-virtual-scale".to_string(),
+        NumberTarget::GyroSensX => "num-gyro-sens-x".to_string(),
+        NumberTarget::GyroSensY => "num-gyro-sens-y".to_string(),
+        NumberTarget::GyroDeadzone => "num-gyro-deadzone".to_string(),
+        NumberTarget::GyroSmoothing => "num-gyro-smoothing".to_string(),
+        NumberTarget::StickMouseSensX => "num-stick-mouse-sens-x".to_string(),
+        NumberTarget::StickMouseSensY => "num-stick-mouse-sens-y".to_string(),
+        NumberTarget::StickMouseDeadzone => "num-stick-mouse-deadzone".to_string(),
+        NumberTarget::LedBrightness => "num-led-brightness".to_string(),
+        NumberTarget::LedSpeed => "num-led-speed".to_string(),
+    };
+    text_input::Id::new(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_ids_are_unique_per_target() {
+        let a = input_id(&NumberTarget::ComboRepeat(0));
+        let b = input_id(&NumberTarget::ComboRepeat(1));
+        let c = input_id(&NumberTarget::ComboStep(0, 1));
+        let d = input_id(&NumberTarget::Deadzone(AnalogControl::LeftStick));
+        let e = input_id(&NumberTarget::Deadzone(AnalogControl::RightStick));
+        let ids = [a, b, c, d, e];
+        for (i, x) in ids.iter().enumerate() {
+            for (j, y) in ids.iter().enumerate() {
+                if i != j {
+                    assert_ne!(x, y);
+                }
+            }
+        }
+    }
+}

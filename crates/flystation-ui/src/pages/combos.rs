@@ -4,8 +4,11 @@
 //! кнопки, клавиши и мыши, pause, rumble и break; repeat 0 — бесконечно.
 //! Правки применяет app.rs через черновик профиля.
 
-use crate::pages::layout::{options_with_current, short_button_name, MOUSE_BUTTONS};
+use crate::number_edit::{NumberEdit, NumberTarget};
+use crate::pages::layout::{mouse_choices, options_with_current, short_button_name};
 use crate::theme;
+use crate::widgets::icon;
+use crate::widgets::number_field::number_field;
 use iced::widget::{button, column, pick_list, row, slider, text, text_input};
 use iced::Element;
 use input_engine::combos::{Combo, ComboStep};
@@ -52,48 +55,20 @@ pub enum CombosMessage {
     NumberSubmitted,
 }
 
-/// Какое число редактируется вручную.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NumberTarget {
-    Repeat(usize),
-    Step(usize, usize),
-}
-
-/// Буфер ручного ввода числа (пустой до первого символа).
-#[derive(Debug, Clone)]
-pub struct NumberEdit {
-    pub target: NumberTarget,
-    pub text: String,
-}
-
-pub fn number_input_id(target: &NumberTarget) -> iced::widget::text_input::Id {
-    match target {
-        NumberTarget::Repeat(i) => iced::widget::text_input::Id::new(format!("combo-repeat-{i}")),
-        NumberTarget::Step(i, j) => {
-            iced::widget::text_input::Id::new(format!("combo-step-{i}-{j}"))
-        }
-    }
-}
-
-/// Число как кнопка: клик открывает поле ввода (Enter применяет).
-fn number_field<'a>(
+/// Число-кнопка ручного ввода для сообщений этой страницы.
+fn nf<'a>(
     target: NumberTarget,
-    value: u64,
+    display: String,
     edit: Option<&'a NumberEdit>,
 ) -> Element<'a, CombosMessage> {
-    match edit {
-        Some(e) if e.target == target => text_input("число", &e.text)
-            .id(number_input_id(&target))
-            .on_input(CombosMessage::NumberTextChanged)
-            .on_submit(CombosMessage::NumberSubmitted)
-            .width(iced::Length::Fixed(90.0))
-            .into(),
-        _ => button(text(value.to_string()).size(13))
-            .style(theme::secondary_style)
-            .padding([4, 10])
-            .on_press(CombosMessage::NumberEditStarted(target))
-            .into(),
-    }
+    number_field(
+        target.clone(),
+        display,
+        edit,
+        CombosMessage::NumberEditStarted(target),
+        CombosMessage::NumberTextChanged,
+        CombosMessage::NumberSubmitted,
+    )
 }
 
 /// Шаг по умолчанию для кнопки «добавить шаг»: значения валидны по
@@ -134,8 +109,18 @@ pub fn step_summary(step: &ComboStep) -> String {
         ComboStep::ReleaseButton { code } => format!("отпустить кнопку {code}"),
         ComboStep::PressKey { code } => format!("нажать клавишу {code}"),
         ComboStep::ReleaseKey { code } => format!("отпустить клавишу {code}"),
-        ComboStep::PressMouse { button } => format!("нажать мышь {button}"),
-        ComboStep::ReleaseMouse { button } => format!("отпустить мышь {button}"),
+        ComboStep::PressMouse { button } => {
+            format!(
+                "нажать мышь: {}",
+                crate::pages::layout::mouse_button_label(button)
+            )
+        }
+        ComboStep::ReleaseMouse { button } => {
+            format!(
+                "отпустить мышь: {}",
+                crate::pages::layout::mouse_button_label(button)
+            )
+        }
         ComboStep::Pause { ms } => format!("пауза {ms} мс"),
         ComboStep::Rumble {
             left,
@@ -360,14 +345,17 @@ fn step_target_picker<'a>(
             )
         }
         ComboStep::PressMouse { .. } | ComboStep::ReleaseMouse { .. } => {
-            let options = options_with_current(
-                MOUSE_BUTTONS.iter().map(|s| s.to_string()).collect(),
-                target,
-            );
+            let choices = mouse_choices(target);
+            let current = choices.iter().find(|c| c.value == target).cloned();
             Some(
-                pick_list(options, Some(target.to_string()), move |v| {
-                    CombosMessage::StepTargetChanged(idx, j, v)
-                })
+                row![
+                    icon::mouse(icon::MousePart::from_code(target), 26.0),
+                    pick_list(choices, current, move |c| {
+                        CombosMessage::StepTargetChanged(idx, j, c.value)
+                    }),
+                ]
+                .spacing(6)
+                .align_y(iced::Alignment::Center)
                 .into(),
             )
         }
@@ -394,7 +382,11 @@ fn combo_editor<'a>(
                 CombosMessage::RepeatChanged(idx, v as u32)
             })
             .step(1.0_f32),
-            number_field(NumberTarget::Repeat(idx), combo.repeat as u64, number_edit),
+            nf(
+                NumberTarget::ComboRepeat(idx),
+                combo.repeat.to_string(),
+                number_edit,
+            ),
         ]
         .spacing(8)
         .wrap(),
@@ -412,7 +404,11 @@ fn combo_editor<'a>(
                 })
                 .step(50.0_f32),
             );
-            r = r.push(number_field(NumberTarget::Step(idx, j), num, number_edit));
+            r = r.push(nf(
+                NumberTarget::ComboStep(idx, j),
+                num.to_string(),
+                number_edit,
+            ));
         }
         r = r.push(button("Вверх").on_press(CombosMessage::MoveStepUp(idx, j)));
         r = r.push(button("Вниз").on_press(CombosMessage::MoveStepDown(idx, j)));

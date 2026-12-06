@@ -4,7 +4,9 @@
 //! read-back → откат при несовпадении). UI сам устройство не
 //! открывает. Основной конфиг — только чтение.
 
+use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::theme;
+use crate::widgets::number_field::number_field;
 use iced::widget::{button, column, container, row, slider, text, text_input};
 use iced::{Background, Border, Color, Element, Length};
 
@@ -18,6 +20,27 @@ pub enum DeviceMessage {
     ApplySteady,
     ApplyStreamlined,
     ApplyOff,
+    /// Ручной ввод числа (яркость/скорость): клик по числу открывает
+    /// поле, Enter применяет.
+    NumberEditStarted(NumberTarget),
+    NumberTextChanged(String),
+    NumberSubmitted,
+}
+
+/// Число-кнопка ручного ввода для сообщений этой страницы.
+fn nf<'a>(
+    target: NumberTarget,
+    display: String,
+    edit: Option<&'a NumberEdit>,
+) -> Element<'a, DeviceMessage> {
+    number_field(
+        target.clone(),
+        display,
+        edit,
+        DeviceMessage::NumberEditStarted(target),
+        DeviceMessage::NumberTextChanged,
+        DeviceMessage::NumberSubmitted,
+    )
 }
 
 /// Разбор цвета RRGGBB или #RRGGBB из поля ввода.
@@ -58,6 +81,7 @@ pub struct DeviceViewState<'a> {
     pub brightness: f32,
     pub speed: f32,
     pub busy: bool,
+    pub number_edit: Option<&'a NumberEdit>,
 }
 
 fn swatch_button<'a>(hex: &'static str) -> Element<'a, DeviceMessage> {
@@ -100,6 +124,7 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
         brightness,
         speed,
         busy,
+        number_edit,
     } = state;
 
     // Карточка подсветки.
@@ -142,6 +167,11 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
         row![
             text(format!("Яркость: {brightness:.0}%")).size(13),
             slider(0.0..=100.0, brightness, DeviceMessage::BrightnessChanged).step(1.0_f32),
+            nf(
+                NumberTarget::LedBrightness,
+                format!("{brightness:.0}"),
+                number_edit,
+            ),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),
@@ -150,6 +180,7 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
         row![
             text(format!("Скорость (streamlined): {speed:.0}")).size(13),
             slider(0.0..=100.0, speed, DeviceMessage::SpeedChanged).step(1.0_f32),
+            nf(NumberTarget::LedSpeed, format!("{speed:.0}"), number_edit),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),

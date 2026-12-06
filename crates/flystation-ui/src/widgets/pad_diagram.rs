@@ -5,20 +5,40 @@
 //! бейджем назначения. Стики показывают живое отклонение,
 //! триггеры — живое заполнение, hat — подсветку направлений.
 //!
-//! Позиции уточнены пользователем 2026-12-05: C/Z на линии,
-//! параллельной A–B (ниже и чуть правее A/B, у правого грипа);
-//! крестовина и правый стик правее, левый стик левее; на виде сзади
-//! M1/M3 — правая сторона (M1 крайняя), M2/M4 — левая (M2 крайняя).
+//! Позиции уточнены пользователем 2026-12-05/06: C/Z на линии,
+//! параллельной A–B (ниже и чуть правее A/B, у правого грипа), сдвинуты
+//! левее; крестовина на одной высоте с правым стиком и правее левого;
+//! на виде сзади M1/M3 — правая сторона (M1 крайняя), M2/M4 — левая
+//! (M2 крайняя). Схема рисуется в системе 640×400 и масштабируется
+//! под доступный размер виджета (scale-to-fit ≤ 1, по центру).
 
 use crate::theme;
 use flystation_ipc::LiveState;
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
 use iced::widget::canvas::{self, Event, Frame, Geometry, Path, Text};
-use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
+use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector};
 
 pub const PAD_WIDTH: f32 = 640.0;
 pub const PAD_HEIGHT: f32 = 400.0;
+/// Центр крестовины: выровнен с правым стиком по высоте (замечание
+/// пользователя 2026-12-06) и сдвинут правее, чтобы не мешать левому стику.
+pub const DPAD_CENTER: (f32, f32) = (260.0, 228.0);
+
+/// Масштаб и смещение схемы 640×400 под произвольные bounds виджета:
+/// вписываем целиком, не увеличиваем больше 1:1, центрируем.
+fn fit_transform(bounds: Rectangle) -> (f32, Vector) {
+    let s = (bounds.width / PAD_WIDTH)
+        .min(bounds.height / PAD_HEIGHT)
+        .min(1.0);
+    (
+        s,
+        Vector::new(
+            (bounds.width - PAD_WIDTH * s) / 2.0,
+            (bounds.height - PAD_HEIGHT * s) / 2.0,
+        ),
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PadView {
@@ -70,8 +90,8 @@ pub fn button_pos(name: &str, view: PadView) -> Option<(f32, f32, f32)> {
         (PadView::Top, "X") => (396.0, 148.0, 17.0),
         (PadView::Top, "B") => (468.0, 148.0, 17.0),
         (PadView::Top, "A") => (432.0, 184.0, 17.0),
-        (PadView::Top, "C") => (486.0, 232.0, 12.0),
-        (PadView::Top, "Z") => (512.0, 206.0, 12.0),
+        (PadView::Top, "C") => (472.0, 232.0, 12.0),
+        (PadView::Top, "Z") => (498.0, 206.0, 12.0),
         (PadView::Back, "M1") => (240.0, 185.0, 22.0),
         (PadView::Back, "M2") => (400.0, 185.0, 22.0),
         (PadView::Back, "M3") => (287.0, 242.0, 22.0),
@@ -98,6 +118,17 @@ pub struct PadDiagram {
 }
 
 impl PadDiagram {
+    /// Курсор в координатах схемы 640×400 (обратно к fit_transform).
+    fn cursor_in_pad(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Point> {
+        let (s, off) = fit_transform(bounds);
+        if s <= f32::EPSILON {
+            return None;
+        }
+        cursor
+            .position_in(bounds)
+            .map(|p| Point::new((p.x - off.x) / s, (p.y - off.y) / s))
+    }
+
     fn hit(&self, p: Point) -> Option<String> {
         for (name, _) in input_engine::engine::ALL_BUTTONS {
             if let Some((x, y, r)) = button_pos(name, self.view) {
@@ -198,7 +229,7 @@ impl canvas::Program<String> for PadDiagram {
         }
         match event {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                *state = cursor.position_in(bounds).and_then(|p| self.hit(p));
+                *state = self.cursor_in_pad(bounds, cursor).and_then(|p| self.hit(p));
                 (canvas::event::Status::Captured, None)
             }
             Event::Mouse(mouse::Event::CursorLeft) => {
@@ -206,7 +237,7 @@ impl canvas::Program<String> for PadDiagram {
                 (canvas::event::Status::Captured, None)
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                if let Some(p) = cursor.position_in(bounds) {
+                if let Some(p) = self.cursor_in_pad(bounds, cursor) {
                     if let Some(name) = self.hit(p) {
                         return (canvas::event::Status::Captured, Some(name));
                     }
@@ -240,6 +271,10 @@ impl canvas::Program<String> for PadDiagram {
         };
 
         let mut frame = Frame::new(renderer, bounds.size());
+        // Схема 640×400 вписывается в доступный размер виджета.
+        let (s, off) = fit_transform(bounds);
+        frame.translate(off);
+        frame.scale(s);
 
         // Силуэт корпуса.
         let body_shape = body_path();
@@ -425,7 +460,7 @@ impl PadDiagram {
         }
 
         // Крестовина: hat подсвечивает активное направление.
-        let (cx, cy) = (240.0, 246.0);
+        let (cx, cy) = DPAD_CENTER;
         let hat = self
             .live
             .as_ref()
@@ -542,8 +577,9 @@ impl PadDiagram {
         }
 
         // C/Z — у правого грипа, на линии, параллельной A–B
-        // (подтверждено пользователем 2026-12-05).
-        for (name, x, y) in [("C", 486.0, 232.0), ("Z", 512.0, 206.0)] {
+        // (подтверждено пользователем 2026-12-05, сдвинуты левее 06-го).
+        for name in ["C", "Z"] {
+            let (x, y, _) = button_pos(name, PadView::Top).expect("C/Z есть на виде сверху");
             self.draw_round_button(
                 frame,
                 hovered,
@@ -647,6 +683,28 @@ mod tests {
         assert!((zx - cx) > 0.0 && (cy - zy) > 0.0);
         assert!(((zx - cx) - (cy - zy)).abs() < 2.0, "C–Z параллельна A–B");
         assert!(((bx - ax) - (ay - by)).abs() < 2.0, "A–B под 45°");
+    }
+
+    #[test]
+    fn dpad_is_aligned_with_right_stick() {
+        let (_, rsy, _) = button_pos("RS", PadView::Top).unwrap();
+        let (lsx, _, _) = button_pos("LS", PadView::Top).unwrap();
+        assert_eq!(DPAD_CENTER.1, rsy, "крестовина на высоте правого стика");
+        assert!(DPAD_CENTER.0 > lsx, "крестовина правее левого стика");
+    }
+
+    #[test]
+    fn fit_transform_centers_and_never_upscales() {
+        let (s, off) = fit_transform(Rectangle::new(Point::ORIGIN, Size::new(320.0, 200.0)));
+        assert!((s - 0.5).abs() < 1e-6);
+        assert!(off.x.abs() < 1e-6 && off.y.abs() < 1e-6);
+        // Широкие bounds: масштаб по высоте, центрирование по горизонтали.
+        let (s, off) = fit_transform(Rectangle::new(Point::ORIGIN, Size::new(1000.0, 200.0)));
+        assert!((s - 0.5).abs() < 1e-6);
+        assert!((off.x - 340.0).abs() < 1e-6);
+        // Больше 1:1 не увеличиваем.
+        let (s, _) = fit_transform(Rectangle::new(Point::ORIGIN, Size::new(1280.0, 800.0)));
+        assert!((s - 1.0).abs() < 1e-6);
     }
 
     #[test]

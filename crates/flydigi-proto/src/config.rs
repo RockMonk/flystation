@@ -645,26 +645,87 @@ impl LedConfig {
         }
     }
     /// Режим Streamlined (аналог `SetStreamlined`): скорость 0..=100 →
-    /// loop_time = 100 − speed. Палитра — радуга по 5 активным группам
-    /// (красный, жёлтый, зелёный, голубой, синий), каждая группа залита
-    /// своим цветом целиком: без этого после steady оставался один цвет
-    /// и streamlined выглядел монотонно.
+    /// loop_time = 100 − speed. 10 юнитов группы — это КАДРЫ анимации,
+    /// а не одновременно горящие светодиоды: устройство проигрывает их
+    /// по кругу с периодом loop_time (в режиме Breathing кадры чередуют
+    /// цвет/чёрный — тем же механизмом). Данные — покадровая палитра
+    /// референса flydigictl (`ledUnits[0]`, getLedGroupList(0, 5)):
+    /// 6 радужных кадров + 4 синих на группу. Заливка всех кадров одним
+    /// цветом давала статичную радугу без смены цвета (замечание
+    /// пользователя 2026-12-06).
     pub fn set_streamlined(&mut self, speed: u8, brightness: u8) {
         self.mode = 1;
+        self.config_type = 0;
+        self.loop_start = 0;
         self.loop_end = 5;
         self.loop_time = 100u8.saturating_sub(speed.min(100));
         self.rgb_num = 5;
         self.light_scale = brightness;
-        const PALETTE: [[u8; 3]; 5] = [
-            [255, 0, 0],
-            [255, 255, 0],
-            [0, 255, 0],
-            [0, 255, 255],
-            [0, 0, 255],
+        const FRAMES: [[[u8; 3]; LED_UNITS_PER_GROUP]; 5] = [
+            [
+                [50, 50, 0],
+                [0, 100, 0],
+                [0, 50, 50],
+                [0, 0, 100],
+                [50, 0, 50],
+                [100, 0, 0],
+                [0, 116, 255],
+                [0, 116, 255],
+                [0, 116, 255],
+                [0, 116, 255],
+            ],
+            [
+                [24, 76, 0],
+                [0, 76, 24],
+                [0, 0, 100],
+                [24, 0, 76],
+                [76, 0, 24],
+                [76, 24, 0],
+                [0, 116, 255],
+                [0, 116, 255],
+                [0, 116, 255],
+                [0, 116, 255],
+            ],
+            [
+                [0, 100, 0],
+                [0, 50, 50],
+                [0, 50, 50],
+                [50, 0, 50],
+                [100, 0, 0],
+                [50, 50, 0],
+                [0, 116, 255],
+                [0, 116, 255],
+                [0, 116, 255],
+                [0, 116, 255],
+            ],
+            [
+                [100, 0, 0],
+                [50, 50, 0],
+                [0, 100, 0],
+                [0, 50, 50],
+                [0, 0, 100],
+                [50, 0, 50],
+                [0, 116, 255],
+                [0, 116, 255],
+                [0, 116, 255],
+                [0, 116, 255],
+            ],
+            [
+                [76, 24, 0],
+                [24, 76, 0],
+                [0, 76, 24],
+                [0, 76, 24],
+                [24, 0, 76],
+                [76, 0, 24],
+                [0, 116, 255],
+                [0, 116, 255],
+                [0, 116, 255],
+                [0, 116, 255],
+            ],
         ];
         self.units = vec![[0, 0, 0]; 16 * LED_UNITS_PER_GROUP];
-        for (g, color) in PALETTE.iter().enumerate() {
-            for u in 0..LED_UNITS_PER_GROUP {
+        for (g, frames) in FRAMES.iter().enumerate() {
+            for (u, color) in frames.iter().enumerate() {
                 self.units[g * LED_UNITS_PER_GROUP + u] = *color;
             }
         }
@@ -842,7 +903,7 @@ mod tests {
     }
 
     #[test]
-    fn streamlined_replaces_steady_palette_with_rainbow() {
+    fn streamlined_uses_reference_animation_frames() {
         let mut d = vec![0u8; LED_BLOB_LEN];
         d[1] = 1;
         let mut cfg = parse_led_config(&d).unwrap();
@@ -852,13 +913,23 @@ mod tests {
         assert_eq!(cfg.loop_time, 60);
         assert_eq!(cfg.rgb_num, 5);
         assert_eq!(cfg.light_scale, 70);
-        assert_eq!(cfg.units[0], [255, 0, 0]);
-        assert_eq!(cfg.units[LED_UNITS_PER_GROUP], [255, 255, 0]);
-        assert_eq!(
-            cfg.units[4 * LED_UNITS_PER_GROUP],
-            [0, 0, 255],
-            "пятая группа должна быть синей"
-        );
+        assert_eq!(cfg.loop_start, 0);
+        assert_eq!(cfg.config_type, 0);
+        // Покадровая палитра flydigictl ledUnits[0]: кадры группы разные,
+        // последние четыре — синие; статичная заливка одним цветом — баг.
+        assert_eq!(cfg.units[0], [50, 50, 0]);
+        assert_eq!(cfg.units[5], [100, 0, 0]);
+        assert_eq!(cfg.units[6], [0, 116, 255]);
+        assert_eq!(cfg.units[9], [0, 116, 255]);
+        assert_eq!(cfg.units[LED_UNITS_PER_GROUP], [24, 76, 0]);
+        assert_eq!(cfg.units[4 * LED_UNITS_PER_GROUP], [76, 24, 0]);
+        for g in 0..5 {
+            let frames = &cfg.units[g * LED_UNITS_PER_GROUP..(g + 1) * LED_UNITS_PER_GROUP];
+            assert!(
+                frames.windows(2).any(|w| w[0] != w[1]),
+                "группа {g}: кадры анимации не должны быть одинаковыми"
+            );
+        }
         assert!(
             cfg.units[5 * LED_UNITS_PER_GROUP..]
                 .iter()

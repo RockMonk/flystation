@@ -143,6 +143,7 @@ fn keyboard_codes() -> Vec<KeyCode> {
 }
 
 /// Строковый код кнопки мыши движка ("BTN_*") -> evdev KeyCode.
+/// Колесо (`BTN_WHEEL_*`) — не кнопка, а ось REL_WHEEL: здесь None.
 pub fn parse_mouse_button(name: &str) -> Option<KeyCode> {
     Some(match name {
         "BTN_LEFT" => KeyCode::BTN_LEFT,
@@ -152,6 +153,16 @@ pub fn parse_mouse_button(name: &str) -> Option<KeyCode> {
         "BTN_EXTRA" => KeyCode::BTN_EXTRA,
         _ => return None,
     })
+}
+
+/// Pseudo-кнопки колеса: нажатие — один щелчок прокрутки, отпускание —
+/// ничего. `None` — обычная кнопка мыши.
+pub fn wheel_delta(button: &str, pressed: bool) -> Option<i32> {
+    match button {
+        "BTN_WHEEL_UP" => Some(if pressed { 1 } else { 0 }),
+        "BTN_WHEEL_DOWN" => Some(if pressed { -1 } else { 0 }),
+        _ => None,
+    }
 }
 
 pub struct LinuxKeyboard {
@@ -220,6 +231,9 @@ impl LinuxMouse {
 
 impl VirtualMouse for LinuxMouse {
     fn send_button(&mut self, button: &str, pressed: bool) -> Result<(), PlatformError> {
+        if let Some(delta) = wheel_delta(button, pressed) {
+            return self.wheel(delta);
+        }
         let code = parse_mouse_button(button)
             .ok_or_else(|| PlatformError::Other(format!("неизвестная кнопка мыши: {button}")))?;
         self.dev
@@ -1118,7 +1132,22 @@ mod tests {
             );
         }
         for name in vdev::MOUSE_BUTTON_NAMES {
+            // Колесо — ось REL_WHEEL, а не KeyCode: parse_mouse_button
+            // для него None, маршрутизация — через wheel_delta.
+            if wheel_delta(name, true).is_some() {
+                assert!(parse_mouse_button(name).is_none());
+                continue;
+            }
             assert!(parse_mouse_button(name).is_some());
         }
+    }
+
+    #[test]
+    fn wheel_pseudo_buttons_scroll_once_on_press() {
+        assert_eq!(wheel_delta("BTN_WHEEL_UP", true), Some(1));
+        assert_eq!(wheel_delta("BTN_WHEEL_DOWN", true), Some(-1));
+        assert_eq!(wheel_delta("BTN_WHEEL_UP", false), Some(0));
+        assert_eq!(wheel_delta("BTN_WHEEL_DOWN", false), Some(0));
+        assert_eq!(wheel_delta("BTN_LEFT", true), None);
     }
 }

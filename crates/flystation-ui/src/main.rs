@@ -11,6 +11,7 @@ mod draft;
 mod ipc_client;
 mod keymap;
 mod macro_recorder;
+mod number_edit;
 mod pages;
 mod service;
 mod theme;
@@ -31,9 +32,17 @@ fn main() -> iced::Result {
     if std::env::var_os("ICED_PRESENT_MODE").is_none() {
         std::env::set_var("ICED_PRESENT_MODE", "mailbox");
     }
+    // Минимальный размер окна: сайдбар 212 + отступы/зазоры ~130 +
+    // паддинг карточек 56 + пад ≥280 + инспектор ≥250 ≈ 930 по ширине;
+    // шапка + статус + слои + чипы + пад ≥180 ≈ 520 по высоте. Берём
+    // 980×560 — окно нельзя сжать в полоску, где ничего не видно.
     iced::application("FlyStation", app::update, app::view)
         .subscription(app::subscription)
         .theme(app::theme)
-        .window_size(iced::Size::new(1280.0, 820.0))
+        .window(iced::window::Settings {
+            size: iced::Size::new(1280.0, 820.0),
+            min_size: Some(iced::Size::new(980.0, 560.0)),
+            ..iced::window::Settings::default()
+        })
         .run()
 }

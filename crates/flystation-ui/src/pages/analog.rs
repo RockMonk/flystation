@@ -9,15 +9,21 @@
 //! они пишутся по safety-модели фазы 5 через CLI `stick-curve`,
 //! UI редактирует кривые профиля движка.
 
+use crate::number_edit::{NumberEdit, NumberTarget};
+use crate::pages::layout::{key_choices, mouse_choices, options_with_current};
 use crate::theme;
 use crate::widgets::curve_view::CurveView;
+use crate::widgets::icon::{self, Icon, Tone};
+use crate::widgets::number_field::number_field;
 use crate::widgets::stick_view::StickView;
 use flystation_ipc::LiveState;
 use iced::widget::{
-    button, canvas, checkbox, column, container, progress_bar, row, slider, text, text_input,
+    button, canvas, checkbox, column, container, pick_list, progress_bar, row, slider, text,
+    text_input,
 };
 use iced::{Element, Length};
 use input_engine::analog::{AnalogZone, Curve};
+use input_engine::engine::ALL_BUTTONS;
 use input_engine::gyro::{GyroTarget, VirtualGyroSource};
 use input_engine::profile::Profile;
 
@@ -83,7 +89,11 @@ pub enum AnalogMessage {
     ZoneNameChanged(usize, String),
     ZoneMinChanged(usize, f32),
     ZoneMaxChanged(usize, f32),
-    ZoneMappingsChanged(usize, String),
+    /// Структурный редактор маппингов зоны: тип + цель из списка.
+    ZoneMappingKindChanged(usize, usize, ZoneMappingKind),
+    ZoneMappingTargetChanged(usize, usize, String),
+    AddZoneMapping(usize),
+    DeleteZoneMapping(usize, usize),
     AddZone,
     DeleteZone(usize),
     ToggleZones,
@@ -101,6 +111,69 @@ pub enum AnalogMessage {
     VirtualScaleChanged(f32),
     VirtualInvertX(bool),
     VirtualInvertY(bool),
+    /// Ручной ввод числа (слайдеры): клик по числу открывает поле,
+    /// Enter применяет.
+    NumberEditStarted(NumberTarget),
+    NumberTextChanged(String),
+    NumberSubmitted,
+}
+
+/// Тип маппинга зоны: префикс строки движка (`key:`/`button:`/`mouse:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneMappingKind {
+    Key,
+    Button,
+    Mouse,
+}
+
+impl ZoneMappingKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Key => "Клавиша",
+            Self::Button => "Кнопка пада",
+            Self::Mouse => "Мышь",
+        }
+    }
+
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::Key => "key:",
+            Self::Button => "button:",
+            Self::Mouse => "mouse:",
+        }
+    }
+
+    pub fn default_code(self) -> &'static str {
+        match self {
+            Self::Key => "KEY_A",
+            Self::Button => "A",
+            Self::Mouse => "BTN_LEFT",
+        }
+    }
+}
+
+impl std::fmt::Display for ZoneMappingKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// Разбор строки маппинга зоны; незнакомый формат показываем как
+/// клавишу с исходным кодом (список сохраняет текущее значение).
+pub fn parse_zone_mapping(m: &str) -> (ZoneMappingKind, &str) {
+    if let Some(code) = m.strip_prefix("key:") {
+        (ZoneMappingKind::Key, code)
+    } else if let Some(code) = m.strip_prefix("button:") {
+        (ZoneMappingKind::Button, code)
+    } else if let Some(code) = m.strip_prefix("mouse:") {
+        (ZoneMappingKind::Mouse, code)
+    } else {
+        (ZoneMappingKind::Key, m)
+    }
+}
+
+pub fn build_zone_mapping(kind: ZoneMappingKind, code: &str) -> String {
+    format!("{}{code}", kind.prefix())
 }
 
 pub fn deadzone_of(profile: &Profile, control: AnalogControl) -> f32 {
@@ -165,6 +238,85 @@ fn chip<'a>(label: String, active: bool, msg: AnalogMessage) -> Element<'a, Anal
         .into()
 }
 
+/// Число-кнопка ручного ввода для сообщений этой страницы.
+fn nf<'a>(
+    target: NumberTarget,
+    display: String,
+    edit: Option<&'a NumberEdit>,
+) -> Element<'a, AnalogMessage> {
+    number_field(
+        target.clone(),
+        display,
+        edit,
+        AnalogMessage::NumberEditStarted(target),
+        AnalogMessage::NumberTextChanged,
+        AnalogMessage::NumberSubmitted,
+    )
+}
+
+/// Один маппинг зоны: тип + цель из списка (+ значок мыши) + удаление.
+fn zone_mapping_row<'a>(
+    zone_idx: usize,
+    map_idx: usize,
+    mapping: &'a str,
+) -> Element<'a, AnalogMessage> {
+    let (kind, code) = parse_zone_mapping(mapping);
+    let kind_picker = pick_list(
+        vec![
+            ZoneMappingKind::Key,
+            ZoneMappingKind::Button,
+            ZoneMappingKind::Mouse,
+        ],
+        Some(kind),
+        move |k| AnalogMessage::ZoneMappingKindChanged(zone_idx, map_idx, k),
+    );
+    let target_picker: Element<'a, AnalogMessage> = match kind {
+        ZoneMappingKind::Key => {
+            let choices = key_choices(code);
+            let current = choices.iter().find(|c| c.value == code).cloned();
+            pick_list(choices, current, move |c| {
+                AnalogMessage::ZoneMappingTargetChanged(zone_idx, map_idx, c.value)
+            })
+            .into()
+        }
+        ZoneMappingKind::Button => {
+            let options = options_with_current(
+                ALL_BUTTONS.iter().map(|(n, _)| n.to_string()).collect(),
+                code,
+            );
+            pick_list(options, Some(code.to_string()), move |v| {
+                AnalogMessage::ZoneMappingTargetChanged(zone_idx, map_idx, v)
+            })
+            .into()
+        }
+        ZoneMappingKind::Mouse => {
+            let choices = mouse_choices(code);
+            let current = choices.iter().find(|c| c.value == code).cloned();
+            row![
+                icon::mouse(icon::MousePart::from_code(code), 26.0),
+                pick_list(choices, current, move |c| {
+                    AnalogMessage::ZoneMappingTargetChanged(zone_idx, map_idx, c.value)
+                }),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center)
+            .into()
+        }
+    };
+    row![
+        kind_picker,
+        target_picker,
+        button(text("Удалить").size(12))
+            .style(theme::danger_style_button)
+            .padding([4, 10])
+            .on_press(AnalogMessage::DeleteZoneMapping(zone_idx, map_idx)),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center)
+    .wrap()
+    .into()
+}
+
 /// Редактор одного аналогового входа: essentials по умолчанию,
 /// зоны — под «Дополнительно».
 pub fn control_editor<'a>(
@@ -172,6 +324,7 @@ pub fn control_editor<'a>(
     control: AnalogControl,
     live: Option<&'a LiveState>,
     zones_open: bool,
+    number_edit: Option<&'a NumberEdit>,
 ) -> Element<'a, AnalogMessage> {
     let mut col = column![text(control.label()).size(16)].spacing(10);
 
@@ -244,6 +397,11 @@ pub fn control_editor<'a>(
         row![
             text(format!("Мёртвая зона: {dz:.2}")).size(13),
             slider(0.0..=0.9, dz, AnalogMessage::DeadzoneChanged).step(0.01_f32),
+            nf(
+                NumberTarget::Deadzone(control),
+                format!("{dz:.2}"),
+                number_edit,
+            ),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),
@@ -270,6 +428,11 @@ pub fn control_editor<'a>(
             row![
                 text(format!("Показатель: {exponent:.1}")).size(13),
                 slider(0.5..=3.0, *exponent, AnalogMessage::ExponentChanged).step(0.1_f32),
+                nf(
+                    NumberTarget::Exponent(control),
+                    format!("{exponent:.1}"),
+                    number_edit,
+                ),
             ]
             .spacing(8)
             .align_y(iced::Alignment::Center),
@@ -281,6 +444,11 @@ pub fn control_editor<'a>(
             row![
                 text(format!("Средняя точка (0.5: {mid:.2})")).size(13),
                 slider(0.0..=1.0, mid, AnalogMessage::CustomMidChanged).step(0.05_f32),
+                nf(
+                    NumberTarget::CustomMid(control),
+                    format!("{mid:.2}"),
+                    number_edit,
+                ),
             ]
             .spacing(8)
             .align_y(iced::Alignment::Center),
@@ -316,23 +484,32 @@ pub fn control_editor<'a>(
     // Зоны — прогрессивное раскрытие.
     col = col.push(
         button(
-            text(if zones_open {
-                "Дополнительно: зоны ▾"
-            } else {
-                "Дополнительно: зоны ▸"
-            })
-            .size(13),
+            row![
+                text("Дополнительно: зоны").size(13),
+                icon::icon(
+                    if zones_open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    12.0,
+                    if zones_open { Tone::Accent } else { Tone::Text },
+                ),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center),
         )
         .style(theme::chip_style(zones_open))
         .padding([5, 12])
         .on_press(AnalogMessage::ToggleZones),
     );
     if zones_open {
-        let mut zones_col = column![
-            text("Зона срабатывает по величине входа: [min, max); до 3 маппингов: key:KEY_…, button:…, mouse:BTN_…")
-                .size(12)
-                .style(theme::muted_style),
-        ]
+        let mut zones_col = column![text(
+            "Зона срабатывает по величине входа: [min, max). До 3 маппингов — \
+             тип и цель выбираются списками, без ввода кодов вручную."
+        )
+        .size(12)
+        .style(theme::muted_style)]
         .spacing(8);
         for (idx, zone) in zones_of(profile, control).iter().enumerate() {
             zones_col = zones_col.push(
@@ -356,6 +533,11 @@ pub fn control_editor<'a>(
                         idx, v
                     ))
                     .step(0.05_f32),
+                    nf(
+                        NumberTarget::ZoneMin(control, idx),
+                        format!("{:.2}", zone.min),
+                        number_edit,
+                    ),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
@@ -367,22 +549,26 @@ pub fn control_editor<'a>(
                         idx, v
                     ))
                     .step(0.05_f32),
+                    nf(
+                        NumberTarget::ZoneMax(control, idx),
+                        format!("{:.2}", zone.max),
+                        number_edit,
+                    ),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
             );
-            zones_col = zones_col.push(
-                row![
-                    text("Маппинги").size(13),
-                    text_input(
-                        "key:KEY_W, button:A, mouse:BTN_LEFT",
-                        &zone.mappings.join(", ")
-                    )
-                    .on_input(move |s| AnalogMessage::ZoneMappingsChanged(idx, s)),
-                ]
-                .spacing(8)
-                .align_y(iced::Alignment::Center),
-            );
+            zones_col = zones_col.push(text("Маппинги").size(13));
+            for (mi, mapping) in zone.mappings.iter().enumerate() {
+                zones_col = zones_col.push(zone_mapping_row(idx, mi, mapping));
+            }
+            let mut add_mapping = button(text("Добавить маппинг").size(12))
+                .style(theme::secondary_style)
+                .padding([4, 10]);
+            if zone.mappings.len() < input_engine::analog::MAX_ZONE_MAPPINGS {
+                add_mapping = add_mapping.on_press(AnalogMessage::AddZoneMapping(idx));
+            }
+            zones_col = zones_col.push(add_mapping);
         }
         zones_col = zones_col.push(
             button(text("Добавить зону").size(13))
@@ -408,7 +594,10 @@ pub fn control_editor<'a>(
 /// Расширенный блок gyro для панели «Gyro и мышь»: цель, активация,
 /// flick stick, virtual gyro. Essentials (чувствительность, deadzone)
 /// живут в motion::view.
-pub fn gyro_advanced<'a>(profile: &'a Profile) -> Element<'a, AnalogMessage> {
+pub fn gyro_advanced<'a>(
+    profile: &'a Profile,
+    number_edit: Option<&'a NumberEdit>,
+) -> Element<'a, AnalogMessage> {
     let gyro = &profile.gyro;
     let mut col = column![text("Цель и активация gyro").size(14)].spacing(8);
     let mut target_row = row![text("Цель").size(13).style(theme::muted_style)]
@@ -451,6 +640,11 @@ pub fn gyro_advanced<'a>(profile: &'a Profile) -> Element<'a, AnalogMessage> {
                 AnalogMessage::GyroFullScaleChanged,
             )
             .step(10.0_f32),
+            nf(
+                NumberTarget::GyroFullScale,
+                format!("{:.0}", gyro.stick_full_scale_dps),
+                number_edit,
+            ),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),
@@ -468,6 +662,11 @@ pub fn gyro_advanced<'a>(profile: &'a Profile) -> Element<'a, AnalogMessage> {
                 AnalogMessage::FlickThresholdChanged,
             )
             .step(10.0_f32),
+            nf(
+                NumberTarget::FlickThreshold,
+                format!("{:.0}", gyro.flick.threshold_dps),
+                number_edit,
+            ),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),
@@ -481,6 +680,11 @@ pub fn gyro_advanced<'a>(profile: &'a Profile) -> Element<'a, AnalogMessage> {
                 AnalogMessage::FlickDurationChanged,
             )
             .step(10.0_f32),
+            nf(
+                NumberTarget::FlickDuration,
+                format!("{}", gyro.flick.duration_ms),
+                number_edit,
+            ),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),
@@ -494,6 +698,11 @@ pub fn gyro_advanced<'a>(profile: &'a Profile) -> Element<'a, AnalogMessage> {
                 AnalogMessage::FlickCooldownChanged,
             )
             .step(50.0_f32),
+            nf(
+                NumberTarget::FlickCooldown,
+                format!("{}", gyro.flick.cooldown_ms),
+                number_edit,
+            ),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),
@@ -507,6 +716,11 @@ pub fn gyro_advanced<'a>(profile: &'a Profile) -> Element<'a, AnalogMessage> {
                 AnalogMessage::FlickMagnitudeChanged
             )
             .step(0.05_f32),
+            nf(
+                NumberTarget::FlickMagnitude,
+                format!("{:.2}", gyro.flick.magnitude),
+                number_edit,
+            ),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),
@@ -543,6 +757,11 @@ pub fn gyro_advanced<'a>(profile: &'a Profile) -> Element<'a, AnalogMessage> {
                 AnalogMessage::VirtualScaleChanged,
             )
             .step(10.0_f32),
+            nf(
+                NumberTarget::VirtualScale,
+                format!("{:.0}", gyro.virtual_gyro.scale_dps),
+                number_edit,
+            ),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),
@@ -588,5 +807,28 @@ mod tests {
         });
         assert_eq!(zones_of(&p, AnalogControl::RightTrigger).len(), 1);
         assert_eq!(zones_of(&p, AnalogControl::LeftTrigger).len(), 1);
+    }
+
+    #[test]
+    fn zone_mapping_parse_build_roundtrip() {
+        for (m, kind, code) in [
+            ("key:KEY_W", ZoneMappingKind::Key, "KEY_W"),
+            ("button:A", ZoneMappingKind::Button, "A"),
+            ("mouse:BTN_LEFT", ZoneMappingKind::Mouse, "BTN_LEFT"),
+            ("mouse:BTN_WHEEL_UP", ZoneMappingKind::Mouse, "BTN_WHEEL_UP"),
+        ] {
+            let (k, c) = parse_zone_mapping(m);
+            assert_eq!(k, kind);
+            assert_eq!(c, code);
+            assert_eq!(build_zone_mapping(k, c), m);
+        }
+        // Незнакомый формат не теряется: показывается как клавиша с кодом.
+        let (k, c) = parse_zone_mapping("weird");
+        assert_eq!(k, ZoneMappingKind::Key);
+        assert_eq!(c, "weird");
+        assert_eq!(
+            build_zone_mapping(ZoneMappingKind::Button, "LT"),
+            "button:LT"
+        );
     }
 }
