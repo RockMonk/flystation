@@ -1309,6 +1309,7 @@ dependencies = [
  "flystation-ipc",
  "hidapi",
  "input-engine",
+ "libc",
  "platform",
  "toml",
  "tracing",

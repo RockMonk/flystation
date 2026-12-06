@@ -785,7 +785,8 @@ fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
             if let Some(draft) = &mut state.draft {
                 draft.edit(|p| {
                     if let Some(c) = p.combos.get_mut(idx) {
-                        c.repeat = value.clamp(0.0, 1000.0) as u32;
+                        c.repeat =
+                            value.clamp(0.0, input_engine::combos::MAX_COMBO_REPEAT as f64) as u32;
                     }
                 });
             }
@@ -796,7 +797,11 @@ fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
                 draft.edit(|p| {
                     if let Some(step) = p.combos.get_mut(idx).and_then(|c| c.steps.get_mut(j)) {
                         match step {
-                            ComboStep::Pause { ms } => *ms = value.clamp(0.0, 60_000.0) as u64,
+                            ComboStep::Pause { ms } => {
+                                *ms = value
+                                    .clamp(0.0, input_engine::combos::MAX_COMBO_PAUSE_MS as f64)
+                                    as u64
+                            }
                             ComboStep::Rumble { duration_ms, .. } => {
                                 *duration_ms = value.clamp(0.0, 10_000.0) as u64
                             }
@@ -2866,7 +2871,7 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
             };
             draft.edit(|p| {
                 if let Some(c) = p.combos.get_mut(idx) {
-                    c.repeat = v.min(1000);
+                    c.repeat = v.min(input_engine::combos::MAX_COMBO_REPEAT);
                 }
             });
             Task::none()
@@ -2962,7 +2967,9 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
             draft.edit(|p| {
                 if let Some(step) = p.combos.get_mut(idx).and_then(|c| c.steps.get_mut(j)) {
                     match step {
-                        ComboStep::Pause { ms } => *ms = v.min(60_000),
+                        ComboStep::Pause { ms } => {
+                            *ms = v.min(input_engine::combos::MAX_COMBO_PAUSE_MS)
+                        }
                         ComboStep::Rumble { duration_ms, .. } => *duration_ms = v.min(10_000),
                         _ => {}
                     }

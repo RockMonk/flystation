@@ -7,6 +7,13 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Единые лимиты комбо (P1): `Combo::validate`, UI и запись макросов
+/// берут их отсюда, а не из разрозненных литералов. Это максимумы
+/// валидации: повторы — до 1000, пауза — до 60000 мс; слайдеры в UI
+/// уже ограничены 100 и 10000 мс, ручной ввод — этими максимумами.
+pub const MAX_COMBO_REPEAT: u32 = 1000;
+pub const MAX_COMBO_PAUSE_MS: u64 = 60_000;
+
 /// Сторона аналогового входа/выхода (стик или триггер).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -130,8 +137,8 @@ impl Combo {
         if self.steps.is_empty() {
             return Err(format!("комбо {} без шагов", self.name));
         }
-        if self.repeat > 1000 {
-            return Err("repeat комбо должен быть 0..=1000".into());
+        if self.repeat > MAX_COMBO_REPEAT {
+            return Err(format!("repeat комбо должен быть 0..={MAX_COMBO_REPEAT}"));
         }
         for step in &self.steps {
             match step {
@@ -151,8 +158,8 @@ impl Combo {
                     }
                 }
                 ComboStep::Pause { ms } => {
-                    if *ms > 60_000 {
-                        return Err("пауза в комбо не больше 60000 мс".into());
+                    if *ms > MAX_COMBO_PAUSE_MS {
+                        return Err(format!("пауза в комбо не больше {MAX_COMBO_PAUSE_MS} мс"));
                     }
                 }
                 ComboStep::Rumble { duration_ms, .. } => {
@@ -241,26 +248,39 @@ impl ComboPlayer {
                 self.index = 0;
                 break;
             }
-            let step = self.combo.steps[self.index].clone();
+            let step = &self.combo.steps[self.index];
             self.index += 1;
             match step {
-                ComboStep::PressButton { code } => events.push(ComboEvent::PressButton { code }),
+                ComboStep::PressButton { code } => {
+                    events.push(ComboEvent::PressButton { code: code.clone() })
+                }
                 ComboStep::ReleaseButton { code } => {
-                    events.push(ComboEvent::ReleaseButton { code })
+                    events.push(ComboEvent::ReleaseButton { code: code.clone() })
                 }
-                ComboStep::PressKey { code } => events.push(ComboEvent::PressKey { code }),
-                ComboStep::ReleaseKey { code } => events.push(ComboEvent::ReleaseKey { code }),
-                ComboStep::PressMouse { button } => events.push(ComboEvent::PressMouse { button }),
-                ComboStep::ReleaseMouse { button } => {
-                    events.push(ComboEvent::ReleaseMouse { button })
+                ComboStep::PressKey { code } => {
+                    events.push(ComboEvent::PressKey { code: code.clone() })
                 }
-                ComboStep::Stick { side, x, y } => events.push(ComboEvent::Stick { side, x, y }),
-                ComboStep::Trigger { side, value } => {
-                    events.push(ComboEvent::Trigger { side, value })
+                ComboStep::ReleaseKey { code } => {
+                    events.push(ComboEvent::ReleaseKey { code: code.clone() })
                 }
+                ComboStep::PressMouse { button } => events.push(ComboEvent::PressMouse {
+                    button: button.clone(),
+                }),
+                ComboStep::ReleaseMouse { button } => events.push(ComboEvent::ReleaseMouse {
+                    button: button.clone(),
+                }),
+                ComboStep::Stick { side, x, y } => events.push(ComboEvent::Stick {
+                    side: *side,
+                    x: *x,
+                    y: *y,
+                }),
+                ComboStep::Trigger { side, value } => events.push(ComboEvent::Trigger {
+                    side: *side,
+                    value: *value,
+                }),
                 ComboStep::Pause { ms } => {
-                    if ms > 0 {
-                        self.wait_until = Some(now_ms + ms);
+                    if *ms > 0 {
+                        self.wait_until = Some(now_ms + *ms);
                         break;
                     }
                 }
@@ -272,14 +292,14 @@ impl ComboPlayer {
                     duration_ms,
                 } => {
                     events.push(ComboEvent::Rumble {
-                        left,
-                        right,
-                        left_trigger,
-                        right_trigger,
-                        duration_ms,
+                        left: *left,
+                        right: *right,
+                        left_trigger: *left_trigger,
+                        right_trigger: *right_trigger,
+                        duration_ms: *duration_ms,
                     });
-                    if duration_ms > 0 {
-                        self.wait_until = Some(now_ms + duration_ms);
+                    if *duration_ms > 0 {
+                        self.wait_until = Some(now_ms + *duration_ms);
                         break;
                     }
                 }

@@ -122,15 +122,27 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
         number_edit,
         RumbleMessage::RightChanged,
     ));
+    // В XInput отдельных моторов триггеров нет: LT идёт в левый мотор,
+    // RT — в правый, подписываем это прямо на ползунках (P1).
+    let lt_label: &str = if xinput {
+        "Левый триггер LT → левый мотор"
+    } else {
+        "Левый триггер LT"
+    };
+    let rt_label: &str = if xinput {
+        "Правый триггер RT → правый мотор"
+    } else {
+        "Правый триггер RT"
+    };
     col = col.push(motor_row(
-        "Левый триггер LT",
+        lt_label,
         left_trigger,
         NumberTarget::RumbleLeftTrigger,
         number_edit,
         RumbleMessage::LeftTriggerChanged,
     ));
     col = col.push(motor_row(
-        "Правый триггер RT",
+        rt_label,
         right_trigger,
         NumberTarget::RumbleRightTrigger,
         number_edit,
