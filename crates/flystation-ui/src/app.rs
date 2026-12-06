@@ -1,6 +1,6 @@
 //! Каркас приложения FlyStation (UI 2.0, этапы 6c.2–6c.3):
-//! сайдбар с 5 разделами (Обзор / Маппинг / Профили / Устройство /
-//! Настройки), шапка с профилем и явным «Применить», статус-строка.
+//! сайдбар с 4 разделами (Профили / Маппинг / Подсветка / Настройки),
+//! шапка с профилем и явным «Применить», статус-строка.
 //! Landing — Маппинг: векторный пад + контекстный инспектор.
 //! Все IPC-вызовы — через Task, update/view не выполняют
 //! блокирующего I/O.
@@ -8,13 +8,15 @@
 //! Черновик профиля (`ProfileDraft`) — единственный источник правок:
 //! «Применить» шлёт ApplyProfile в демон, «Сохранить» пишет TOML
 //! без применения, Revert/Undo/Redo управляют черновиком. Тосты —
-//! неблокирующие уведомления о результате.
+//! неблокирующие уведомления о результате: крестик справа и
+//! автопропадание через 10 секунд.
 
 use crate::daemon_launch;
 use crate::draft::ProfileDraft;
 use crate::ipc_client::{self, DaemonSnapshot};
 use crate::keymap;
 use crate::macro_recorder::{self, MacroRecording};
+use crate::number_edit::{self, NumberEdit, NumberTarget};
 use crate::pages::analog::{self, AnalogControl, AnalogMessage, CurveKindChoice};
 use crate::pages::combos::{self, CombosMessage};
 use crate::pages::device::{self, DeviceMessage};
@@ -25,7 +27,8 @@ use crate::pages::profiles::{self, ProfilesMessage};
 use crate::pages::settings::{self as settings_page, AppSettings, SettingsMessage};
 use crate::service;
 use crate::theme;
-use crate::widgets::pad_diagram::{PadDiagram, PadLive, PadView, PAD_HEIGHT, PAD_WIDTH};
+use crate::widgets::icon::{self, Icon, Tone};
+use crate::widgets::pad_diagram::{PadDiagram, PadLive, PadView};
 use flystation_ipc::{DaemonStatus, DeviceInfo, InputEvent, LiveState, MotionSettings};
 use iced::widget::{button, canvas, column, container, row, scrollable, text, vertical_space};
 use iced::{Alignment, Element, Length, Subscription, Task};
@@ -33,6 +36,16 @@ use input_engine::activators::{ActivatorConfig, ActivatorKind};
 use input_engine::analog::Curve;
 use input_engine::profile::{Action, Profile};
 use std::time::Duration;
+
+/// Тост-уведомление: текст + момент появления для автопропадания.
+#[derive(Debug, Clone)]
+pub struct Toast {
+    pub text: String,
+    pub born_ms: u64,
+}
+
+/// Через сколько тост пропадает сам (замечание пользователя 2026-12-06).
+const TOAST_TTL_MS: u64 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Page {
@@ -68,7 +81,7 @@ pub struct FlyStation {
     decay_text: String,
     draft: Option<ProfileDraft>,
     draft_error: Option<String>,
-    toasts: Vec<String>,
+    toasts: Vec<Toast>,
     profiles: Vec<String>,
     profiles_error: Option<String>,
     new_profile_name: String,
@@ -103,7 +116,7 @@ pub struct FlyStation {
     daemon_autostart_done: bool,
     macro_recording: Option<MacroRecording>,
     combo_key_capture: Option<(usize, usize)>,
-    combo_number_edit: Option<combos::NumberEdit>,
+    number_edit: Option<NumberEdit>,
     service_installed: bool,
     service_busy: bool,
     app_log_open: bool,
@@ -160,7 +173,7 @@ impl Default for FlyStation {
             daemon_autostart_done: false,
             macro_recording: None,
             combo_key_capture: None,
-            combo_number_edit: None,
+            number_edit: None,
             service_installed: false,
             service_busy: false,
             app_log_open: false,
@@ -632,15 +645,226 @@ fn sync_motion_from_draft(state: &mut FlyStation) {
 }
 
 fn push_toast(state: &mut FlyStation, toast: String) {
-    state.toasts.push(toast);
+    state.toasts.push(Toast {
+        text: toast,
+        born_ms: macro_recorder::now_wall_ms(),
+    });
     if state.toasts.len() > 5 {
         state.toasts.remove(0);
     }
 }
 
+/// Открыть ручной ввод числа и сфокусировать поле.
+fn start_number_edit(state: &mut FlyStation, target: NumberTarget) -> Task<Message> {
+    state.number_edit = Some(NumberEdit {
+        target: target.clone(),
+        text: String::new(),
+    });
+    iced::widget::text_input::focus(number_edit::input_id(&target))
+}
+
+fn change_number_text(state: &mut FlyStation, text: String) {
+    if let Some(edit) = &mut state.number_edit {
+        edit.text = text;
+    }
+}
+
+/// Enter в поле числа: разбор (запятая тоже допускается), кламп по
+/// лимитам движка и маршрутизация в обработчик своей страницы.
+fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
+    let Some(edit) = state.number_edit.take() else {
+        return Task::none();
+    };
+    let normalized = edit.text.trim().replace(',', ".");
+    let Ok(value) = normalized.parse::<f64>() else {
+        push_toast(state, "введите число".into());
+        return Task::none();
+    };
+    if !value.is_finite() {
+        push_toast(state, "введите число".into());
+        return Task::none();
+    }
+    match edit.target {
+        NumberTarget::ComboRepeat(idx) => {
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| {
+                    if let Some(c) = p.combos.get_mut(idx) {
+                        c.repeat = value.clamp(0.0, 1000.0) as u32;
+                    }
+                });
+            }
+        }
+        NumberTarget::ComboStep(idx, j) => {
+            use input_engine::combos::ComboStep;
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| {
+                    if let Some(step) = p.combos.get_mut(idx).and_then(|c| c.steps.get_mut(j)) {
+                        match step {
+                            ComboStep::Pause { ms } => *ms = value.clamp(0.0, 60_000.0) as u64,
+                            ComboStep::Rumble { duration_ms, .. } => {
+                                *duration_ms = value.clamp(0.0, 10_000.0) as u64
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        }
+        NumberTarget::TurboRate => {
+            return update_layout(
+                state,
+                LayoutMessage::TurboRateChanged(value.clamp(1.0, 50.0) as f32),
+            );
+        }
+        NumberTarget::ActivatorWindow => {
+            return update_layout(
+                state,
+                LayoutMessage::ActivatorWindow(value.clamp(1.0, 5000.0) as f32),
+            );
+        }
+        NumberTarget::ActivatorLong => {
+            return update_layout(
+                state,
+                LayoutMessage::ActivatorLong(value.clamp(1.0, 10000.0) as f32),
+            );
+        }
+        NumberTarget::Deadzone(c) => {
+            state.analog_control = c;
+            return update_analog(
+                state,
+                AnalogMessage::DeadzoneChanged(value.clamp(0.0, 0.9) as f32),
+            );
+        }
+        NumberTarget::Exponent(c) => {
+            state.analog_control = c;
+            return update_analog(
+                state,
+                AnalogMessage::ExponentChanged(value.clamp(0.1, 5.0) as f32),
+            );
+        }
+        NumberTarget::CustomMid(c) => {
+            state.analog_control = c;
+            return update_analog(
+                state,
+                AnalogMessage::CustomMidChanged(value.clamp(0.0, 1.0) as f32),
+            );
+        }
+        NumberTarget::ZoneMin(c, idx) => {
+            state.analog_control = c;
+            return update_analog(
+                state,
+                AnalogMessage::ZoneMinChanged(idx, value.clamp(0.0, 0.99) as f32),
+            );
+        }
+        NumberTarget::ZoneMax(c, idx) => {
+            state.analog_control = c;
+            return update_analog(
+                state,
+                AnalogMessage::ZoneMaxChanged(idx, value.clamp(0.01, 1.0) as f32),
+            );
+        }
+        NumberTarget::GyroFullScale => {
+            return update_analog(
+                state,
+                AnalogMessage::GyroFullScaleChanged(value.clamp(10.0, 5000.0) as f32),
+            );
+        }
+        NumberTarget::FlickThreshold => {
+            return update_analog(
+                state,
+                AnalogMessage::FlickThresholdChanged(value.clamp(10.0, 5000.0) as f32),
+            );
+        }
+        NumberTarget::FlickDuration => {
+            return update_analog(
+                state,
+                AnalogMessage::FlickDurationChanged(value.clamp(0.0, 5000.0) as f32),
+            );
+        }
+        NumberTarget::FlickCooldown => {
+            return update_analog(
+                state,
+                AnalogMessage::FlickCooldownChanged(value.clamp(0.0, 10000.0) as f32),
+            );
+        }
+        NumberTarget::FlickMagnitude => {
+            return update_analog(
+                state,
+                AnalogMessage::FlickMagnitudeChanged(value.clamp(0.0, 1.0) as f32),
+            );
+        }
+        NumberTarget::VirtualScale => {
+            return update_analog(
+                state,
+                AnalogMessage::VirtualScaleChanged(value.clamp(1.0, 5000.0) as f32),
+            );
+        }
+        NumberTarget::GyroSensX => {
+            return update_motion(
+                state,
+                MotionMessage::GyroSensitivityX(value.clamp(0.0, 100.0) as f32),
+            );
+        }
+        NumberTarget::GyroSensY => {
+            return update_motion(
+                state,
+                MotionMessage::GyroSensitivityY(value.clamp(0.0, 100.0) as f32),
+            );
+        }
+        NumberTarget::GyroDeadzone => {
+            return update_motion(
+                state,
+                MotionMessage::GyroDeadzone(value.clamp(0.0, 200.0) as f32),
+            );
+        }
+        NumberTarget::GyroSmoothing => {
+            return update_motion(
+                state,
+                MotionMessage::GyroSmoothing(value.clamp(0.0, 0.95) as f32),
+            );
+        }
+        NumberTarget::StickMouseSensX => {
+            return update_motion(
+                state,
+                MotionMessage::StickMouseSensitivityX(value.clamp(0.0, 10000.0) as f32),
+            );
+        }
+        NumberTarget::StickMouseSensY => {
+            return update_motion(
+                state,
+                MotionMessage::StickMouseSensitivityY(value.clamp(0.0, 10000.0) as f32),
+            );
+        }
+        NumberTarget::StickMouseDeadzone => {
+            return update_motion(
+                state,
+                MotionMessage::StickMouseDeadzone(value.clamp(0.0, 0.9) as f32),
+            );
+        }
+        NumberTarget::LedBrightness => {
+            return update_device(
+                state,
+                DeviceMessage::BrightnessChanged(value.clamp(0.0, 100.0) as f32),
+            );
+        }
+        NumberTarget::LedSpeed => {
+            return update_device(
+                state,
+                DeviceMessage::SpeedChanged(value.clamp(0.0, 100.0) as f32),
+            );
+        }
+    }
+    Task::none()
+}
+
 pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
     match message {
         Message::Tick => {
+            // Тосты живут 10 секунд и пропадают сами (крестик — раньше).
+            let now = macro_recorder::now_wall_ms();
+            state
+                .toasts
+                .retain(|t| now.saturating_sub(t.born_ms) < TOAST_TTL_MS);
             let mut tasks = vec![snapshot_task()];
             if state.motion.is_none() && state.motion_error.is_none() {
                 tasks.push(motion_task());
@@ -694,7 +918,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         Message::Navigate(page) => {
             state.layout_key_capture = false;
             state.combo_key_capture = None;
-            state.combo_number_edit = None;
+            state.number_edit = None;
             state.page = page;
             match page {
                 Page::Mapping => {
@@ -718,7 +942,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 }
                 Page::Overview => {
                     state.profiles_error = None;
-                    Task::batch([snapshot_task(), profiles_task()])
+                    profiles_task()
                 }
             }
         }
@@ -726,7 +950,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             state.mapping_panel = panel;
             state.layout_key_capture = false;
             state.combo_key_capture = None;
-            state.combo_number_edit = None;
+            state.number_edit = None;
             if panel == MappingPanel::Gyro && state.motion.is_none() {
                 state.motion_error = None;
                 return motion_task();
@@ -992,6 +1216,9 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                         draft.mark_saved();
                     }
                     push_toast(state, format!("профиль сохранён в файл: {name}"));
+                    // Новый/дублированный/импортированный профиль сразу
+                    // появляется в списке — без «Обновить список».
+                    return profiles_task();
                 }
                 Err(e) => {
                     push_toast(state, format!("не удалось сохранить профиль: {e}"));
@@ -1654,6 +1881,12 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
             });
             Task::none()
         }
+        LayoutMessage::NumberEditStarted(target) => start_number_edit(state, target),
+        LayoutMessage::NumberTextChanged(text) => {
+            change_number_text(state, text);
+            Task::none()
+        }
+        LayoutMessage::NumberSubmitted => submit_number_edit(state),
     }
 }
 
@@ -1793,20 +2026,65 @@ fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<Message> {
             });
             Task::none()
         }
-        AnalogMessage::ZoneMappingsChanged(idx, s) => {
+        AnalogMessage::ZoneMappingKindChanged(idx, mi, kind) => {
             let Some(draft) = &mut state.draft else {
                 return Task::none();
             };
             draft.edit(|p| {
                 if let Some(zone) = analog::zones_mut(p, control).get_mut(idx) {
-                    zone.mappings = if s.trim().is_empty() {
-                        Vec::new()
-                    } else {
-                        s.split(',')
-                            .map(|m| m.trim().to_string())
-                            .filter(|m| !m.is_empty())
-                            .collect()
-                    };
+                    if let Some(m) = zone.mappings.get_mut(mi) {
+                        let (old_kind, code) = analog::parse_zone_mapping(m);
+                        // При смене типа — дефолтная цель, иначе сохраняем.
+                        let new_code = if old_kind == kind {
+                            code.to_string()
+                        } else {
+                            kind.default_code().to_string()
+                        };
+                        *m = analog::build_zone_mapping(kind, &new_code);
+                    }
+                }
+            });
+            Task::none()
+        }
+        AnalogMessage::ZoneMappingTargetChanged(idx, mi, code) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(zone) = analog::zones_mut(p, control).get_mut(idx) {
+                    if let Some(m) = zone.mappings.get_mut(mi) {
+                        let (kind, _) = analog::parse_zone_mapping(m);
+                        *m = analog::build_zone_mapping(kind, &code);
+                    }
+                }
+            });
+            Task::none()
+        }
+        AnalogMessage::AddZoneMapping(idx) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(zone) = analog::zones_mut(p, control).get_mut(idx) {
+                    if zone.mappings.len() < input_engine::analog::MAX_ZONE_MAPPINGS {
+                        zone.mappings.push(analog::build_zone_mapping(
+                            analog::ZoneMappingKind::Key,
+                            "KEY_A",
+                        ));
+                    }
+                }
+            });
+            Task::none()
+        }
+        AnalogMessage::DeleteZoneMapping(idx, mi) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(zone) = analog::zones_mut(p, control).get_mut(idx) {
+                    if mi < zone.mappings.len() {
+                        zone.mappings.remove(mi);
+                    }
                 }
             });
             Task::none()
@@ -1949,6 +2227,12 @@ fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<Message> {
             draft.edit(|p| p.gyro.virtual_gyro.invert_y = v);
             Task::none()
         }
+        AnalogMessage::NumberEditStarted(target) => start_number_edit(state, target),
+        AnalogMessage::NumberTextChanged(text) => {
+            change_number_text(state, text);
+            Task::none()
+        }
+        AnalogMessage::NumberSubmitted => submit_number_edit(state),
     }
 }
 
@@ -2077,50 +2361,12 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
             push_toast(state, format!("клавиша записана: {code}"));
             Task::none()
         }
-        CombosMessage::NumberEditStarted(target) => {
-            state.combo_number_edit = Some(combos::NumberEdit {
-                target,
-                text: String::new(),
-            });
-            iced::widget::text_input::focus(combos::number_input_id(&target))
-        }
+        CombosMessage::NumberEditStarted(target) => start_number_edit(state, target),
         CombosMessage::NumberTextChanged(text) => {
-            if let Some(edit) = &mut state.combo_number_edit {
-                edit.text = text;
-            }
+            change_number_text(state, text);
             Task::none()
         }
-        CombosMessage::NumberSubmitted => {
-            let Some(edit) = state.combo_number_edit.take() else {
-                return Task::none();
-            };
-            let Ok(value) = edit.text.trim().parse::<u64>() else {
-                push_toast(state, "введите целое число".into());
-                return Task::none();
-            };
-            let Some(draft) = &mut state.draft else {
-                return Task::none();
-            };
-            draft.edit(|p| match edit.target {
-                combos::NumberTarget::Repeat(idx) => {
-                    if let Some(c) = p.combos.get_mut(idx) {
-                        c.repeat = (value.min(1000)) as u32;
-                    }
-                }
-                combos::NumberTarget::Step(idx, j) => {
-                    if let Some(step) = p.combos.get_mut(idx).and_then(|c| c.steps.get_mut(j)) {
-                        match step {
-                            ComboStep::Pause { ms } => *ms = value.min(60_000),
-                            ComboStep::Rumble { duration_ms, .. } => {
-                                *duration_ms = value.min(10_000)
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            });
-            Task::none()
-        }
+        CombosMessage::NumberSubmitted => submit_number_edit(state),
         CombosMessage::AddCombo => {
             let Some(draft) = &mut state.draft else {
                 return Task::none();
@@ -2153,7 +2399,7 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
         }
         CombosMessage::Delete(idx) => {
             state.combo_key_capture = None;
-            state.combo_number_edit = None;
+            state.number_edit = None;
             let Some((name, used)) = state.draft.as_ref().and_then(|d| {
                 let p = d.current();
                 let c = p.combos.get(idx)?;
@@ -2209,9 +2455,9 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
             Task::none()
         }
         CombosMessage::RepeatChanged(idx, v) => {
-            if matches!(state.combo_number_edit.as_ref().map(|e| e.target), Some(combos::NumberTarget::Repeat(i)) if i == idx)
+            if matches!(state.number_edit.as_ref().map(|e| &e.target), Some(NumberTarget::ComboRepeat(i)) if *i == idx)
             {
-                state.combo_number_edit = None;
+                state.number_edit = None;
             }
             let Some(draft) = &mut state.draft else {
                 return Task::none();
@@ -2237,7 +2483,7 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
         }
         CombosMessage::DeleteStep(idx, j) => {
             state.combo_key_capture = None;
-            state.combo_number_edit = None;
+            state.number_edit = None;
             let Some(draft) = &mut state.draft else {
                 return Task::none();
             };
@@ -2252,7 +2498,7 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
         }
         CombosMessage::MoveStepUp(idx, j) => {
             state.combo_key_capture = None;
-            state.combo_number_edit = None;
+            state.number_edit = None;
             let Some(draft) = &mut state.draft else {
                 return Task::none();
             };
@@ -2267,7 +2513,7 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
         }
         CombosMessage::MoveStepDown(idx, j) => {
             state.combo_key_capture = None;
-            state.combo_number_edit = None;
+            state.number_edit = None;
             let Some(draft) = &mut state.draft else {
                 return Task::none();
             };
@@ -2301,9 +2547,9 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
             Task::none()
         }
         CombosMessage::StepNumberChanged(idx, j, v) => {
-            if matches!(state.combo_number_edit.as_ref().map(|e| e.target), Some(combos::NumberTarget::Step(i, k)) if i == idx && k == j)
+            if matches!(state.number_edit.as_ref().map(|e| &e.target), Some(NumberTarget::ComboStep(i, k)) if *i == idx && *k == j)
             {
-                state.combo_number_edit = None;
+                state.number_edit = None;
             }
             let Some(draft) = &mut state.draft else {
                 return Task::none();
@@ -2376,6 +2622,12 @@ fn update_device(state: &mut FlyStation, msg: DeviceMessage) -> Task<Message> {
                 Message::LedWriteDone,
             )
         }
+        DeviceMessage::NumberEditStarted(target) => start_number_edit(state, target),
+        DeviceMessage::NumberTextChanged(text) => {
+            change_number_text(state, text);
+            Task::none()
+        }
+        DeviceMessage::NumberSubmitted => submit_number_edit(state),
     }
 }
 
@@ -2407,6 +2659,12 @@ fn update_motion(state: &mut FlyStation, msg: MotionMessage) -> Task<Message> {
             }
             Task::none()
         }
+        MotionMessage::NumberEditStarted(target) => start_number_edit(state, target),
+        MotionMessage::NumberTextChanged(text) => {
+            change_number_text(state, text);
+            Task::none()
+        }
+        MotionMessage::NumberSubmitted => submit_number_edit(state),
         other => {
             let msg_for_draft = other.clone();
             let FlyStation {
@@ -2463,6 +2721,11 @@ fn apply_motion_to_settings(m: &mut MotionSettings, msg: MotionMessage) {
             }
         }
         MotionMessage::ResetVader4Pro => {}
+        // Ручной ввод чисел обрабатывается в update_motion до этих
+        // helper-ов; сюда не попадает.
+        MotionMessage::NumberEditStarted(_)
+        | MotionMessage::NumberTextChanged(_)
+        | MotionMessage::NumberSubmitted => {}
     }
 }
 
@@ -2502,21 +2765,39 @@ fn apply_motion_message(
             }
         }
         MotionMessage::ResetVader4Pro => {}
+        // Ручной ввод чисел обрабатывается в update_motion до этих
+        // helper-ов; сюда не попадает.
+        MotionMessage::NumberEditStarted(_)
+        | MotionMessage::NumberTextChanged(_)
+        | MotionMessage::NumberSubmitted => {}
     }
 }
 
 /// Кнопка навигации одинаковой ширины: иначе подписи разной длины
-/// выглядят рвано и «прыгают» при переключении страниц.
+/// выглядят рвано и «прыгают» при переключении страниц. Значок —
+/// векторный (глифы-символы шрифт iced не содержит).
 fn nav_button(
+    icon_kind: Icon,
     label: &'static str,
     page: Page,
     active: bool,
 ) -> iced::widget::Button<'static, Message> {
-    button(text(label).size(14))
-        .width(Length::Fill)
-        .padding([8, 12])
-        .style(theme::nav_style(active))
-        .on_press(Message::Navigate(page))
+    button(
+        row![
+            icon::icon(
+                icon_kind,
+                16.0,
+                if active { Tone::Accent } else { Tone::Muted },
+            ),
+            text(label).size(14),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([8, 12])
+    .style(theme::nav_style(active))
+    .on_press(Message::Navigate(page))
 }
 
 fn app_chip(label: String, active: bool, msg: Message) -> Element<'static, Message> {
@@ -2525,6 +2806,31 @@ fn app_chip(label: String, active: bool, msg: Message) -> Element<'static, Messa
         .padding([5, 12])
         .on_press(msg)
         .into()
+}
+
+/// Чип прогрессивного раскрытия с векторным шевроном (глифы ▾/▸
+/// шрифт iced не содержит — рисовались пустыми квадратами).
+fn disclosure_chip(label: &'static str, open: bool, msg: Message) -> Element<'static, Message> {
+    button(
+        row![
+            text(label).size(13),
+            icon::icon(
+                if open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                12.0,
+                if open { Tone::Accent } else { Tone::Text },
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .style(theme::chip_style(open))
+    .padding([5, 12])
+    .on_press(msg)
+    .into()
 }
 
 /// Шапка: активный профиль, индикатор черновика, Undo/Redo/Revert,
@@ -2545,23 +2851,28 @@ fn header(state: &FlyStation) -> Element<'_, Message> {
     .align_y(Alignment::Center);
     if dirty {
         left = left.push(
-            text("● изменён")
-                .size(12)
-                .style(|_| iced::widget::text::Style {
-                    color: Some(theme::WARNING),
-                }),
+            row![
+                icon::dot(theme::WARNING, 8.0),
+                text("изменён")
+                    .size(12)
+                    .style(|_| iced::widget::text::Style {
+                        color: Some(theme::WARNING),
+                    }),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
         );
     }
 
     let mut controls = row![].spacing(6).align_y(Alignment::Center);
     if let Some(draft) = &state.draft {
-        let mut undo = button(text("↩").size(13))
+        let mut undo = button(icon::icon(Icon::Undo, 14.0, Tone::Text))
             .style(theme::secondary_style)
             .padding([4, 10]);
         if draft.can_undo() {
             undo = undo.on_press(Message::DraftUndo);
         }
-        let mut redo = button(text("↪").size(13))
+        let mut redo = button(icon::icon(Icon::Redo, 14.0, Tone::Text))
             .style(theme::secondary_style)
             .padding([4, 10]);
         if draft.can_redo() {
@@ -2595,11 +2906,7 @@ fn header(state: &FlyStation) -> Element<'_, Message> {
     };
     controls = controls.push(
         row![
-            text("●")
-                .size(12)
-                .style(move |_| iced::widget::text::Style {
-                    color: Some(daemon_color),
-                }),
+            icon::dot(daemon_color, 10.0),
             text(if state.status.is_some() {
                 "сервис"
             } else {
@@ -2663,11 +2970,7 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
     // при работе — тихий индикатор, при запуске — текст ожидания.
     let daemon_block: Element<'_, Message> = if state.status.is_some() {
         row![
-            text("●")
-                .size(12)
-                .style(move |_| iced::widget::text::Style {
-                    color: Some(theme::SUCCESS),
-                }),
+            icon::dot(theme::SUCCESS, 10.0),
             text("сервис работает").size(12).style(theme::muted_style),
         ]
         .spacing(6)
@@ -2689,10 +2992,30 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
     let nav = column![
         text("FlyStation").size(22).style(theme::accent_style),
         device_card,
-        nav_button("Обзор", Page::Overview, state.page == Page::Overview),
-        nav_button("Маппинг", Page::Mapping, state.page == Page::Mapping),
-        nav_button("Подсветка", Page::Device, state.page == Page::Device),
-        nav_button("Настройки", Page::Settings, state.page == Page::Settings),
+        nav_button(
+            Icon::Profiles,
+            "Профили",
+            Page::Overview,
+            state.page == Page::Overview,
+        ),
+        nav_button(
+            Icon::Mapping,
+            "Маппинг",
+            Page::Mapping,
+            state.page == Page::Mapping,
+        ),
+        nav_button(
+            Icon::Light,
+            "Подсветка",
+            Page::Device,
+            state.page == Page::Device,
+        ),
+        nav_button(
+            Icon::Settings,
+            "Настройки",
+            Page::Settings,
+            state.page == Page::Settings,
+        ),
         vertical_space().height(Length::Fill),
         daemon_block,
     ]
@@ -2751,9 +3074,11 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         live: state.live_state.as_ref().map(PadLive::from_live),
         interactive: true,
     };
+    // Пад занимает всё доступное место карточки и масштабируется
+    // под него (scale-to-fit в PadDiagram), не вылезая под инспектор.
     let pad_canvas: Element<'_, String> = canvas::Canvas::new(diagram)
-        .width(Length::Fixed(PAD_WIDTH))
-        .height(Length::Fixed(PAD_HEIGHT))
+        .width(Length::Fill)
+        .height(Length::Fill)
         .into();
     let pad_canvas = pad_canvas.map(|name| Message::Layout(LayoutMessage::SelectButton(name)));
 
@@ -2811,14 +3136,17 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         container(
             column![view_row, pad_canvas, panel_row]
                 .spacing(10)
-                .align_x(Alignment::Center),
+                .align_x(Alignment::Center)
+                .height(Length::Fill),
         )
         .style(theme::card_style)
         .padding(14)
-        .width(Length::Fill),
+        .width(Length::Fill)
+        .height(Length::Fill),
     ]
     .spacing(12)
-    .width(Length::FillPortion(5));
+    .width(Length::FillPortion(5))
+    .height(Length::Fill);
 
     let recording_view = state
         .macro_recording
@@ -2836,6 +3164,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             &layer_name,
             state.layout_key_capture,
             state.advanced_open,
+            state.number_edit.as_ref(),
         )
         .map(Message::Layout),
         MappingPanel::Analog => analog::control_editor(
@@ -2843,6 +3172,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             state.analog_control,
             state.live_state.as_ref(),
             state.zones_open,
+            state.number_edit.as_ref(),
         )
         .map(Message::Analog),
         MappingPanel::Gyro => {
@@ -2850,8 +3180,13 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             match &state.motion {
                 Some(m) => {
                     col = col.push(
-                        motion::view(m, &state.mouse_sensitivity_text, &state.decay_text)
-                            .map(Message::Motion),
+                        motion::view(
+                            m,
+                            &state.mouse_sensitivity_text,
+                            &state.decay_text,
+                            state.number_edit.as_ref(),
+                        )
+                        .map(Message::Motion),
                     );
                 }
                 None => {
@@ -2864,17 +3199,15 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
                     );
                 }
             }
-            col = col.push(app_chip(
-                if state.gyro_advanced_open {
-                    "Дополнительно: цель, flick, virtual gyro ▾".to_string()
-                } else {
-                    "Дополнительно: цель, flick, virtual gyro ▸".to_string()
-                },
+            col = col.push(disclosure_chip(
+                "Дополнительно: цель, flick, virtual gyro",
                 state.gyro_advanced_open,
                 Message::ToggleGyroAdvanced,
             ));
             if state.gyro_advanced_open {
-                col = col.push(analog::gyro_advanced(profile).map(Message::Analog));
+                col = col.push(
+                    analog::gyro_advanced(profile, state.number_edit.as_ref()).map(Message::Analog),
+                );
             }
             col.into()
         }
@@ -2883,7 +3216,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             state.combo_selected,
             recording_view.as_ref(),
             state.combo_key_capture,
-            state.combo_number_edit.as_ref(),
+            state.number_edit.as_ref(),
         )
         .map(Message::Combos),
         MappingPanel::Bindings => {
@@ -2899,8 +3232,9 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
     row![left, right].spacing(12).height(Length::Fill).into()
 }
 
-/// Обзор: пад только для просмотра (как в маппинге, без кликов)
-/// и библиотека профилей.
+/// «Профили» (бывший «Обзор»): пад только для просмотра (как в
+/// маппинге, без кликов) и библиотека профилей. Карточка сервиса
+/// убрана — информация о нём в «Настройках».
 fn overview_view(state: &FlyStation) -> Element<'_, Message> {
     let pressed = state
         .live_state
@@ -2935,8 +3269,8 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
         interactive: false,
     };
     let pad_canvas: Element<'_, String> = canvas::Canvas::new(diagram)
-        .width(Length::Fixed(PAD_WIDTH))
-        .height(Length::Fixed(PAD_HEIGHT))
+        .width(Length::Fill)
+        .height(Length::Fill)
         .into();
     let pad_canvas = pad_canvas.map(|name| Message::Layout(LayoutMessage::SelectButton(name)));
     let view_row = row![
@@ -2956,7 +3290,8 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
     .wrap();
     let pad = column![view_row, pad_canvas]
         .spacing(10)
-        .align_x(Alignment::Center);
+        .align_x(Alignment::Center)
+        .height(Length::Fill);
     let mut profiles_col = column![profiles::view(
         &state.profiles,
         state.profile_name.as_deref(),
@@ -2974,14 +3309,7 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
                 .style(theme::danger_style),
         );
     }
-    overview::view(
-        state.status.as_ref(),
-        state.error.as_deref(),
-        state.profile_name.as_deref(),
-        state.device_info.as_ref(),
-        pad.into(),
-        profiles_col.into(),
-    )
+    overview::view(pad.into(), profiles_col.into())
 }
 
 pub fn view(state: &FlyStation) -> Element<'_, Message> {
@@ -2998,6 +3326,7 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
             brightness: state.led_brightness,
             speed: state.led_speed,
             busy: state.device_busy,
+            number_edit: state.number_edit.as_ref(),
         })
         .map(Message::Device),
         Page::Settings => settings_page::view(
@@ -3014,9 +3343,10 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
         )
         .map(Message::Settings),
     };
-    // Маппинг занимает весь viewport: скроллится только инспектор,
-    // страница не скроллится в пустоту. Остальные разделы — скролл.
-    let content: Element<'_, Message> = if state.page == Page::Mapping {
+    // Маппинг и «Профили» занимают весь viewport: скроллится только
+    // инспектор/список профилей, страница не скроллится в пустоту.
+    // Остальные разделы — скролл.
+    let content: Element<'_, Message> = if matches!(state.page, Page::Mapping | Page::Overview) {
         container(page_content)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -3058,10 +3388,11 @@ fn status_bar(state: &FlyStation) -> Element<'_, Message> {
     for (i, toast) in state.toasts.iter().enumerate() {
         col = col.push(
             row![
-                text(toast.clone()).size(13),
-                button(text("×").size(12))
+                text(toast.text.clone()).size(13),
+                iced::widget::horizontal_space().width(Length::Fill),
+                button(icon::icon(Icon::Close, 12.0, Tone::Text))
                     .style(theme::secondary_style)
-                    .padding([2, 8])
+                    .padding([4, 6])
                     .on_press(Message::DismissToast(i)),
             ]
             .spacing(8)
@@ -3154,7 +3485,10 @@ mod tests {
         assert!(state.draft_error.is_none());
         assert!(state.profiles_error.is_none());
         assert!(state.motion_error.is_none());
-        assert!(state.toasts.iter().any(|t| t.contains("сервис запущен")));
+        assert!(state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("сервис запущен")));
     }
 
     #[test]
@@ -3173,7 +3507,7 @@ mod tests {
         assert!(state
             .toasts
             .iter()
-            .any(|t| t.contains("не удалось запустить сервис")));
+            .any(|t| t.text.contains("не удалось запустить сервис")));
     }
 
     fn connected_status() -> DaemonStatus {
@@ -3210,7 +3544,10 @@ mod tests {
         let mut state = FlyStation::default();
         let _ = update(&mut state, Message::Combos(CombosMessage::StartRecording));
         assert!(state.macro_recording.is_none());
-        assert!(state.toasts.iter().any(|t| t.contains("запись недоступна")));
+        assert!(state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("запись недоступна")));
     }
 
     #[test]
@@ -3255,7 +3592,10 @@ mod tests {
         assert_eq!(combo.steps.len(), 3);
         assert_eq!(combo.repeat, 1);
         assert_eq!(state.combo_selected, Some(0));
-        assert!(state.toasts.iter().any(|t| t.contains("макрос записан")));
+        assert!(state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("макрос записан")));
     }
 
     #[test]
@@ -3265,7 +3605,7 @@ mod tests {
         let _ = update(&mut state, Message::MacroEventsLoaded(Ok(vec![])));
         assert!(state.macro_recording.is_none());
         assert!(state.draft.as_ref().unwrap().current().combos.is_empty());
-        assert!(state.toasts.iter().any(|t| t.contains("запись пуста")));
+        assert!(state.toasts.iter().any(|t| t.text.contains("запись пуста")));
     }
 
     #[test]
@@ -3273,7 +3613,7 @@ mod tests {
         let mut state = recording_state();
         let _ = update(&mut state, Message::Combos(CombosMessage::CancelRecording));
         assert!(state.macro_recording.is_none());
-        assert!(state.toasts.iter().any(|t| t.contains("отменена")));
+        assert!(state.toasts.iter().any(|t| t.text.contains("отменена")));
     }
 
     #[test]
@@ -3284,7 +3624,10 @@ mod tests {
             Message::MacroEventsLoaded(Err("сервис недоступен".into())),
         );
         assert!(state.macro_recording.is_none());
-        assert!(state.toasts.iter().any(|t| t.contains("запись прервана")));
+        assert!(state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("запись прервана")));
     }
 
     #[test]
@@ -3307,7 +3650,10 @@ mod tests {
             ComboStep::PressKey { code } => assert_eq!(code, "KEY_T"),
             other => panic!("ожидался PressKey, получен {other:?}"),
         }
-        assert!(state.toasts.iter().any(|t| t.contains("клавиша записана")));
+        assert!(state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("клавиша записана")));
     }
 
     #[test]
@@ -3321,17 +3667,17 @@ mod tests {
         // Повторы: слайдер до 100, ручной ввод до 1000 (лимит движка).
         let _ = update(
             &mut state,
-            Message::Combos(CombosMessage::NumberEditStarted(
-                combos::NumberTarget::Repeat(0),
-            )),
+            Message::Combos(CombosMessage::NumberEditStarted(NumberTarget::ComboRepeat(
+                0,
+            ))),
         );
-        assert!(state.combo_number_edit.is_some());
+        assert!(state.number_edit.is_some());
         let _ = update(
             &mut state,
             Message::Combos(CombosMessage::NumberTextChanged("5000".into())),
         );
         let _ = update(&mut state, Message::Combos(CombosMessage::NumberSubmitted));
-        assert!(state.combo_number_edit.is_none());
+        assert!(state.number_edit.is_none());
         assert_eq!(
             state.draft.as_ref().unwrap().current().combos[0].repeat,
             1000
@@ -3339,9 +3685,9 @@ mod tests {
         // Пауза: слайдер до 10000, ручной ввод до 60000.
         let _ = update(
             &mut state,
-            Message::Combos(CombosMessage::NumberEditStarted(
-                combos::NumberTarget::Step(0, 1),
-            )),
+            Message::Combos(CombosMessage::NumberEditStarted(NumberTarget::ComboStep(
+                0, 1,
+            ))),
         );
         let _ = update(
             &mut state,
@@ -3355,9 +3701,9 @@ mod tests {
         // Нечисло → тост, значение не меняется.
         let _ = update(
             &mut state,
-            Message::Combos(CombosMessage::NumberEditStarted(
-                combos::NumberTarget::Repeat(0),
-            )),
+            Message::Combos(CombosMessage::NumberEditStarted(NumberTarget::ComboRepeat(
+                0,
+            ))),
         );
         let _ = update(
             &mut state,
@@ -3371,7 +3717,7 @@ mod tests {
         assert!(state
             .toasts
             .iter()
-            .any(|t| t.contains("введите целое число")));
+            .any(|t| t.text.contains("введите число")));
     }
 
     #[test]
@@ -3399,7 +3745,10 @@ mod tests {
         assert!(!state.service_busy);
         assert!(!state.daemon_starting);
         assert!(state.draft_error.is_none());
-        assert!(state.toasts.iter().any(|t| t.contains("сервис установлен")));
+        assert!(state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("сервис установлен")));
         let _ = update(
             &mut state,
             Message::ServiceOpDone(Err("systemctl недоступен".into())),
@@ -3407,7 +3756,7 @@ mod tests {
         assert!(state
             .toasts
             .iter()
-            .any(|t| t.contains("ошибка операции с сервисом")));
+            .any(|t| t.text.contains("ошибка операции с сервисом")));
     }
 
     #[test]
@@ -3420,5 +3769,209 @@ mod tests {
         let _ = update(&mut state, Message::Navigate(Page::Overview));
         assert_eq!(state.page, Page::Overview);
         assert!(state.profiles_error.is_none());
+    }
+
+    #[test]
+    fn toasts_expire_after_ttl_and_dismiss_by_cross() {
+        let mut state = FlyStation::default();
+        push_toast(&mut state, "профиль применён: test".into());
+        assert_eq!(state.toasts.len(), 1);
+        // Крестик закрывает сразу.
+        let _ = update(&mut state, Message::DismissToast(0));
+        assert!(state.toasts.is_empty());
+        // Автопропадание через 10 секунд, свежие остаются.
+        push_toast(&mut state, "старый тост".into());
+        state.toasts[0].born_ms = macro_recorder::now_wall_ms().saturating_sub(TOAST_TTL_MS + 1);
+        push_toast(&mut state, "свежий тост".into());
+        let _ = update(&mut state, Message::Tick);
+        assert_eq!(state.toasts.len(), 1);
+        assert_eq!(state.toasts[0].text, "свежий тост");
+    }
+
+    #[test]
+    fn zone_mapping_editor_builds_engine_strings() {
+        let mut p = Profile::default();
+        p.analog
+            .left_stick
+            .zones
+            .push(input_engine::analog::AnalogZone {
+                name: "z1".into(),
+                min: 0.2,
+                max: 0.8,
+                mappings: vec![],
+            });
+        let mut state = FlyStation {
+            draft: Some(ProfileDraft::new(p)),
+            analog_control: AnalogControl::LeftStick,
+            ..Default::default()
+        };
+        let _ = update(
+            &mut state,
+            Message::Analog(AnalogMessage::AddZoneMapping(0)),
+        );
+        let _ = update(
+            &mut state,
+            Message::Analog(AnalogMessage::ZoneMappingKindChanged(
+                0,
+                0,
+                analog::ZoneMappingKind::Mouse,
+            )),
+        );
+        let _ = update(
+            &mut state,
+            Message::Analog(AnalogMessage::ZoneMappingTargetChanged(
+                0,
+                0,
+                "BTN_WHEEL_UP".into(),
+            )),
+        );
+        assert_eq!(
+            state
+                .draft
+                .as_ref()
+                .unwrap()
+                .current()
+                .analog
+                .left_stick
+                .zones[0]
+                .mappings,
+            vec!["mouse:BTN_WHEEL_UP".to_string()]
+        );
+        // Лимит 3 маппинга на зону.
+        let _ = update(
+            &mut state,
+            Message::Analog(AnalogMessage::AddZoneMapping(0)),
+        );
+        let _ = update(
+            &mut state,
+            Message::Analog(AnalogMessage::AddZoneMapping(0)),
+        );
+        let _ = update(
+            &mut state,
+            Message::Analog(AnalogMessage::AddZoneMapping(0)),
+        );
+        assert_eq!(
+            state
+                .draft
+                .as_ref()
+                .unwrap()
+                .current()
+                .analog
+                .left_stick
+                .zones[0]
+                .mappings
+                .len(),
+            3
+        );
+        let _ = update(
+            &mut state,
+            Message::Analog(AnalogMessage::DeleteZoneMapping(0, 1)),
+        );
+        assert_eq!(
+            state
+                .draft
+                .as_ref()
+                .unwrap()
+                .current()
+                .analog
+                .left_stick
+                .zones[0]
+                .mappings
+                .len(),
+            2
+        );
+        assert!(
+            state.draft.as_ref().unwrap().current().validate().is_ok(),
+            "{:?}",
+            state.draft.as_ref().unwrap().current().validate()
+        );
+    }
+
+    #[test]
+    fn number_edit_routes_to_analog_device_and_motion() {
+        let mut state = FlyStation {
+            draft: Some(ProfileDraft::new(Profile::default())),
+            motion: Some(MotionSettings::from(&Profile::default())),
+            ..Default::default()
+        };
+        // Deadzone аналога: запятая как разделитель тоже принимается.
+        let _ = update(
+            &mut state,
+            Message::Analog(AnalogMessage::NumberEditStarted(NumberTarget::Deadzone(
+                AnalogControl::RightStick,
+            ))),
+        );
+        let _ = update(
+            &mut state,
+            Message::Analog(AnalogMessage::NumberTextChanged("0,35".into())),
+        );
+        let _ = update(&mut state, Message::Analog(AnalogMessage::NumberSubmitted));
+        assert!(
+            (state
+                .draft
+                .as_ref()
+                .unwrap()
+                .current()
+                .analog
+                .right_stick
+                .deadzone
+                - 0.35)
+                .abs()
+                < 1e-6
+        );
+        // Яркость LED: кламп 0..100.
+        let _ = update(
+            &mut state,
+            Message::Device(DeviceMessage::NumberEditStarted(
+                NumberTarget::LedBrightness,
+            )),
+        );
+        let _ = update(
+            &mut state,
+            Message::Device(DeviceMessage::NumberTextChanged("250".into())),
+        );
+        let _ = update(&mut state, Message::Device(DeviceMessage::NumberSubmitted));
+        assert_eq!(state.led_brightness, 100.0);
+        // Чувствительность gyro: ручной ввод до 100 (лимит движка).
+        let _ = update(
+            &mut state,
+            Message::Motion(MotionMessage::NumberEditStarted(NumberTarget::GyroSensX)),
+        );
+        let _ = update(
+            &mut state,
+            Message::Motion(MotionMessage::NumberTextChanged("500".into())),
+        );
+        let _ = update(&mut state, Message::Motion(MotionMessage::NumberSubmitted));
+        assert_eq!(state.motion.as_ref().unwrap().gyro.sensitivity_x, 100.0);
+    }
+
+    #[test]
+    fn number_edit_turbo_rate_clamps_to_engine_limit() {
+        let mut p = Profile::default();
+        p.layers[0].map.insert(
+            "A".into(),
+            Action::Turbo {
+                code: "B".into(),
+                rate_hz: 10,
+            },
+        );
+        let mut state = FlyStation {
+            draft: Some(ProfileDraft::new(p)),
+            layout_selected: Some("A".into()),
+            ..Default::default()
+        };
+        let _ = update(
+            &mut state,
+            Message::Layout(LayoutMessage::NumberEditStarted(NumberTarget::TurboRate)),
+        );
+        let _ = update(
+            &mut state,
+            Message::Layout(LayoutMessage::NumberTextChanged("99".into())),
+        );
+        let _ = update(&mut state, Message::Layout(LayoutMessage::NumberSubmitted));
+        match &state.draft.as_ref().unwrap().current().layers[0].map["A"] {
+            Action::Turbo { rate_hz, .. } => assert_eq!(*rate_hz, 50),
+            other => panic!("ожидался Turbo, получен {other:?}"),
+        }
     }
 }

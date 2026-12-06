@@ -112,12 +112,16 @@ pub const KEY_NAMES: &[&str] = &[
 ];
 
 /// Канонический список кнопок мыши, поддерживаемых виртуальной мышью.
+/// `BTN_WHEEL_UP`/`BTN_WHEEL_DOWN` — pseudo-кнопки прокрутки: нажатие
+/// даёт один щелчок колеса (REL_WHEEL ±1), отпускание ничего не шлёт.
 pub const MOUSE_BUTTON_NAMES: &[&str] = &[
     "BTN_LEFT",
     "BTN_RIGHT",
     "BTN_MIDDLE",
     "BTN_SIDE",
     "BTN_EXTRA",
+    "BTN_WHEEL_UP",
+    "BTN_WHEEL_DOWN",
 ];
 
 pub fn is_supported_key(name: &str) -> bool {
@@ -142,6 +146,8 @@ mod tests {
         assert!(is_supported_key("KEY_A"));
         assert!(!is_supported_key("KEY_VOLUMEUP"));
         assert!(is_supported_mouse_button("BTN_LEFT"));
+        assert!(is_supported_mouse_button("BTN_WHEEL_UP"));
+        assert!(is_supported_mouse_button("BTN_WHEEL_DOWN"));
         assert!(!is_supported_mouse_button("BTN_FOO"));
     }
 }

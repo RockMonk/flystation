@@ -5,7 +5,10 @@
 //! идут через ProfileDraft; страница только отображает профиль
 //! и шлёт LayoutMessage.
 
+use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::theme;
+use crate::widgets::icon::{self, Icon, Tone};
+use crate::widgets::number_field::number_field;
 use crate::widgets::pad_diagram::PadView;
 use iced::widget::{button, column, container, pick_list, row, slider, text, text_input};
 use iced::{Element, Length};
@@ -65,14 +68,118 @@ pub fn activator_label(kind: ActivatorKind) -> &'static str {
     }
 }
 
-/// Кнопки мыши, которые принимает движок (`platform::parse_mouse_button`).
-pub const MOUSE_BUTTONS: [&str; 5] = [
+/// Кнопки мыши, которые принимает движок (`platform::parse_mouse_button`
+/// и pseudo-кнопки колеса `BTN_WHEEL_*`).
+pub const MOUSE_BUTTONS: [&str; 7] = [
     "BTN_LEFT",
     "BTN_RIGHT",
     "BTN_MIDDLE",
     "BTN_SIDE",
     "BTN_EXTRA",
+    "BTN_WHEEL_UP",
+    "BTN_WHEEL_DOWN",
 ];
+
+/// Понятная подпись кнопки мыши вместо evdev-кода.
+pub fn mouse_button_label(code: &str) -> &str {
+    match code {
+        "BTN_LEFT" => "Левая к. м.",
+        "BTN_RIGHT" => "Правая к. м.",
+        "BTN_MIDDLE" => "Средняя к. м.",
+        "BTN_SIDE" => "Боковая 1 (M4)",
+        "BTN_EXTRA" => "Боковая 2 (M5)",
+        "BTN_WHEEL_UP" => "Колесо вверх",
+        "BTN_WHEEL_DOWN" => "Колесо вниз",
+        other => other,
+    }
+}
+
+/// Вариант выпадающего списка: код хранится в профиле, подпись видна
+/// пользователю.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetChoice {
+    pub value: String,
+    pub label: String,
+}
+
+impl std::fmt::Display for TargetChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+/// Список кнопок мыши с понятными подписями и текущим значением.
+pub fn mouse_choices(current: &str) -> Vec<TargetChoice> {
+    let codes = options_with_current(
+        MOUSE_BUTTONS.iter().map(|s| s.to_string()).collect(),
+        current,
+    );
+    codes
+        .into_iter()
+        .map(|value| TargetChoice {
+            label: mouse_button_label(&value).to_string(),
+            value,
+        })
+        .collect()
+}
+
+/// Понятная подпись клавиши KEY_* для списков.
+pub fn key_label(code: &str) -> String {
+    let base = code.strip_prefix("KEY_").unwrap_or(code);
+    match base {
+        "ESC" => "Esc".into(),
+        "SPACE" => "Пробел".into(),
+        "ENTER" => "Enter".into(),
+        "BACKSPACE" => "Backspace".into(),
+        "TAB" => "Tab".into(),
+        "CAPSLOCK" => "Caps Lock".into(),
+        "LEFTCTRL" => "Ctrl (левый)".into(),
+        "RIGHTCTRL" => "Ctrl (правый)".into(),
+        "LEFTSHIFT" => "Shift (левый)".into(),
+        "RIGHTSHIFT" => "Shift (правый)".into(),
+        "LEFTALT" => "Alt (левый)".into(),
+        "RIGHTALT" => "Alt (правый)".into(),
+        "LEFTMETA" => "Super (левый)".into(),
+        "RIGHTMETA" => "Super (правый)".into(),
+        "UP" => "Стрелка вверх".into(),
+        "DOWN" => "Стрелка вниз".into(),
+        "LEFT" => "Стрелка влево".into(),
+        "RIGHT" => "Стрелка вправо".into(),
+        "PAGEUP" => "Page Up".into(),
+        "PAGEDOWN" => "Page Down".into(),
+        "HOME" => "Home".into(),
+        "END" => "End".into(),
+        "INSERT" => "Insert".into(),
+        "DELETE" => "Delete".into(),
+        "MINUS" => "-".into(),
+        "EQUAL" => "=".into(),
+        "LEFTBRACE" => "[".into(),
+        "RIGHTBRACE" => "]".into(),
+        "SEMICOLON" => ";".into(),
+        "APOSTROPHE" => "'".into(),
+        "GRAVE" => "`".into(),
+        "BACKSLASH" => "\\".into(),
+        "COMMA" => ",".into(),
+        "DOT" => ".".into(),
+        "SLASH" => "/".into(),
+        _ => base.to_string(),
+    }
+}
+
+/// Список клавиш движка с понятными подписями и текущим значением.
+pub fn key_choices(current: &str) -> Vec<TargetChoice> {
+    let codes = options_with_current(
+        vdev::KEY_NAMES.iter().map(|s| s.to_string()).collect(),
+        current,
+    );
+    codes
+        .into_iter()
+        .map(|value| TargetChoice {
+            label: key_label(&value),
+            value,
+        })
+        .collect()
+}
 
 /// evdev-имя кнопки пада → короткое имя для выпадающего списка.
 pub fn short_button_name(code: &str) -> &str {
@@ -131,13 +238,18 @@ pub enum LayoutMessage {
     ApplyPreset(String),
     ClearBinding,
     ToggleAdvanced,
+    /// Ручной ввод числа (turbo/активаторы): клик по числу открывает
+    /// поле, Enter применяет.
+    NumberEditStarted(NumberTarget),
+    NumberTextChanged(String),
+    NumberSubmitted,
 }
 
 pub fn action_label(action: &Action) -> String {
     match action {
         Action::Button { code } => format!("кнопка {code}"),
         Action::Key { code } => format!("клавиша {code}"),
-        Action::MouseButton { button } => format!("мышь {button}"),
+        Action::MouseButton { button } => format!("мышь: {}", mouse_button_label(button)),
         Action::Turbo { code, rate_hz } => format!("turbo {code} {rate_hz} Гц"),
         Action::Toggle { code } => format!("toggle {code}"),
         Action::Shift { layer } => format!("shift на слой {layer}"),
@@ -173,6 +285,8 @@ pub fn action_badge(action: &Action) -> String {
             "BTN_MIDDLE" => "MMB".to_string(),
             "BTN_SIDE" => "M4".to_string(),
             "BTN_EXTRA" => "M5".to_string(),
+            "BTN_WHEEL_UP" => "WU".to_string(),
+            "BTN_WHEEL_DOWN" => "WD".to_string(),
             other => other.trim_start_matches("BTN_").chars().take(3).collect(),
         },
         Action::Turbo { code, .. } => format!("T:{}", short_button_name(code)),
@@ -285,6 +399,22 @@ pub fn layer_strip<'a>(
     strip.into()
 }
 
+/// Число-кнопка ручного ввода для сообщений этой страницы.
+fn nf<'a>(
+    target: NumberTarget,
+    display: String,
+    edit: Option<&'a NumberEdit>,
+) -> Element<'a, LayoutMessage> {
+    number_field(
+        target.clone(),
+        display,
+        edit,
+        LayoutMessage::NumberEditStarted(target),
+        LayoutMessage::NumberTextChanged,
+        LayoutMessage::NumberSubmitted,
+    )
+}
+
 /// Инспектор кнопки: действие и цель по умолчанию, активаторы —
 /// под «Дополнительно» (прогрессивное раскрытие).
 pub fn button_inspector<'a>(
@@ -293,6 +423,7 @@ pub fn button_inspector<'a>(
     layer_name: &str,
     capturing: bool,
     advanced_open: bool,
+    number_edit: Option<&'a NumberEdit>,
 ) -> Element<'a, LayoutMessage> {
     let Some(name) = selected else {
         return column![
@@ -387,14 +518,13 @@ pub fn button_inspector<'a>(
                 col = col.push(capture_row.wrap());
             }
             Action::MouseButton { .. } => {
-                let options = options_with_current(
-                    MOUSE_BUTTONS.iter().map(|s| s.to_string()).collect(),
-                    &target,
-                );
+                let choices = mouse_choices(&target);
+                let current = choices.iter().find(|c| c.value == target).cloned();
                 col = col.push(
                     row![
                         text("Кнопка мыши").size(13),
-                        pick_list(options, Some(target.clone()), LayoutMessage::TargetChanged),
+                        icon::mouse(icon::MousePart::from_code(&target), 30.0),
+                        pick_list(choices, current, |c| LayoutMessage::TargetChanged(c.value)),
                     ]
                     .spacing(8)
                     .align_y(iced::Alignment::Center),
@@ -435,6 +565,7 @@ pub fn button_inspector<'a>(
                     text(format!("Частота: {rate_hz} Гц")).size(13),
                     slider(1.0..=50.0, *rate_hz as f32, LayoutMessage::TurboRateChanged)
                         .step(1.0_f32),
+                    nf(NumberTarget::TurboRate, format!("{rate_hz}"), number_edit),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
@@ -457,12 +588,24 @@ pub fn button_inspector<'a>(
     // Прогрессивное раскрытие: активаторы скрыты, пока не нужны.
     col = col.push(
         button(
-            text(if advanced_open {
-                "Дополнительно: активаторы ▾"
-            } else {
-                "Дополнительно: активаторы ▸"
-            })
-            .size(13),
+            row![
+                text("Дополнительно: активаторы").size(13),
+                icon::icon(
+                    if advanced_open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    12.0,
+                    if advanced_open {
+                        Tone::Accent
+                    } else {
+                        Tone::Text
+                    },
+                ),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center),
         )
         .style(theme::chip_style(advanced_open))
         .padding([5, 12])
@@ -506,6 +649,11 @@ pub fn button_inspector<'a>(
                         LayoutMessage::ActivatorWindow
                     )
                     .step(50.0_f32),
+                    nf(
+                        NumberTarget::ActivatorWindow,
+                        format!("{}", cfg.window_ms),
+                        number_edit,
+                    ),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
@@ -521,6 +669,11 @@ pub fn button_inspector<'a>(
                         LayoutMessage::ActivatorLong
                     )
                     .step(100.0_f32),
+                    nf(
+                        NumberTarget::ActivatorLong,
+                        format!("{}", cfg.long_ms),
+                        number_edit,
+                    ),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
@@ -660,5 +813,34 @@ mod tests {
             }),
             "Co:relo"
         );
+    }
+
+    #[test]
+    fn mouse_labels_are_human_readable_and_cover_wheel() {
+        assert_eq!(mouse_button_label("BTN_LEFT"), "Левая к. м.");
+        assert_eq!(mouse_button_label("BTN_RIGHT"), "Правая к. м.");
+        assert_eq!(mouse_button_label("BTN_WHEEL_UP"), "Колесо вверх");
+        assert_eq!(mouse_button_label("BTN_WHEEL_DOWN"), "Колесо вниз");
+        for code in MOUSE_BUTTONS {
+            assert_ne!(mouse_button_label(code), code, "код {code} без подписи");
+        }
+        assert_eq!(
+            action_badge(&Action::MouseButton {
+                button: "BTN_WHEEL_UP".into()
+            }),
+            "WU"
+        );
+    }
+
+    #[test]
+    fn choices_keep_unknown_current_value() {
+        let choices = mouse_choices("BTN_CUSTOM");
+        assert!(choices.iter().any(|c| c.value == "BTN_CUSTOM"));
+        assert_eq!(choices.len(), MOUSE_BUTTONS.len() + 1);
+        let keys = key_choices("KEY_CUSTOM");
+        assert!(keys.iter().any(|c| c.value == "KEY_CUSTOM"));
+        assert_eq!(key_label("KEY_LEFTSHIFT"), "Shift (левый)");
+        assert_eq!(key_label("KEY_W"), "W");
+        assert_eq!(key_label("KEY_UP"), "Стрелка вверх");
     }
 }

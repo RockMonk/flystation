@@ -1,8 +1,11 @@
 //! Панель «Gyro и мышь» в маппинге (UI 2.0): essentials движения —
 //! gyro, stick→mouse, mouse→stick. Логика и диапазоны прежние;
 //! применение идёт через глобальную кнопку «Применить» (черновик).
+//! Числа у слайдеров можно вбить вручную (клик по числу → Enter).
 
+use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::theme;
+use crate::widgets::number_field::number_field;
 use flystation_ipc::MotionSettings;
 use iced::widget::{button, checkbox, column, row, text, text_input};
 use iced::Element;
@@ -28,12 +31,34 @@ pub enum MotionMessage {
     MouseStickSensitivity(String),
     MouseStickDecay(String),
     ResetVader4Pro,
+    /// Ручной ввод числа (слайдеры): клик по числу открывает поле,
+    /// Enter применяет.
+    NumberEditStarted(NumberTarget),
+    NumberTextChanged(String),
+    NumberSubmitted,
+}
+
+/// Число-кнопка ручного ввода для сообщений этой страницы.
+fn nf<'a>(
+    target: NumberTarget,
+    display: String,
+    edit: Option<&'a NumberEdit>,
+) -> Element<'a, MotionMessage> {
+    number_field(
+        target.clone(),
+        display,
+        edit,
+        MotionMessage::NumberEditStarted(target),
+        MotionMessage::NumberTextChanged,
+        MotionMessage::NumberSubmitted,
+    )
 }
 
 pub fn view<'a>(
     m: &'a MotionSettings,
     mouse_sensitivity_text: &'a str,
     decay_text: &'a str,
+    number_edit: Option<&'a NumberEdit>,
 ) -> Element<'a, MotionMessage> {
     column![
         text("Gyro").size(14),
@@ -48,6 +73,11 @@ pub fn view<'a>(
                 MotionMessage::GyroSensitivityX
             )
             .step(0.1_f32),
+            nf(
+                NumberTarget::GyroSensX,
+                format!("{:.1}", m.gyro.sensitivity_x),
+                number_edit,
+            ),
         ]
         .spacing(8),
         row![
@@ -58,18 +88,33 @@ pub fn view<'a>(
                 MotionMessage::GyroSensitivityY
             )
             .step(0.1_f32),
+            nf(
+                NumberTarget::GyroSensY,
+                format!("{:.1}", m.gyro.sensitivity_y),
+                number_edit,
+            ),
         ]
         .spacing(8),
         row![
             text(format!("Мёртвая зона: {:.1} °/с", m.gyro.deadzone_dps)),
             iced::widget::slider(0.0..=20.0, m.gyro.deadzone_dps, MotionMessage::GyroDeadzone)
                 .step(0.5_f32),
+            nf(
+                NumberTarget::GyroDeadzone,
+                format!("{:.1}", m.gyro.deadzone_dps),
+                number_edit,
+            ),
         ]
         .spacing(8),
         row![
             text(format!("Сглаживание: {:.2}", m.gyro.smoothing)),
             iced::widget::slider(0.0..=0.95, m.gyro.smoothing, MotionMessage::GyroSmoothing)
                 .step(0.05_f32),
+            nf(
+                NumberTarget::GyroSmoothing,
+                format!("{:.2}", m.gyro.smoothing),
+                number_edit,
+            ),
         ]
         .spacing(8),
         text("Stick в мышь").size(14),
@@ -90,6 +135,11 @@ pub fn view<'a>(
                 MotionMessage::StickMouseSensitivityX
             )
             .step(50.0_f32),
+            nf(
+                NumberTarget::StickMouseSensX,
+                format!("{:.0}", m.stick_to_mouse.sensitivity_x),
+                number_edit,
+            ),
         ]
         .spacing(8),
         row![
@@ -103,6 +153,11 @@ pub fn view<'a>(
                 MotionMessage::StickMouseSensitivityY
             )
             .step(50.0_f32),
+            nf(
+                NumberTarget::StickMouseSensY,
+                format!("{:.0}", m.stick_to_mouse.sensitivity_y),
+                number_edit,
+            ),
         ]
         .spacing(8),
         row![
@@ -113,6 +168,11 @@ pub fn view<'a>(
                 MotionMessage::StickMouseDeadzone
             )
             .step(0.05_f32),
+            nf(
+                NumberTarget::StickMouseDeadzone,
+                format!("{:.2}", m.stick_to_mouse.deadzone),
+                number_edit,
+            ),
         ]
         .spacing(8),
         text("Мышь в стик").size(14),
