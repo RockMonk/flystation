@@ -517,6 +517,7 @@ fn run_session_inner(
         if let Some(cmd) = pad.poll_ff()? {
             mixer.set_ff(cmd);
         }
+        mixer.set_level(engine.profile().rumble_level);
         if let Some(cmd) = mixer.poll(Instant::now()) {
             hid.write(&flydigi_proto::v1::rumble_packet(
                 (cmd.left >> 8) as u8,
@@ -701,6 +702,7 @@ fn run_xinput_session_inner(
         if let Some(cmd) = pad.poll_ff()? {
             mixer.set_ff(cmd);
         }
+        mixer.set_level(engine.profile().rumble_level);
         if let Some(cmd) = mixer.poll(Instant::now()) {
             if let Err(e) = xpad.set_rumble(cmd) {
                 tracing::warn!(error = %e, "не удалось отправить вибрацию XInput");

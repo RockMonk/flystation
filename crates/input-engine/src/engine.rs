@@ -905,6 +905,7 @@ impl Default for Profile {
             gyro: Default::default(),
             stick_to_mouse: Default::default(),
             mouse_to_stick: Default::default(),
+            rumble_level: 100,
         }
     }
 }
@@ -931,6 +932,7 @@ mod tests {
             gyro: Default::default(),
             stick_to_mouse: Default::default(),
             mouse_to_stick: Default::default(),
+            rumble_level: 100,
         }
     }
 
@@ -1296,6 +1298,7 @@ mod tests {
             gyro: Default::default(),
             stick_to_mouse: Default::default(),
             mouse_to_stick: Default::default(),
+            rumble_level: 100,
         }
     }
 

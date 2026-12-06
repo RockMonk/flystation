@@ -93,6 +93,14 @@ pub struct Profile {
     /// Mouse→stick: дельты физической мыши двигают виртуальный стик (Фаза 4).
     #[serde(default)]
     pub mouse_to_stick: MouseToStickSettings,
+    /// Общий уровень вибрации, 0..=100 %: масштабирует игровую FF
+    /// и rumble комбо в микшере демона.
+    #[serde(default = "default_rumble_level")]
+    pub rumble_level: u8,
+}
+
+fn default_rumble_level() -> u8 {
+    100
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -199,6 +207,9 @@ impl Profile {
         }
         if self.device.trim().is_empty() {
             return Err("пустое поле device".into());
+        }
+        if self.rumble_level > 100 {
+            return Err("общий уровень вибрации должен быть 0..=100".into());
         }
         if self.layers.is_empty() {
             return Err("профиль без слоёв".into());
@@ -376,6 +387,7 @@ mod tests {
             gyro: Default::default(),
             stick_to_mouse: Default::default(),
             mouse_to_stick: Default::default(),
+            rumble_level: 100,
         };
         let s = p.to_toml().unwrap();
         let p2 = Profile::from_toml(&s).unwrap();

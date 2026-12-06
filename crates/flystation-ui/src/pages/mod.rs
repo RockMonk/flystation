@@ -5,4 +5,5 @@ pub mod layout;
 pub mod motion;
 pub mod overview;
 pub mod profiles;
+pub mod rumble;
 pub mod settings;
