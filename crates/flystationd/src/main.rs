@@ -191,13 +191,13 @@ fn run_session_inner(
             None
         }
     };
-    let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
-    tracing::info!(profile = %engine.profile().name, "passthrough активен (grab + виртуальный пад)");
     if let Ok(mut s) = shared_state.lock() {
         s.device_connected = true;
         s.device_path = Some(path.to_string());
         s.device_kind = "flydigi-v1".to_string();
     }
+    let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
+    tracing::info!(profile = %engine.profile().name, "passthrough активен (grab + виртуальный пад)");
     // Device info для IPC-клиентов: ответ 0xEC поймает основной цикл ниже.
     hid.write(&flydigi_proto::v1::device_info_request())?;
 
@@ -398,17 +398,7 @@ fn run_session_inner(
                 }
                 was_muted = muted;
                 if let Some(slot) = out.slot_request {
-                    match crate::ipc::load_slot_profile(slot) {
-                        Some(p) => {
-                            tracing::info!(slot, profile = %p.name, "слот профиля запрошен движком");
-                            if let Ok(mut shared) = shared_state.lock() {
-                                shared.pending_profile = Some(p);
-                            }
-                        }
-                        None => {
-                            tracing::warn!(slot, "слот профиля не задан или профиль невалиден");
-                        }
-                    }
+                    handle_slot_request(shared_state, slot);
                 }
                 // Mute глушит только вывод движка: ввод, буфер событий
                 // и live-монитор продолжают работать.
@@ -589,8 +579,6 @@ fn run_xinput_session_inner(
             None
         }
     };
-    let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
-    tracing::info!(profile = %engine.profile().name, path = %path.display(), "XInput passthrough активен (evdev grab + виртуальный пад)");
     if let Ok(mut s) = shared_state.lock() {
         s.device_connected = true;
         s.device_path = Some(path.display().to_string());
@@ -599,6 +587,8 @@ fn run_xinput_session_inner(
         s.led_summary = None;
         s.device_summary = None;
     }
+    let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
+    tracing::info!(profile = %engine.profile().name, path = %path.display(), "XInput passthrough активен (evdev grab + виртуальный пад)");
     const METRICS_INTERVAL: Duration = Duration::from_secs(1);
     const LIVE_INTERVAL: Duration = Duration::from_millis(33);
     const DEVICE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
@@ -854,6 +844,26 @@ fn publish_live_state(
 fn handle_slot_request(shared_state: &Arc<Mutex<SharedState>>, slot: usize) {
     match crate::ipc::load_slot_profile(slot) {
         Some(p) => {
+            let kind = shared_state
+                .lock()
+                .ok()
+                .map(|s| s.device_kind.clone())
+                .unwrap_or_default();
+            let matches = Profile::from_toml(&p.toml)
+                .map(|profile| {
+                    kind.is_empty()
+                        || input_engine::profile::profile_matches_connected(&profile.device, &kind)
+                })
+                .unwrap_or(false);
+            if !matches {
+                tracing::warn!(
+                    slot,
+                    profile = %p.name,
+                    kind = %kind,
+                    "слот профиля создан для другого геймпада, пропуск"
+                );
+                return;
+            }
             tracing::info!(slot, profile = %p.name, "слот профиля запрошен движком");
             if let Ok(mut shared) = shared_state.lock() {
                 shared.pending_profile = Some(p);
@@ -925,24 +935,41 @@ fn publish_metrics(
 
 #[cfg(target_os = "linux")]
 fn engine_from_shared(shared_state: &Arc<Mutex<SharedState>>) -> (Engine, Option<String>) {
-    let pending = shared_state
+    let (pending, kind) = shared_state
         .lock()
         .ok()
-        .and_then(|s| s.pending_profile.clone());
+        .map(|s| (s.pending_profile.clone(), s.device_kind.clone()))
+        .unwrap_or_default();
     if let Some(p) = pending {
         match Profile::from_toml(&p.toml) {
             Ok(profile) if profile.validate().is_ok() => {
-                if let Ok(mut s) = shared_state.lock() {
-                    s.active_profile_name = Some(profile.name.clone());
+                if kind.is_empty()
+                    || input_engine::profile::profile_matches_connected(&profile.device, &kind)
+                {
+                    if let Ok(mut s) = shared_state.lock() {
+                        s.active_profile_name = Some(profile.name.clone());
+                    }
+                    return (Engine::new(profile), Some(p.toml));
                 }
-                return (Engine::new(profile), Some(p.toml));
+                tracing::warn!(
+                    profile = %p.name,
+                    device = %profile.device,
+                    kind = %kind,
+                    "pending-профиль создан для другого геймпада, использую default для подключённого"
+                );
             }
             _ => {
                 tracing::warn!(profile = %p.name, "pending-профиль невалиден, использую default");
             }
         }
     }
-    (Engine::new(Profile::default()), None)
+    if let Ok(mut s) = shared_state.lock() {
+        s.active_profile_name = None;
+    }
+    (
+        Engine::new(Profile::default_for_connected_kind(&kind)),
+        None,
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -953,15 +980,22 @@ fn apply_pending_profile(
 ) -> Option<input_engine::engine::ReleaseBatch> {
     // Клонируем TOML только когда он реально сменился: в установившемся
     // режиме кадр не делает аллокаций (аудит P2).
-    let pending = {
+    let (pending, kind) = {
         let s = shared_state.lock().ok()?;
         if s.pending_profile.as_ref().map(|p| p.toml.as_str()) == applied_toml.as_deref() {
             return None;
         }
-        s.pending_profile.clone()?
+        (s.pending_profile.clone()?, s.device_kind.clone())
     };
     match Profile::from_toml(&pending.toml) {
-        Ok(profile) if profile.validate().is_ok() => {
+        Ok(profile)
+            if profile.validate().is_ok()
+                && (kind.is_empty()
+                    || input_engine::profile::profile_matches_connected(
+                        &profile.device,
+                        &kind,
+                    )) =>
+        {
             tracing::info!(profile = %profile.name, "горячая замена профиля в сессии");
             if let Ok(mut s) = shared_state.lock() {
                 s.active_profile_name = Some(profile.name.clone());

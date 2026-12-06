@@ -7,7 +7,11 @@
 //! события (тип, код, значение) складываются в [`DeviceState`].
 //!
 //! Карта снята с живого устройства 2026-12-06 (capabilities event5):
-//! - кнопки EV_KEY: 304 A, 305 B, 307 Y, 308 X, 310 LB, 311 RB,
+//! - кнопки EV_KEY: 304 A, 305 B, 307 X, 308 Y, 310 LB, 311 RB,
+//!   314 BACK, 315 START, 316 GUIDE, 317 LS, 318 RS;
+//!   внимание: физическая X даёт код 307 (BTN_NORTH), физическая Y —
+//!   308 (BTN_WEST), то есть наоборот относительно имён evdev —
+//!   подтверждено живым тестом нажатий 2026-12-06 (подсветка в UI).
 //!   314 BACK, 315 START, 316 GUIDE, 317 LS, 318 RS;
 //!   цифровых LT/RT (312/313) нет — триггеры только аналоговые.
 //! - оси EV_ABS: 0 LX, 1 LY, 3 RX, 4 RY (-32768..32767),
@@ -90,8 +94,8 @@ impl XInputState {
                 let Some(flag) = (match code {
                     BTN_SOUTH => Some(Buttons::A),
                     BTN_EAST => Some(Buttons::B),
-                    BTN_NORTH => Some(Buttons::Y),
-                    BTN_WEST => Some(Buttons::X),
+                    BTN_NORTH => Some(Buttons::X),
+                    BTN_WEST => Some(Buttons::Y),
                     BTN_TL => Some(Buttons::LB),
                     BTN_TR => Some(Buttons::RB),
                     BTN_SELECT => Some(Buttons::BACK),
@@ -152,6 +156,8 @@ mod tests {
         assert!(s.apply(EV_KEY, BTN_SOUTH, 1));
         assert!(s.state().buttons.contains(Buttons::A));
         assert!(s.apply(EV_KEY, BTN_NORTH, 1));
+        assert!(s.state().buttons.contains(Buttons::X));
+        assert!(s.apply(EV_KEY, BTN_WEST, 1));
         assert!(s.state().buttons.contains(Buttons::Y));
         assert!(s.apply(EV_KEY, BTN_MODE, 1));
         assert!(s.state().buttons.contains(Buttons::GUIDE));

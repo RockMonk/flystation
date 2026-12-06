@@ -245,6 +245,17 @@ pub struct DeviceInfo {
     pub mac: [u8; 4],
 }
 
+/// Сводка профиля для списка в UI: stem файла, имя из TOML и тип
+/// геймпада (`Profile.device`), чтобы UI мог запретить применение
+/// профиля, созданного для другого геймпада, и показать его схему
+/// только для просмотра.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileSummary {
+    pub stem: String,
+    pub name: String,
+    pub device: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Response {
     pub ok: bool,
@@ -253,6 +264,8 @@ pub struct Response {
     pub device_info: Option<DeviceInfo>,
     #[serde(default)]
     pub profiles: Option<Vec<String>>,
+    #[serde(default)]
+    pub profile_summaries: Option<Vec<ProfileSummary>>,
     #[serde(default)]
     pub profile_name: Option<String>,
     #[serde(default)]
@@ -280,6 +293,7 @@ impl Response {
             status: Some(status),
             device_info: None,
             profiles: None,
+            profile_summaries: None,
             profile_name: None,
             motion_settings: None,
             profile_toml: None,
@@ -297,6 +311,25 @@ impl Response {
             status: None,
             device_info: Some(info),
             profiles: None,
+            profile_summaries: None,
+            profile_name: None,
+            motion_settings: None,
+            profile_toml: None,
+            live_state: None,
+            led_summary: None,
+            device_summary: None,
+            input_events: None,
+        }
+    }
+
+    pub fn profile_summaries(summaries: Vec<ProfileSummary>) -> Self {
+        Self {
+            ok: true,
+            error: None,
+            status: None,
+            device_info: None,
+            profiles: None,
+            profile_summaries: Some(summaries),
             profile_name: None,
             motion_settings: None,
             profile_toml: None,
@@ -314,6 +347,7 @@ impl Response {
             status: None,
             device_info: None,
             profiles: Some(profiles),
+            profile_summaries: None,
             profile_name: None,
             motion_settings: None,
             profile_toml: None,
@@ -331,6 +365,7 @@ impl Response {
             status: None,
             device_info: None,
             profiles: None,
+            profile_summaries: None,
             profile_name: Some(name),
             motion_settings: None,
             profile_toml: None,
@@ -348,6 +383,7 @@ impl Response {
             status: None,
             device_info: None,
             profiles: None,
+            profile_summaries: None,
             profile_name: None,
             motion_settings: Some(settings),
             profile_toml: None,
@@ -365,6 +401,7 @@ impl Response {
             status: None,
             device_info: None,
             profiles: None,
+            profile_summaries: None,
             profile_name: Some(name),
             motion_settings: None,
             profile_toml: Some(toml),
@@ -382,6 +419,7 @@ impl Response {
             status: None,
             device_info: None,
             profiles: None,
+            profile_summaries: None,
             profile_name: None,
             motion_settings: None,
             profile_toml: None,
@@ -399,6 +437,7 @@ impl Response {
             status: None,
             device_info: None,
             profiles: None,
+            profile_summaries: None,
             profile_name: None,
             motion_settings: None,
             profile_toml: None,
@@ -416,6 +455,7 @@ impl Response {
             status: None,
             device_info: None,
             profiles: None,
+            profile_summaries: None,
             profile_name: None,
             motion_settings: None,
             profile_toml: None,
@@ -440,6 +480,7 @@ impl Response {
             status: None,
             device_info: None,
             profiles: None,
+            profile_summaries: None,
             profile_name: None,
             motion_settings: None,
             profile_toml: None,
@@ -457,6 +498,7 @@ impl Response {
             status: None,
             device_info: None,
             profiles: None,
+            profile_summaries: None,
             profile_name: None,
             motion_settings: None,
             profile_toml: None,

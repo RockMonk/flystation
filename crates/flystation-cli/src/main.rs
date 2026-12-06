@@ -636,12 +636,12 @@ fn main() -> anyhow::Result<()> {
         Command::Profiles => {
             match flystation_ipc::request(&Request::ListProfiles, Duration::from_secs(2)) {
                 Ok(resp) if resp.ok => {
-                    let profiles = resp.profiles.unwrap_or_default();
+                    let profiles = resp.profile_summaries.unwrap_or_default();
                     if profiles.is_empty() {
                         println!("профили не найдены (~/.config/flystation/profiles)");
                     }
-                    for name in profiles {
-                        println!("{name}");
+                    for p in profiles {
+                        println!("{} ({})", p.stem, p.device);
                     }
                 }
                 Ok(resp) => {

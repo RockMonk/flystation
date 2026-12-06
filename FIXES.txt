@@ -1346,3 +1346,55 @@ V4P, затем Switch Pro), по выбору пользователя.
     flystation-cli).
   - Живой прогон с пользователем: переключение пада в XInput через
     донгл, статус/device_kind, live-пад, запись макроса, вибрация.
+
+2026-12-06 — Исправления по живому XInput-тесту: X/Y и профили по типу геймпада
+Файлы:
+  - crates/flydigi-proto/src/xinput.rs
+  - crates/input-engine/src/profile.rs
+  - crates/flystation-ipc/src/lib.rs
+  - crates/flystationd/src/ipc.rs, main.rs
+  - crates/flystation-ui/src/app.rs, ipc_client.rs, pages/profiles.rs
+  - crates/flystation-cli/src/main.rs
+Изменения:
+  - X/Y в XInput: физическая X даёт evdev-код 307 (BTN_NORTH), Y — 308
+    (BTN_WEST), наоборот относительно имён evdev; парсер исправлен на
+    307=X, 308=Y (виртуальный пад и parse_button не тронуты — там
+    BTN_WEST=X / BTN_NORTH=Y верны для вывода). Сайдбар в XInput —
+    «XInput Controller».
+  - Профили применяются только к своему типу геймпада: хелперы
+    connected_kind_of / profile_matches_connected /
+    default_device_for_connected_kind / device_label и
+    Profile::default_for_connected_kind (vader4pro/flydigi-v1 —
+    Vader 4 Pro, xinput — универсальный XInput Controller).
+  - IPC: ProfileSummary (stem, name, device) в списке профилей;
+    ApplyProfile отклоняет чужой тип с понятной ошибкой; GetProfile
+    отдаёт default для подключённого типа и не показывает чужой
+    pending как применимый; SetMotionSettings проверяет тип.
+  - Демон: device_kind выставляется до engine_from_shared в обеих
+    сессиях (раньше проверка на старте видела пустой kind);
+    горячая замена и слоты отклоняют чужие профили; при откате на
+    default имя активного профиля сбрасывается.
+  - UI: в списке профилей подпись устройства; у чужих профилей нет
+    «Применить», есть «Просмотреть» — живой просмотр переключается
+    на схему пада этого профиля с назначенными клавишами и кнопкой
+    «Вернуться к подключённому геймпаду»; новый профиль получает
+    device подключённого типа; кнопка «Применить» черновика
+    недоступна для чужого типа. CLI profiles печатает тип профиля.
+Проверка:
+  - cargo test --workspace — 220 passed, 0 failed (добавлен тест
+    profile_device_matching; flydigi-proto 32, flystation-ipc 7,
+    flystation-ui 75, flystationd 10, input-engine 77, platform 18,
+    vdev 1).
+  - cargo fmt --all — применён; cargo clippy --workspace
+    --all-targets -- -D warnings — OK (field_reassign_with_default,
+    too_many_arguments у profiles::view — параметры сгруппированы
+    в ProfilesView).
+  - cargo build --release — OK; демон перезапущен на новой сборке:
+    pid=300664, устройство подключено [/dev/input/event5],
+    XInput passthrough активен, 198 Гц, p50=2 мкс, p95=5 мкс,
+    max=8 мкс; flystation-cli profiles показывает профили с типом
+    (все текущие — vader4pro, в XInput должны быть только для
+    просмотра).
+  - Живой прогон с пользователем: подсветка X/Y, невозможность
+    применить чужой профиль, предпросмотр на своей схеме и возврат,
+    создание XInput-профиля, запись макроса, вибрация.
