@@ -178,6 +178,10 @@ pub struct DaemonStatus {
     pub uptime_ms: u64,
     pub device_connected: bool,
     pub device_path: Option<String>,
+    /// Тип подключённого устройства: "flydigi-v1" или "xinput".
+    /// Пустая строка — устройство не подключено или старый демон.
+    #[serde(default)]
+    pub device_kind: String,
     pub frames_hz: u64,
     pub latency_p50_us: u64,
     pub latency_p95_us: u64,

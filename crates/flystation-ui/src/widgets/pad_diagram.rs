@@ -53,6 +53,15 @@ pub enum PadView {
     Back,
 }
 
+/// Кнопки Vader 4 Pro, отсутствующие в XInput-режиме (Xbox-раскладка):
+/// задние M1–M4 и дополнительные C/Z.
+pub const XINPUT_HIDDEN_BUTTONS: [&str; 6] = ["M1", "M2", "M3", "M4", "C", "Z"];
+
+/// true, если кнопка отсутствует в XInput-режиме.
+pub fn is_xinput_hidden(name: &str) -> bool {
+    XINPUT_HIDDEN_BUTTONS.contains(&name)
+}
+
 /// Живое состояние для схемы: нормализованные оси (-1..1) и
 /// триггеры (0..1), hat строкой из LiveState.
 #[derive(Debug, Clone, PartialEq)]
@@ -119,6 +128,8 @@ pub struct PadDiagram {
     /// Бейджи назначений: (имя кнопки, короткая подпись действия).
     pub mapped: Vec<(String, String)>,
     pub live: Option<PadLive>,
+    /// true — режим XInput: M1–M4 и C/Z не рисуются и не кликабельны.
+    pub xinput: bool,
     /// false — только просмотр (Обзор): клики и hover игнорируются.
     pub interactive: bool,
 }
@@ -141,6 +152,9 @@ impl PadDiagram {
 
     fn hit(&self, p: Point) -> Option<String> {
         for (name, _) in input_engine::engine::ALL_BUTTONS {
+            if self.xinput && is_xinput_hidden(name) {
+                continue;
+            }
             if let Some((x, y, r)) = button_pos(name, self.view) {
                 let dx = p.x - x;
                 let dy = p.y - y;
@@ -366,6 +380,9 @@ impl canvas::Program<String> for PadDiagram {
 
         // Бейджи назначений поверх кнопок.
         for (name, badge) in &self.mapped {
+            if self.xinput && is_xinput_hidden(name) {
+                continue;
+            }
             let Some((x, y, r)) = button_pos(name, self.view) else {
                 continue;
             };
@@ -590,7 +607,8 @@ impl PadDiagram {
 
         // C/Z — у правого грипа, на линии, параллельной A–B
         // (подтверждено пользователем 2026-12-05, сдвинуты левее 06-го).
-        for name in ["C", "Z"] {
+        // В XInput-режиме C/Z нет — не рисуем.
+        for name in ["C", "Z"].into_iter().filter(|_| !self.xinput) {
             let (x, y, _) = button_pos(name, PadView::Top).expect("C/Z есть на виде сверху");
             self.draw_round_button(
                 frame,
@@ -608,6 +626,10 @@ impl PadDiagram {
     }
 
     fn draw_back(&self, frame: &mut Frame, hovered: &Option<String>, c: &PadColors) {
+        // В XInput-режиме вида сзади нет: M1–M4 отсутствуют.
+        if self.xinput {
+            return;
+        }
         // Вид сзади зеркалит стороны: физические правые M1/M3 —
         // слева на изображении, левые M2/M4 — справа; M1/M2 крайние.
         for (name, x, y) in [
@@ -758,6 +780,18 @@ mod tests {
         for name in ["M1", "M2", "M3", "M4"] {
             assert!(button_pos(name, PadView::Top).is_none());
             assert!(button_pos(name, PadView::Back).is_some());
+        }
+    }
+
+    #[test]
+    fn xinput_hides_rear_and_cz_buttons() {
+        for name in ["M1", "M2", "M3", "M4", "C", "Z"] {
+            assert!(is_xinput_hidden(name), "{name} должна скрываться в XInput");
+        }
+        for name in [
+            "A", "B", "X", "Y", "LB", "RB", "LS", "RS", "START", "BACK", "GUIDE", "LT", "RT",
+        ] {
+            assert!(!is_xinput_hidden(name), "{name} есть в XInput");
         }
     }
 

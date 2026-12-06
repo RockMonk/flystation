@@ -50,16 +50,18 @@ fn main() -> anyhow::Result<()> {
                 tracing::info!(?ev, "hotplug-событие (udev)");
             }
         }
-        let path = match find_vendor_path() {
-            Some(p) => p,
-            None => {
-                tracing::debug!("устройство не найдено, ожидание...");
-                std::thread::sleep(Duration::from_secs(1));
-                continue;
+        if let Some(p) = find_vendor_path() {
+            if let Err(e) = run_session(&p, &shutdown, &shared_state) {
+                tracing::warn!(error = %e, "сессия завершена, переподключение...");
             }
-        };
-        if let Err(e) = run_session(&path, &shutdown, &shared_state) {
-            tracing::warn!(error = %e, "сессия завершена, переподключение...");
+        } else if let Some(p) = find_xinput_path() {
+            if let Err(e) = run_xinput_session(&p, &shutdown, &shared_state) {
+                tracing::warn!(error = %e, "сессия XInput завершена, переподключение...");
+            }
+        } else {
+            tracing::debug!("устройство не найдено, ожидание...");
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -74,6 +76,16 @@ fn main() -> anyhow::Result<()> {
 fn find_vendor_path() -> Option<String> {
     let devices = flydigi_proto::discovery::list().ok()?;
     flydigi_proto::discovery::vendor_path(&devices)
+}
+
+#[cfg(target_os = "linux")]
+fn find_xinput_path() -> Option<std::path::PathBuf> {
+    platform::linux::find_xinput_path()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn find_xinput_path() -> Option<std::path::PathBuf> {
+    None
 }
 
 /// Достаточно ли изменился аналог для записи нового снимка (deadband):
@@ -102,11 +114,28 @@ fn run_session(
     shared_state: &Arc<Mutex<SharedState>>,
 ) -> anyhow::Result<()> {
     let result = run_session_inner(path, shutdown, shared_state);
-    // Как бы сессия ни завершилась, IPC не должен показывать устаревшее
-    // «устройство подключено» и отдавать чужие device info / rumble.
+    clear_session_state(shared_state);
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn run_xinput_session(
+    path: &std::path::Path,
+    shutdown: &AtomicBool,
+    shared_state: &Arc<Mutex<SharedState>>,
+) -> anyhow::Result<()> {
+    let result = run_xinput_session_inner(path, shutdown, shared_state);
+    clear_session_state(shared_state);
+    result
+}
+
+/// Как бы сессия ни завершилась, IPC не должен показывать устаревшее
+/// «устройство подключено» и отдавать чужие device info / rumble.
+fn clear_session_state(shared_state: &Arc<Mutex<SharedState>>) {
     if let Ok(mut s) = shared_state.lock() {
         s.device_connected = false;
         s.device_path = None;
+        s.device_kind = String::new();
         s.device_info = None;
         s.live_state = None;
         s.pending_rumble = None;
@@ -125,7 +154,6 @@ fn run_session(
         s.latency_p95_us = 0;
         s.latency_max_us = 0;
     }
-    result
 }
 
 #[cfg(target_os = "linux")]
@@ -168,6 +196,7 @@ fn run_session_inner(
     if let Ok(mut s) = shared_state.lock() {
         s.device_connected = true;
         s.device_path = Some(path.to_string());
+        s.device_kind = "flydigi-v1".to_string();
     }
     // Device info для IPC-клиентов: ответ 0xEC поймает основной цикл ниже.
     hid.write(&flydigi_proto::v1::device_info_request())?;
@@ -528,6 +557,373 @@ fn run_session_inner(
 }
 
 #[cfg(target_os = "linux")]
+fn run_xinput_session_inner(
+    path: &std::path::Path,
+    shutdown: &AtomicBool,
+    shared_state: &Arc<Mutex<SharedState>>,
+) -> anyhow::Result<()> {
+    let mut xpad = platform::linux::XInputPad::open(path)
+        .map_err(|e| anyhow::anyhow!("open XInput {}: {e}", path.display()))?;
+    let backend = platform::linux::LinuxOutput;
+    let mut pad = backend
+        .create_pad(vdev::PadModel::Xbox360)
+        .map_err(|e| anyhow::anyhow!("create_pad: {e}"))?;
+    let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
+        Ok(k) => Some(k),
+        Err(e) => {
+            tracing::warn!(error = %e, "виртуальная клавиатура недоступна: Key-действия профиля будут пропущены");
+            None
+        }
+    };
+    let mut mouse: Option<Box<dyn VirtualMouse>> = match backend.create_mouse() {
+        Ok(m) => Some(m),
+        Err(e) => {
+            tracing::warn!(error = %e, "виртуальная мышь недоступна: MouseButton-действия профиля будут пропущены");
+            None
+        }
+    };
+    let mut physical_mouse: Option<Box<dyn PhysicalMouse>> = match backend.create_physical_mouse() {
+        Ok(m) => Some(m),
+        Err(e) => {
+            tracing::warn!(error = %e, "физическая мышь недоступна: mouse->stick будет пропущен");
+            None
+        }
+    };
+    let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
+    tracing::info!(profile = %engine.profile().name, path = %path.display(), "XInput passthrough активен (evdev grab + виртуальный пад)");
+    if let Ok(mut s) = shared_state.lock() {
+        s.device_connected = true;
+        s.device_path = Some(path.display().to_string());
+        s.device_kind = "xinput".to_string();
+        s.device_info = None;
+        s.led_summary = None;
+        s.device_summary = None;
+    }
+    const METRICS_INTERVAL: Duration = Duration::from_secs(1);
+    const LIVE_INTERVAL: Duration = Duration::from_millis(33);
+    const DEVICE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+    let mut metrics = platform::linux::LatencyMetrics::new();
+    let mut last_metrics = Instant::now();
+    let mut last_live: Option<Instant> = None;
+    let mut last_frame: Option<Instant> = None;
+    let mut last_device_check = Instant::now();
+    let mut ipc_rumble_until: Option<Instant> = None;
+    let mut prev_buttons = flydigi_proto::state::Buttons::empty();
+    let mut muted = false;
+    let mut was_muted = false;
+    let mut last_analog: Option<Instant> = None;
+    let mut prev_analog: Option<flystation_ipc::AnalogSample> = None;
+    let mut mixer = platform::RumbleMixer::default();
+    while !shutdown.load(Ordering::SeqCst) {
+        if let Some(batch) =
+            apply_pending_profile(&mut engine, &mut applied_profile_toml, shared_state)
+        {
+            send_release_batch(&batch, &mut keyboard, &mut mouse, false);
+        }
+        reject_pending_device_op(shared_state);
+        xpad.poll_timeout(5)
+            .map_err(|e| anyhow::anyhow!("чтение XInput {}: {e}", path.display()))?;
+        let frame_start = Instant::now();
+        if last_device_check.elapsed() >= DEVICE_CHECK_INTERVAL {
+            last_device_check = Instant::now();
+            if !path.exists() {
+                anyhow::bail!("XInput-устройство отключено");
+            }
+        }
+        let mut s = xpad.state();
+        s.timestamp_ms = now_wall_ms();
+        record_macro_input(
+            shared_state,
+            &s,
+            &mut prev_buttons,
+            muted,
+            &mut last_analog,
+            &mut prev_analog,
+        );
+        if let Some(pm) = physical_mouse.as_mut() {
+            match pm.poll_delta() {
+                Ok((dx, dy)) if (dx, dy) != (0, 0) => {
+                    engine.feed_mouse_delta(dx, dy);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "не удалось прочитать физическую мышь, отключаю mouse->stick до следующей сессии");
+                    physical_mouse = None;
+                }
+            }
+        }
+        let dt_ms = last_frame
+            .map(|t| t.elapsed().as_secs_f32() * 1000.0)
+            .unwrap_or(16.0);
+        last_frame = Some(Instant::now());
+        let out = engine.process_with_dt(&s, s.timestamp_ms, dt_ms);
+        if last_live
+            .map(|t| t.elapsed() >= LIVE_INTERVAL)
+            .unwrap_or(true)
+        {
+            last_live = Some(Instant::now());
+            muted = publish_live_state(shared_state, &s, &out.active_layer, muted);
+        }
+        if muted && !was_muted {
+            let batch = engine.release_held();
+            send_release_batch(&batch, &mut keyboard, &mut mouse, true);
+            pad.send(&flydigi_proto::state::DeviceState::default())?;
+        }
+        was_muted = muted;
+        if let Some(slot) = out.slot_request {
+            handle_slot_request(shared_state, slot);
+        }
+        if !muted {
+            pad.send(&out.pad)?;
+            for ev in &out.rumble_events {
+                mixer.set_combo(
+                    platform::RumbleCommand {
+                        left: (ev.left as u16) << 8,
+                        right: (ev.right as u16) << 8,
+                        left_trigger: (ev.left_trigger as u16) << 8,
+                        right_trigger: (ev.right_trigger as u16) << 8,
+                    },
+                    Instant::now() + Duration::from_millis(ev.duration_ms),
+                );
+            }
+            if let Some(kb) = keyboard.as_mut() {
+                for ev in &out.key_events {
+                    if let Err(e) = kb.send_key(&ev.code, ev.pressed) {
+                        tracing::warn!(error = %e, code = %ev.code, "не удалось отправить клавишу");
+                    }
+                }
+            }
+            if let Some(mouse) = mouse.as_mut() {
+                for ev in &out.mouse_events {
+                    if let Err(e) = mouse.send_button(&ev.button, ev.pressed) {
+                        tracing::warn!(error = %e, button = %ev.button, "не удалось отправить кнопку мыши");
+                    }
+                }
+                if out.mouse_move != (0, 0) {
+                    if let Err(e) = mouse.move_by(out.mouse_move.0, out.mouse_move.1) {
+                        tracing::warn!(error = %e, "не удалось двигать виртуальную мышь");
+                    }
+                }
+            }
+        }
+        metrics.observe(frame_start.elapsed());
+        poll_ipc_rumble(shared_state, &mut mixer, &mut ipc_rumble_until);
+        if let Some(cmd) = pad.poll_ff()? {
+            mixer.set_ff(cmd);
+        }
+        if let Some(cmd) = mixer.poll(Instant::now()) {
+            if let Err(e) = xpad.set_rumble(cmd) {
+                tracing::warn!(error = %e, "не удалось отправить вибрацию XInput");
+            }
+        }
+        if last_metrics.elapsed() >= METRICS_INTERVAL {
+            last_metrics = Instant::now();
+            publish_metrics(shared_state, &mut metrics);
+        }
+    }
+    Ok(())
+}
+
+fn now_wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn send_release_batch(
+    batch: &input_engine::engine::ReleaseBatch,
+    keyboard: &mut Option<Box<dyn VirtualKeyboard>>,
+    mouse: &mut Option<Box<dyn VirtualMouse>>,
+    force_release: bool,
+) {
+    if let Some(kb) = keyboard.as_mut() {
+        for ev in &batch.key_events {
+            let pressed = if force_release { false } else { ev.pressed };
+            if let Err(e) = kb.send_key(&ev.code, pressed) {
+                tracing::warn!(error = %e, code = %ev.code, "release при смене профиля не отправлен");
+            }
+        }
+    }
+    if let Some(mouse) = mouse.as_mut() {
+        for ev in &batch.mouse_events {
+            let pressed = if force_release { false } else { ev.pressed };
+            if let Err(e) = mouse.send_button(&ev.button, pressed) {
+                tracing::warn!(error = %e, button = %ev.button, "release мыши при смене профиля не отправлен");
+            }
+        }
+    }
+}
+
+fn reject_pending_device_op(shared_state: &Arc<Mutex<SharedState>>) {
+    if let Ok(mut s) = shared_state.lock() {
+        if s.pending_device_op.take().is_some() {
+            s.device_op_busy = false;
+            s.device_op_error =
+                Some("операции с конфигом и LED недоступны в XInput-режиме".to_string());
+        }
+    }
+}
+
+fn record_macro_input(
+    shared_state: &Arc<Mutex<SharedState>>,
+    s: &flydigi_proto::state::DeviceState,
+    prev_buttons: &mut flydigi_proto::state::Buttons,
+    muted: bool,
+    last_analog: &mut Option<Instant>,
+    prev_analog: &mut Option<flystation_ipc::AnalogSample>,
+) {
+    const ANALOG_INTERVAL: Duration = Duration::from_millis(20);
+    let changed = s.buttons ^ *prev_buttons;
+    if !changed.is_empty() {
+        *prev_buttons = s.buttons;
+        if let Ok(mut shared) = shared_state.lock() {
+            for (name, flag) in input_engine::engine::ALL_BUTTONS {
+                if changed.contains(flag) {
+                    crate::ipc::push_input_event(
+                        &mut shared,
+                        s.timestamp_ms,
+                        name,
+                        s.buttons.contains(flag),
+                    );
+                }
+            }
+        }
+    }
+    if muted {
+        let now_inst = Instant::now();
+        if last_analog
+            .map(|t| now_inst.duration_since(t) >= ANALOG_INTERVAL)
+            .unwrap_or(true)
+        {
+            *last_analog = Some(now_inst);
+            let sample = flystation_ipc::AnalogSample {
+                lx: s.lx,
+                ly: s.ly,
+                rx: s.rx,
+                ry: s.ry,
+                lt: s.lt,
+                rt: s.rt,
+            };
+            if analog_changed(*prev_analog, sample) {
+                *prev_analog = Some(sample);
+                if let Ok(mut shared) = shared_state.lock() {
+                    crate::ipc::push_analog_event(&mut shared, s.timestamp_ms, sample);
+                }
+            }
+        }
+    } else {
+        *prev_analog = None;
+        *last_analog = None;
+    }
+}
+
+fn publish_live_state(
+    shared_state: &Arc<Mutex<SharedState>>,
+    s: &flydigi_proto::state::DeviceState,
+    active_layer: &str,
+    muted: bool,
+) -> bool {
+    if let Ok(mut shared) = shared_state.lock() {
+        let muted = crate::ipc::mute_active(shared.output_mute_until_ms, s.timestamp_ms);
+        shared.live_state = Some(flystation_ipc::LiveState {
+            buttons: input_engine::engine::ALL_BUTTONS
+                .iter()
+                .filter(|(_, flag)| s.buttons.contains(*flag))
+                .map(|(name, _)| name.to_string())
+                .collect(),
+            hat: format!("{:?}", s.hat),
+            lx: s.lx,
+            ly: s.ly,
+            rx: s.rx,
+            ry: s.ry,
+            lt: s.lt,
+            rt: s.rt,
+            gyro: s.gyro,
+            accel: s.accel,
+            battery: s.battery,
+            active_layer: active_layer.to_string(),
+            timestamp_ms: s.timestamp_ms,
+        });
+        muted
+    } else {
+        muted
+    }
+}
+
+fn handle_slot_request(shared_state: &Arc<Mutex<SharedState>>, slot: usize) {
+    match crate::ipc::load_slot_profile(slot) {
+        Some(p) => {
+            tracing::info!(slot, profile = %p.name, "слот профиля запрошен движком");
+            if let Ok(mut shared) = shared_state.lock() {
+                shared.pending_profile = Some(p);
+            }
+        }
+        None => {
+            tracing::warn!(slot, "слот профиля не задан или профиль невалиден");
+        }
+    }
+}
+
+fn poll_ipc_rumble(
+    shared_state: &Arc<Mutex<SharedState>>,
+    mixer: &mut platform::RumbleMixer,
+    ipc_rumble_until: &mut Option<Instant>,
+) {
+    let pending_rumble = shared_state
+        .lock()
+        .ok()
+        .and_then(|s| s.pending_rumble.clone());
+    match pending_rumble {
+        Some(req) if Instant::now() >= req.until => {
+            if let Ok(mut s) = shared_state.lock() {
+                if s.pending_rumble.as_ref().map(|r| r.until) == Some(req.until) {
+                    s.pending_rumble = None;
+                }
+            }
+            *ipc_rumble_until = None;
+        }
+        Some(req) => {
+            if *ipc_rumble_until != Some(req.until) {
+                mixer.set_ipc(
+                    platform::RumbleCommand {
+                        left: (req.left as u16) << 8,
+                        right: (req.right as u16) << 8,
+                        left_trigger: (req.left_trigger as u16) << 8,
+                        right_trigger: (req.right_trigger as u16) << 8,
+                    },
+                    req.until,
+                );
+                *ipc_rumble_until = Some(req.until);
+            }
+        }
+        None => {
+            *ipc_rumble_until = None;
+        }
+    }
+}
+
+fn publish_metrics(
+    shared_state: &Arc<Mutex<SharedState>>,
+    metrics: &mut platform::linux::LatencyMetrics,
+) {
+    let (hz, p50, p95, max) = metrics.snapshot_and_reset();
+    tracing::info!(
+        frames_hz = hz,
+        p50_us = p50,
+        p95_us = p95,
+        max_us = max,
+        "латентность: read→send"
+    );
+    if let Ok(mut s) = shared_state.lock() {
+        s.frames_hz = hz;
+        s.latency_p50_us = p50;
+        s.latency_p95_us = p95;
+        s.latency_max_us = max;
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn engine_from_shared(shared_state: &Arc<Mutex<SharedState>>) -> (Engine, Option<String>) {
     let pending = shared_state
         .lock()
@@ -586,6 +982,15 @@ fn apply_pending_profile(
 #[cfg(not(target_os = "linux"))]
 fn run_session(
     _path: &str,
+    _shutdown: &AtomicBool,
+    _shared_state: &Arc<Mutex<SharedState>>,
+) -> anyhow::Result<()> {
+    anyhow::bail!("демон пока реализован только для Linux")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_xinput_session(
+    _path: &std::path::Path,
     _shutdown: &AtomicBool,
     _shared_state: &Arc<Mutex<SharedState>>,
 ) -> anyhow::Result<()> {
