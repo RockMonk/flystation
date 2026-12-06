@@ -289,20 +289,45 @@ fn is_excluded_mouse_name(name: &str) -> bool {
     lower.contains("flystation") || lower.contains("flydigi")
 }
 
-/// Физическая мышь для mouse→stick: первое evdev-устройство с REL_X/REL_Y
-/// и BTN_LEFT, кроме нашей виртуальной мыши и интерфейсов пада. Открывается
-/// без grab: чтение из evdev не отбирает события у других читателей.
+/// Тачпад/трекпад источником mouse→stick быть не должен: у него есть
+/// REL_X/REL_Y и BTN_LEFT, и раньше он мог выиграть перебор первым.
+fn is_touchpad_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("touchpad") || lower.contains("trackpad")
+}
+
+/// Оценка кандидата в физические мыши для mouse→stick (P1): None —
+/// не кандидат (наша виртуальная мышь, интерфейс пада, тачпад),
+/// иначе очки: настоящая мышь (нет абсолютных осей, «mouse» в имени)
+/// выигрывает у безымянных приёмников и прочих REL-устройств.
+fn physical_mouse_score(name: &str, has_abs_axes: bool) -> Option<i32> {
+    if is_excluded_mouse_name(name) || is_touchpad_name(name) {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    let mut score = 0;
+    if !has_abs_axes {
+        score += 1;
+    }
+    if lower.contains("mouse") {
+        score += 2;
+    }
+    Some(score)
+}
+
+/// Физическая мышь для mouse→stick: лучшее по оценке evdev-устройство
+/// с REL_X/REL_Y и BTN_LEFT, кроме нашей виртуальной мыши, интерфейсов
+/// пада и тачпадов. Открывается без grab: чтение из evdev не отбирает
+/// события у других читателей.
 pub struct LinuxPhysicalMouse {
     dev: evdev::Device,
 }
 
 impl LinuxPhysicalMouse {
     pub fn new() -> std::io::Result<Self> {
+        let mut best: Option<(i32, evdev::Device, String)> = None;
         for (_, dev) in evdev::enumerate() {
             let name = dev.name().unwrap_or("").to_string();
-            if is_excluded_mouse_name(&name) {
-                continue;
-            }
             let has_rel = dev
                 .supported_relative_axes()
                 .map(|axes| {
@@ -313,16 +338,31 @@ impl LinuxPhysicalMouse {
                 .supported_keys()
                 .map(|keys| keys.contains(KeyCode::BTN_LEFT))
                 .unwrap_or(false);
-            if has_rel && has_btn {
-                dev.set_nonblocking(true)?;
-                tracing::info!(name = %name, "физическая мышь открыта для mouse->stick");
-                return Ok(Self { dev });
+            if !has_rel || !has_btn {
+                continue;
+            }
+            let has_abs = dev
+                .supported_absolute_axes()
+                .map(|axes| {
+                    axes.contains(AbsoluteAxisCode::ABS_X) || axes.contains(AbsoluteAxisCode::ABS_Y)
+                })
+                .unwrap_or(false);
+            let Some(score) = physical_mouse_score(&name, has_abs) else {
+                continue;
+            };
+            if best.as_ref().map(|(s, _, _)| score > *s).unwrap_or(true) {
+                best = Some((score, dev, name));
             }
         }
-        Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "физическая мышь не найдена",
-        ))
+        let Some((_, dev, name)) = best else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "физическая мышь не найдена",
+            ));
+        };
+        dev.set_nonblocking(true)?;
+        tracing::info!(name = %name, "физическая мышь открыта для mouse->stick");
+        Ok(Self { dev })
     }
 }
 
@@ -1121,6 +1161,22 @@ mod tests {
         // Реальная мышь проходит (регистр не важен).
         assert!(!is_excluded_mouse_name("MCHOSE A7 V2 Ultra"));
         assert!(!is_excluded_mouse_name("Logitech USB Optical Mouse"));
+    }
+
+    #[test]
+    fn physical_mouse_score_skips_touchpads_and_prefers_real_mice() {
+        // Тачпад — не кандидат, даже с BTN_LEFT и REL-осями.
+        assert_eq!(physical_mouse_score("ELAN Touchpad", true), None);
+        assert_eq!(physical_mouse_score("Synaptics TrackPad", true), None);
+        // Наша виртуальная мышь и интерфейс пада — тоже мимо.
+        assert_eq!(
+            physical_mouse_score("FlyStation Virtual Mouse", false),
+            None
+        );
+        // Настоящая мышь без абсолютных осей выигрывает у приёмника с ABS.
+        let mouse = physical_mouse_score("Logitech USB Optical Mouse", false).unwrap();
+        let receiver = physical_mouse_score("USB Receiver", true).unwrap();
+        assert!(mouse > receiver);
     }
 
     #[test]

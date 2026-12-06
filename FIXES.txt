@@ -1461,3 +1461,26 @@ V4P, затем Switch Pro), по выбору пользователя.
   - cargo fmt --all — применён; cargo clippy --workspace --all-targets -- -D warnings — OK.
   - cargo test --workspace — 221 passed, 0 failed (flydigi-proto 32, flystation-ipc 7, flystation-ui 74, flystationd 10, input-engine 78, platform 19, vdev 1).
   - cargo build --release — OK; сервис перезапущен на новой сборке, статус проверен через flystation-cli status.
+
+2026-12-06 — Аудит P1, этап 2
+Файлы:
+  - Cargo.lock
+  - crates/flystation-ipc/src/lib.rs
+  - crates/flystation-ui/src/app.rs, draft.rs, macro_recorder.rs, pages/rumble.rs
+  - crates/flystationd/Cargo.toml, src/ipc.rs
+  - crates/input-engine/src/combos.rs
+  - crates/platform/src/linux.rs
+  - FIXES.txt
+Изменения:
+  - Запись макросов: нейтральный первый снимок (стики в 0, 0) больше не даёт лишних Stick-шагов в начале каждой записи; ожидания тестов analog_samples_become_stick_and_trigger_steps и analog_and_buttons_interleave_with_pauses обновлены.
+  - Единые лимиты комбо: MAX_COMBO_REPEAT = 1000 и MAX_COMBO_PAUSE_MS = 60000 вынесены в input-engine/src/combos.rs и используются в Combo::validate, UI (ручной ввод и слайдеры) и рекордере макросов вместо разрозненных литералов.
+  - ComboPlayer::update больше не клонирует шаг целиком: совпадение идёт по ссылке, клонируются только строковые коды событий.
+  - Черновик профиля: undo/redo переведены на VecDeque (pop_front вместо remove(0)), правка делает один клон профиля вместо двух — старый current переезжает в undo через mem::replace.
+  - Виброотклик в XInput: подписи ползунков LT/RT прямо указывают отображение на моторы — «Левый триггер LT → левый мотор», «Правый триггер RT → правый мотор».
+  - IPC демона: read_line_capped теперь проверяет лимит и на завершающем отрезке с переводом строки и возвращает ошибку на невалидном UTF-8 вместо тихого None; добавлен лимит одновременных соединений MAX_CONNECTIONS = 16; peer-проверка соединения — SO_PEERCRED через libc (UnixStream::peer_cred нестабилен на stable), соединение от чужого uid отклоняется.
+  - Общий лимит запроса: MAX_REQUEST_BYTES = 256 * 1024 вынесен в flystation-ipc, демон использует его в read_line_capped, клиент проверяет размер закодированного запроса до отправки и отклоняет слишком большой профиль с понятной ошибкой.
+  - Выбор физической мыши для mouse→stick: тачпады и трекпады исключены из кандидатов, среди остальных побеждает лучшая оценка (настоящая мышь без абсолютных осей и с «mouse» в имени выигрывает у безымянных приёмников); добавлен тест physical_mouse_score_skips_touchpads_and_prefers_real_mice.
+Проверка:
+  - cargo fmt --all — применён; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo test --workspace — 222 passed, 0 failed (flydigi-proto 32, flystation-ipc 7, flystation-ui 74, flystationd 10, input-engine 78, platform 20, vdev 1).
+  - cargo build --release — OK; сервис перезапущен на новой сборке: pid=527275, устройство на момент проверки не подключено, демон в цикле ожидания и подхватит геймпад при включении.

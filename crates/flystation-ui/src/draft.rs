@@ -4,6 +4,7 @@
 //! Undo/redo — снапшотами Profile, не меньше 20 шагов.
 
 use input_engine::profile::Profile;
+use std::collections::VecDeque;
 
 pub const MAX_UNDO_STEPS: usize = 50;
 
@@ -11,8 +12,8 @@ pub const MAX_UNDO_STEPS: usize = 50;
 pub struct ProfileDraft {
     baseline: Profile,
     current: Profile,
-    undo: Vec<Profile>,
-    redo: Vec<Profile>,
+    undo: VecDeque<Profile>,
+    redo: VecDeque<Profile>,
 }
 
 impl ProfileDraft {
@@ -20,8 +21,8 @@ impl ProfileDraft {
         Self {
             baseline: profile.clone(),
             current: profile,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            undo: VecDeque::new(),
+            redo: VecDeque::new(),
         }
     }
 
@@ -53,29 +54,31 @@ impl ProfileDraft {
         if next == self.current {
             return;
         }
-        self.push_undo(self.current.clone());
+        // Один клон на правку (в edit), а не два: старый current
+        // переезжает в undo через mem::replace без копирования (P1).
+        let old = std::mem::replace(&mut self.current, next);
+        self.push_undo(old);
         self.redo.clear();
-        self.current = next;
     }
 
     fn push_undo(&mut self, snapshot: Profile) {
-        self.undo.push(snapshot);
+        self.undo.push_back(snapshot);
         if self.undo.len() > MAX_UNDO_STEPS {
-            self.undo.remove(0);
+            self.undo.pop_front();
         }
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(prev) = self.undo.pop() else {
+        let Some(prev) = self.undo.pop_back() else {
             return false;
         };
         let cur = std::mem::replace(&mut self.current, prev);
-        self.redo.push(cur);
+        self.redo.push_back(cur);
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(next) = self.redo.pop() else {
+        let Some(next) = self.redo.pop_back() else {
             return false;
         };
         let cur = std::mem::replace(&mut self.current, next);

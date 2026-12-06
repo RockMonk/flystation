@@ -74,7 +74,7 @@ pub fn events_to_steps(events: &[InputEvent]) -> Vec<ComboStep> {
             let gap = e.timestamp_ms.saturating_sub(prev);
             if gap > 0 {
                 steps.push(ComboStep::Pause {
-                    ms: gap.min(60_000),
+                    ms: gap.min(input_engine::combos::MAX_COMBO_PAUSE_MS),
                 });
             }
         }
@@ -102,14 +102,18 @@ pub fn events_to_steps(events: &[InputEvent]) -> Vec<ComboStep> {
     steps
 }
 
-/// Шаги аналога: только изменившиеся оси (первый снимок — все).
+/// Шаги аналога: только изменившиеся оси; первый снимок в нейтрали
+/// (стик в 0, 0) шага не даёт — иначе каждая запись начиналась бы
+/// с двух лишних Stick-шагов.
 fn push_analog_steps(sample: AnalogSample, prev: Option<AnalogSample>, steps: &mut Vec<ComboStep>) {
+    // Первый снимок в нейтрали (0, 0) шагов не даёт: иначе каждая
+    // запись начиналась бы с двух лишних Stick-шагов (P1).
     let left_changed = match prev {
-        None => true,
+        None => sample.lx != 0 || sample.ly != 0,
         Some(p) => p.lx != sample.lx || p.ly != sample.ly,
     };
     let right_changed = match prev {
-        None => true,
+        None => sample.rx != 0 || sample.ry != 0,
         Some(p) => p.rx != sample.rx || p.ry != sample.ry,
     };
     let lt_changed = match prev {
@@ -297,7 +301,9 @@ mod tests {
             analog_ev(2, 1020, sample(12000, -5000, 0, 0, 0, 128)),
             analog_ev(3, 1040, sample(12000, -5000, 0, 0, 0, 200)),
         ]);
-        // Первый снимок: оба стика + правый триггер; далее только изменения.
+        // Первый снимок: только ненейтральные оси (левый стик) + правый
+        // триггер; нейтральный правый стик (0, 0) шага не даёт.
+        // Далее — только изменения.
         assert_eq!(
             steps,
             vec![
@@ -305,11 +311,6 @@ mod tests {
                     side: Side::Left,
                     x: 10000,
                     y: -5000
-                },
-                ComboStep::Stick {
-                    side: Side::Right,
-                    x: 0,
-                    y: 0
                 },
                 ComboStep::Trigger {
                     side: Side::Right,
@@ -342,11 +343,6 @@ mod tests {
             vec![
                 ComboStep::PressButton { code: "A".into() },
                 ComboStep::Pause { ms: 50 },
-                ComboStep::Stick {
-                    side: Side::Left,
-                    x: 0,
-                    y: 0
-                },
                 ComboStep::Stick {
                     side: Side::Right,
                     x: 8000,

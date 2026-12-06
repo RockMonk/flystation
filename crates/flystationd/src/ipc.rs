@@ -5,15 +5,22 @@
 use flystation_ipc::{DaemonStatus, DeviceInfo, InputEvent, MotionSettings, Request, Response};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Максимальный размер одного IPC-запроса: TOML профиля с записанным
 /// макросом (до ~4000 шагов) помещается с запасом; защита от
 /// неограниченной аллокации (аудит P3).
-const MAX_REQUEST_BYTES: usize = 256 * 1024;
+/// Лимит размера запроса — общий с клиентами, из flystation-ipc (P1).
+const MAX_REQUEST_BYTES: usize = flystation_ipc::MAX_REQUEST_BYTES;
+
+/// Максимум одновременных IPC-соединений: лишние отклоняются сразу,
+/// чтобы локальный процесс не мог исчерпать потоки демона (аудит P1).
+const MAX_CONNECTIONS: usize = 16;
 
 /// Кольцевой буфер событий кнопок для записи макросов: ~4096 переходов
 /// (минуты активной игры). UI опрашивает буфер каждые 100 мс во время
@@ -91,13 +98,23 @@ fn read_line_capped(
     loop {
         let buf = reader.fill_buf()?;
         if buf.is_empty() {
-            return Ok(if out.is_empty() {
-                None
-            } else {
-                String::from_utf8(out).ok()
+            if out.is_empty() {
+                return Ok(None);
+            }
+            return String::from_utf8(out).map(Some).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "IPC-запрос не является валидным UTF-8",
+                )
             });
         }
         if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+            if out.len() + pos > cap {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "IPC-запрос слишком длинный",
+                ));
+            }
             out.extend_from_slice(&buf[..pos]);
             reader.consume(pos + 1);
             break;
@@ -112,7 +129,12 @@ fn read_line_capped(
         let n = buf.len();
         reader.consume(n);
     }
-    Ok(String::from_utf8(out).ok())
+    String::from_utf8(out).map(Some).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "IPC-запрос не является валидным UTF-8",
+        )
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -180,6 +202,7 @@ pub struct IpcServer {
     listener: UnixListener,
     state: Arc<Mutex<SharedState>>,
     started: Instant,
+    active_connections: AtomicUsize,
 }
 
 impl IpcServer {
@@ -196,6 +219,7 @@ impl IpcServer {
             listener,
             state,
             started: Instant::now(),
+            active_connections: AtomicUsize::new(0),
         })
     }
 
@@ -216,8 +240,16 @@ impl IpcServer {
         loop {
             match self.listener.accept() {
                 Ok((stream, _)) => {
+                    if self.active_connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                        self.active_connections.fetch_sub(1, Ordering::SeqCst);
+                        tracing::warn!("IPC: лимит соединений достигнут, соединение отклонено");
+                        continue;
+                    }
                     let server = self.clone();
-                    std::thread::spawn(move || server.handle(stream));
+                    std::thread::spawn(move || {
+                        server.handle(stream);
+                        server.active_connections.fetch_sub(1, Ordering::SeqCst);
+                    });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) => {
@@ -229,6 +261,40 @@ impl IpcServer {
     }
 
     fn handle(&self, mut stream: UnixStream) {
+        // P1: проверяем peer credentials сокета — чужой uid не наш клиент.
+        // `UnixStream::peer_cred` на stable недоступен, читаем SO_PEERCRED
+        // напрямую через libc. Сокет и так лежит в XDG_RUNTIME_DIR (0700),
+        // это второй рубеж.
+        {
+            use std::os::fd::AsRawFd;
+            let mut cred = libc::ucred {
+                pid: 0,
+                uid: 0,
+                gid: 0,
+            };
+            let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+            let rc = unsafe {
+                libc::getsockopt(
+                    stream.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_PEERCRED,
+                    &mut cred as *mut libc::ucred as *mut libc::c_void,
+                    &mut len,
+                )
+            };
+            if rc == 0 {
+                let own_uid = std::fs::metadata(flystation_ipc::socket_path())
+                    .map(|m| m.uid())
+                    .unwrap_or(cred.uid);
+                if cred.uid != own_uid {
+                    tracing::warn!(
+                        uid = cred.uid,
+                        "IPC: отклонено соединение от чужого пользователя"
+                    );
+                    return;
+                }
+            }
+        }
         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
         let mut reader = match stream.try_clone() {

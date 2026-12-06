@@ -21,6 +21,10 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
 
 pub const PROTOCOL_VERSION: u16 = 1;
+/// Максимальный размер одного IPC-запроса в байтах (P1): общий лимит
+/// для демона (read_line_capped) и клиентов (проверка перед отправкой),
+/// чтобы обе стороны не расходились в цифрах.
+pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
 pub const SOCKET_FILE_NAME: &str = "flystation.sock";
 pub const LOCK_FILE_NAME: &str = "flystation.lock";
 
@@ -613,6 +617,15 @@ pub fn request_at(path: &Path, request: &Request, timeout: Duration) -> io::Resu
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     let payload = encode_request(request).map_err(io::Error::other)?;
+    if payload.len() > MAX_REQUEST_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "IPC-запрос превышает лимит {MAX_REQUEST_BYTES} байт ({} байт): профиль слишком большой",
+                payload.len()
+            ),
+        ));
+    }
     stream.write_all(payload.as_bytes())?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
