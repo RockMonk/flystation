@@ -3459,6 +3459,24 @@ fn draft_sidebar_controls(state: &FlyStation) -> Element<'_, Message> {
         .into()
 }
 
+/// Статус сервиса под кнопками черновика в сайдбаре: только
+/// индикация состояния, управление сервисом — в «Настройках».
+fn service_status_sidebar(state: &FlyStation) -> Element<'_, Message> {
+    let running = state.status.is_some();
+    let label = if state.service_busy || state.daemon_starting {
+        "Сервис: выполняется…"
+    } else if running && state.service_installed {
+        "Сервис: работает · в автозапуске"
+    } else if running {
+        "Сервис: работает"
+    } else if state.service_installed {
+        "Сервис: остановлен · в автозапуске"
+    } else {
+        "Сервис: остановлен"
+    };
+    text(label).size(11).style(theme::muted_style).into()
+}
+
 /// Сайдбар: карточка устройства и 5 разделов.
 fn sidebar(state: &FlyStation) -> Element<'_, Message> {
     let battery = state
@@ -3507,7 +3525,8 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
     .style(theme::card_style)
     .padding(10)
     .width(Length::Fill);
-    // Блок сервиса из сайдбара убран: управление сервисом — в «Настройках».
+    // В сайдбаре — только статус сервиса под кнопками черновика;
+    // управление сервисом — в «Настройках».
     let nav = column![
         text("FlyStation").size(22).style(theme::accent_style),
         device_card,
@@ -3537,6 +3556,7 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
         ),
         vertical_space().height(Length::Fill),
         draft_sidebar_controls(state),
+        service_status_sidebar(state),
     ]
     .spacing(6)
     .padding(14)
