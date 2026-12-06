@@ -153,6 +153,8 @@ pub enum DeviceConfigOp {
 pub struct SharedState {
     pub device_connected: bool,
     pub device_path: Option<String>,
+    /// Тип подключённого устройства: "flydigi-v1" или "xinput".
+    pub device_kind: String,
     pub frames_hz: u64,
     pub latency_p50_us: u64,
     pub latency_p95_us: u64,
@@ -547,6 +549,10 @@ impl IpcServer {
             uptime_ms: self.started.elapsed().as_millis() as u64,
             device_connected: s.as_ref().map(|v| v.device_connected).unwrap_or(false),
             device_path: s.as_ref().and_then(|v| v.device_path.clone()),
+            device_kind: s
+                .as_ref()
+                .map(|v| v.device_kind.clone())
+                .unwrap_or_default(),
             frames_hz: s.as_ref().map(|v| v.frames_hz).unwrap_or(0),
             latency_p50_us: s.as_ref().map(|v| v.latency_p50_us).unwrap_or(0),
             latency_p95_us: s.as_ref().map(|v| v.latency_p95_us).unwrap_or(0),

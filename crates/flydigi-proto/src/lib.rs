@@ -9,6 +9,7 @@ pub mod driver;
 pub mod error;
 pub mod state;
 pub mod v1;
+pub mod xinput;
 
 pub use error::Error;
 pub use state::{remap_stick, Buttons, DeviceState, Hat};

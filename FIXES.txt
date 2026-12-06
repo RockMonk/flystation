@@ -1305,3 +1305,44 @@ V4P, затем Switch Pro), по выбору пользователя.
     — OK; симлинки ~/.local/bin подхватят новые бинарники.
   - Живой прогон с пользователем: запись движения стиков/триггеров в макрос
     и его воспроизведение, ручная правка аналоговых шагов.
+
+2026-12-06 — Поддержка Vader 4 Pro в XInput-режиме (донгл, 045e:028e)
+Файлы:
+  - crates/flydigi-proto/src/xinput.rs (новый), lib.rs
+  - crates/platform/src/linux.rs
+  - crates/flystation-ipc/src/lib.rs
+  - crates/flystationd/src/ipc.rs, main.rs
+  - crates/flystation-ui/src/app.rs, widgets/pad_diagram.rs,
+    pages/{layout,combos,analog}.rs
+Изменения:
+  - Чистый парсер XInputState: кнопки/оси/hat по живой карте event5
+    (A/B/X/Y, LB/RB, BACK/START/GUIDE, LS/RS, стики -32768..32767,
+    LT/RT 0..255, hat -1..1); цифровых LT/RT, M1–M4, C/Z, gyro,
+    accel и батареи в этом режиме нет.
+  - platform::linux::XInputPad: поиск 045e:028e по evdev, grab,
+    начальный снимок get_key_state/get_abs_state, FF_RUMBLE через
+    evdev 0.13 (upload/update/play/stop, Drop стирает эффект).
+  - Демон: главный цикл выбирает V1 (hidraw) или XInput (evdev);
+    XInput-сессия переиспользует engine, виртуальный Xbox360-пад,
+    live-state, запись макросов, mute, слоты и RumbleMixer;
+    device-op/LED отклоняются как недоступные в XInput.
+  - IPC: DaemonStatus.device_kind («flydigi-v1»/«xinput», serde default)
+    проброшен через SharedState в UI.
+  - UI: Xbox-раскладка в XInput — схема пада без M1–M4 и C/Z (не
+    рисуются, не кликабельны, без бейджей), чип «Сзади (M1–M4)» скрыт;
+    M1–M4/C/Z убраны из инспектора, списка биндов, целей комбо,
+    шагов макросов и зон стиков; панель «Gyro и мышь» скрыта и не
+    грузится; страница «Подсветка» — заглушка о недоступности LED
+    и конфига в XInput, LED/конфиг не запрашиваются; сайдбар —
+    «Vader 4 Pro (XInput)», батарея — прочерк; тип устройства —
+    в диагностике.
+Проверка:
+  - cargo test --workspace — 219 passed, 0 failed (flydigi-proto 32,
+    flystation-ipc 7, flystation-ui 75, flystationd 10,
+    input-engine 76, platform 18, vdev 1, flystation-cli 0).
+  - cargo fmt --all — применён; cargo fmt --all -- --check — OK;
+    cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo build --release — OK (flystation-ui, flystationd,
+    flystation-cli).
+  - Живой прогон с пользователем: переключение пада в XInput через
+    донгл, статус/device_kind, live-пад, запись макроса, вибрация.

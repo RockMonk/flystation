@@ -23,7 +23,6 @@ use iced::widget::{
 };
 use iced::{Element, Length};
 use input_engine::analog::{AnalogZone, Curve};
-use input_engine::engine::ALL_BUTTONS;
 use input_engine::gyro::{GyroTarget, VirtualGyroSource};
 use input_engine::profile::Profile;
 
@@ -321,6 +320,7 @@ fn zone_mapping_row<'a>(
     zone_idx: usize,
     map_idx: usize,
     mapping: &'a str,
+    xinput: bool,
 ) -> Element<'a, AnalogMessage> {
     let (kind, code) = parse_zone_mapping(mapping);
     let kind_picker = pick_list(
@@ -342,10 +342,7 @@ fn zone_mapping_row<'a>(
             .into()
         }
         ZoneMappingKind::Button => {
-            let options = options_with_current(
-                ALL_BUTTONS.iter().map(|(n, _)| n.to_string()).collect(),
-                code,
-            );
+            let options = options_with_current(crate::pages::layout::button_names(xinput), code);
             pick_list(options, Some(code.to_string()), move |v| {
                 AnalogMessage::ZoneMappingTargetChanged(zone_idx, map_idx, v)
             })
@@ -387,6 +384,7 @@ pub fn control_editor<'a>(
     live: Option<&'a LiveState>,
     zones_open: bool,
     number_edit: Option<&'a NumberEdit>,
+    xinput: bool,
 ) -> Element<'a, AnalogMessage> {
     let mut col = column![text(control.label()).size(16)].spacing(10);
 
@@ -623,7 +621,7 @@ pub fn control_editor<'a>(
             );
             zones_col = zones_col.push(text("Маппинги").size(13));
             for (mi, mapping) in zone.mappings.iter().enumerate() {
-                zones_col = zones_col.push(zone_mapping_row(idx, mi, mapping));
+                zones_col = zones_col.push(zone_mapping_row(idx, mi, mapping, xinput));
             }
             let mut add_mapping = button(text("Добавить маппинг").size(12))
                 .style(theme::secondary_style)

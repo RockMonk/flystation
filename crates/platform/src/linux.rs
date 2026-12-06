@@ -10,9 +10,11 @@ use crate::{
 };
 use evdev::uinput::VirtualDevice;
 use evdev::{
-    AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, EventSummary, EventType, FFEffectCode,
-    FFEffectKind, InputEvent, InputId, KeyCode, RelativeAxisCode, UInputCode, UinputAbsSetup,
+    AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, EventSummary, EventType, FFEffect,
+    FFEffectCode, FFEffectData, FFEffectKind, FFReplay, FFTrigger, InputEvent, InputId, KeyCode,
+    RelativeAxisCode, UInputCode, UinputAbsSetup,
 };
+use flydigi_proto::xinput::{self, XInputState};
 use flydigi_proto::{Buttons, DeviceState, Hat};
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
@@ -358,6 +360,186 @@ impl PhysicalMouse for LinuxPhysicalMouse {
             total.1 = total.1.saturating_add(dy);
         }
         Ok(total)
+    }
+}
+
+/// Найти evdev-устройство Vader 4 Pro в XInput-режиме (045e:028e).
+/// Наш виртуальный пад имеет другой VID/PID и сюда не попадает.
+pub fn find_xinput_path() -> Option<std::path::PathBuf> {
+    evdev::enumerate().find_map(|(path, dev)| {
+        let id = dev.input_id();
+        if !xinput::is_xinput(id.vendor(), id.product()) {
+            return None;
+        }
+        let has_buttons = dev
+            .supported_keys()
+            .map(|keys| keys.contains(KeyCode::BTN_SOUTH) && keys.contains(KeyCode::BTN_MODE))
+            .unwrap_or(false);
+        let has_axes = dev
+            .supported_absolute_axes()
+            .map(|axes| {
+                axes.contains(AbsoluteAxisCode::ABS_X) && axes.contains(AbsoluteAxisCode::ABS_HAT0X)
+            })
+            .unwrap_or(false);
+        (has_buttons && has_axes).then_some(path)
+    })
+}
+
+/// Физический XInput-пад через evdev/xpad: grab скрывает его от игр,
+/// события складываются в DeviceState чистым парсером flydigi-proto.
+pub struct XInputPad {
+    dev: evdev::Device,
+    state: XInputState,
+    grabbed: bool,
+    ff_effect: Option<FFEffect>,
+    last_rumble: RumbleCommand,
+}
+
+impl XInputPad {
+    pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
+        let mut dev = evdev::Device::open(path)?;
+        dev.set_nonblocking(true)?;
+        let grabbed = match dev.grab() {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(error = %e, path = %path.display(), "evdev grab XInput не удался; физический пад останется виден играм");
+                false
+            }
+        };
+        let mut state = XInputState::new();
+        if let Ok(keys) = dev.get_key_state() {
+            for code in [
+                KeyCode::BTN_SOUTH,
+                KeyCode::BTN_EAST,
+                KeyCode::BTN_NORTH,
+                KeyCode::BTN_WEST,
+                KeyCode::BTN_TL,
+                KeyCode::BTN_TR,
+                KeyCode::BTN_SELECT,
+                KeyCode::BTN_START,
+                KeyCode::BTN_MODE,
+                KeyCode::BTN_THUMBL,
+                KeyCode::BTN_THUMBR,
+            ] {
+                if keys.contains(code) {
+                    state.apply(xinput::EV_KEY, code.0, 1);
+                }
+            }
+        }
+        if let Ok(abs) = dev.get_abs_state() {
+            for code in [
+                AbsoluteAxisCode::ABS_X,
+                AbsoluteAxisCode::ABS_Y,
+                AbsoluteAxisCode::ABS_Z,
+                AbsoluteAxisCode::ABS_RX,
+                AbsoluteAxisCode::ABS_RY,
+                AbsoluteAxisCode::ABS_RZ,
+                AbsoluteAxisCode::ABS_HAT0X,
+                AbsoluteAxisCode::ABS_HAT0Y,
+            ] {
+                state.apply(xinput::EV_ABS, code.0, abs[code.0 as usize].value);
+            }
+        }
+        tracing::info!(path = %path.display(), grabbed, "XInput-геймпад открыт через evdev");
+        Ok(Self {
+            dev,
+            state,
+            grabbed,
+            ff_effect: None,
+            last_rumble: RumbleCommand::STOP,
+        })
+    }
+
+    pub fn state(&self) -> DeviceState {
+        self.state.state()
+    }
+
+    /// Ждать события до timeout_ms и применить их к состоянию.
+    /// Ok(false) — таймаут без событий; отключение — BrokenPipe.
+    pub fn poll_timeout(&mut self, timeout_ms: u16) -> std::io::Result<bool> {
+        use nix::poll::{poll, PollFd, PollFlags};
+        let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(self.dev.as_raw_fd()) };
+        let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];
+        let n = poll(&mut fds, timeout_ms).map_err(|e| std::io::Error::other(e.to_string()))?;
+        if n == 0 {
+            return Ok(false);
+        }
+        if let Some(re) = fds[0].revents() {
+            if re.contains(PollFlags::POLLHUP) || re.contains(PollFlags::POLLERR) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "XInput evdev отключён (POLLHUP/POLLERR)",
+                ));
+            }
+        }
+        let mut changed = false;
+        loop {
+            let events: Vec<InputEvent> = match self.dev.fetch_events() {
+                Ok(it) => it.collect(),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e),
+            };
+            if events.is_empty() {
+                break;
+            }
+            for ev in events {
+                changed |= self.state.apply(ev.event_type().0, ev.code(), ev.value());
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Вибрация через evdev FF_RUMBLE. Триггерных моторов у XInput нет,
+    /// поэтому left_trigger/right_trigger игнорируются. Эффект
+    /// загружается один раз и переиспользуется через update().
+    pub fn set_rumble(&mut self, cmd: RumbleCommand) -> std::io::Result<()> {
+        if cmd == self.last_rumble {
+            return Ok(());
+        }
+        if cmd.left == 0 && cmd.right == 0 {
+            if let Some(effect) = self.ff_effect.as_mut() {
+                effect.stop()?;
+            }
+            self.last_rumble = cmd;
+            return Ok(());
+        }
+        let data = FFEffectData {
+            direction: 0,
+            trigger: FFTrigger {
+                button: 0,
+                interval: 0,
+            },
+            replay: FFReplay {
+                length: 0,
+                delay: 0,
+            },
+            kind: FFEffectKind::Rumble {
+                strong_magnitude: cmd.left,
+                weak_magnitude: cmd.right,
+            },
+        };
+        match self.ff_effect.as_mut() {
+            Some(effect) => effect.update(data)?,
+            None => self.ff_effect = Some(self.dev.upload_ff_effect(data)?),
+        }
+        if let Some(effect) = self.ff_effect.as_mut() {
+            effect.play(1)?;
+        }
+        self.last_rumble = cmd;
+        Ok(())
+    }
+}
+
+impl Drop for XInputPad {
+    fn drop(&mut self) {
+        if let Some(effect) = self.ff_effect.as_mut() {
+            let _ = effect.stop();
+        }
+        // FFEffect при drop сам стирает эффект (EVIOCRMFF).
+        self.ff_effect = None;
+        if self.grabbed {
+            let _ = self.dev.ungrab();
+        }
     }
 }
 

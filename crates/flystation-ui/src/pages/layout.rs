@@ -9,7 +9,7 @@ use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::theme;
 use crate::widgets::icon::{self, Icon, Tone};
 use crate::widgets::number_field::number_field;
-use crate::widgets::pad_diagram::PadView;
+use crate::widgets::pad_diagram::{is_xinput_hidden, PadView};
 use iced::widget::{button, column, container, pick_list, row, slider, text, text_input};
 use iced::{Element, Length};
 use input_engine::activators::ActivatorKind;
@@ -219,6 +219,15 @@ pub(crate) fn options_with_current(mut options: Vec<String>, current: &str) -> V
         options.push(current.to_string());
     }
     options
+}
+
+/// Имена кнопок пада для списков UI; в XInput отсутствуют M1–M4 и C/Z.
+pub fn button_names(xinput: bool) -> Vec<String> {
+    ALL_BUTTONS
+        .iter()
+        .filter(|(name, _)| !(xinput && is_xinput_hidden(name)))
+        .map(|(name, _)| name.to_string())
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -434,7 +443,7 @@ fn chip<'a>(label: String, active: bool, msg: LayoutMessage) -> Element<'a, Layo
 }
 
 /// Одна цель комбо: тип + цель из списка (+ значок мыши) + удаление.
-fn chord_target_row<'a>(i: usize, mapping: &'a str) -> Element<'a, LayoutMessage> {
+fn chord_target_row<'a>(i: usize, mapping: &'a str, xinput: bool) -> Element<'a, LayoutMessage> {
     let kind = ChordTargetKind::from_mapping(mapping);
     let code = input_engine::profile::parse_target(mapping)
         .map(|(_, c)| c)
@@ -458,10 +467,7 @@ fn chord_target_row<'a>(i: usize, mapping: &'a str) -> Element<'a, LayoutMessage
             .into()
         }
         ChordTargetKind::Button => {
-            let options = options_with_current(
-                ALL_BUTTONS.iter().map(|(n, _)| n.to_string()).collect(),
-                code,
-            );
+            let options = options_with_current(button_names(xinput), code);
             pick_list(options, Some(code.to_string()), move |v| {
                 LayoutMessage::ChordTargetChanged(i, v)
             })
@@ -561,6 +567,7 @@ pub fn button_inspector<'a>(
     capturing: bool,
     advanced_open: bool,
     number_edit: Option<&'a NumberEdit>,
+    xinput: bool,
 ) -> Element<'a, LayoutMessage> {
     let Some(name) = selected else {
         return column![
@@ -613,10 +620,8 @@ pub fn button_inspector<'a>(
         let target = action_target(action);
         match action {
             Action::Button { .. } | Action::Turbo { .. } | Action::Toggle { .. } => {
-                let options = options_with_current(
-                    ALL_BUTTONS.iter().map(|(n, _)| n.to_string()).collect(),
-                    short_button_name(&target),
-                );
+                let options =
+                    options_with_current(button_names(xinput), short_button_name(&target));
                 col = col.push(
                     row![
                         text("Кнопка пада").size(13),
@@ -703,7 +708,7 @@ pub fn button_inspector<'a>(
                         .style(theme::muted_style),
                 );
                 for (i, t) in targets.iter().enumerate() {
-                    col = col.push(chord_target_row(i, t));
+                    col = col.push(chord_target_row(i, t, xinput));
                 }
                 let mut add = button(text("Добавить цель").size(13))
                     .style(theme::secondary_style)
@@ -857,6 +862,7 @@ pub fn bindings_list<'a>(
     profile: &'a Profile,
     layer_name: &str,
     search: &'a str,
+    xinput: bool,
 ) -> Element<'a, LayoutMessage> {
     let layer = profile
         .layers
@@ -870,6 +876,9 @@ pub fn bindings_list<'a>(
     let query = search.to_lowercase();
     if let Some(layer) = layer {
         for (name, _) in ALL_BUTTONS {
+            if xinput && is_xinput_hidden(name) {
+                continue;
+            }
             let label = layer
                 .map
                 .get(name)
@@ -997,5 +1006,15 @@ mod tests {
         assert_eq!(key_label("KEY_LEFTSHIFT"), "Shift (левый)");
         assert_eq!(key_label("KEY_W"), "W");
         assert_eq!(key_label("KEY_UP"), "Стрелка вверх");
+    }
+
+    #[test]
+    fn xinput_button_names_hide_absent_buttons() {
+        let names = button_names(true);
+        assert!(!names
+            .iter()
+            .any(|n| matches!(n.as_str(), "M1" | "M2" | "M3" | "M4" | "C" | "Z")));
+        assert!(names.iter().any(|n| n == "A"));
+        assert_eq!(button_names(false).len(), ALL_BUTTONS.len());
     }
 }

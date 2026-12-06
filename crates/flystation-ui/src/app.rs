@@ -986,7 +986,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     tasks.push(daemon_task());
                 }
             }
-            if state.page == Page::Device && !state.device_busy {
+            if state.page == Page::Device && !state.device_busy && !is_xinput(state) {
                 if state.led_summary.is_none() {
                     tasks.push(led_task(false));
                 }
@@ -1018,12 +1018,18 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     if state.draft.is_none() && state.draft_error.is_none() {
                         tasks.push(profile_task());
                     }
-                    if state.motion.is_none() && state.motion_error.is_none() {
+                    if state.motion.is_none() && state.motion_error.is_none() && !is_xinput(state) {
                         tasks.push(motion_task());
                     }
                     Task::batch(tasks)
                 }
-                Page::Device => Task::batch([led_task(false), device_config_task(false)]),
+                Page::Device => {
+                    if is_xinput(state) {
+                        Task::none()
+                    } else {
+                        Task::batch([led_task(false), device_config_task(false)])
+                    }
+                }
                 Page::Settings => {
                     state.service_installed = service::is_installed();
                     if !state.app_settings_loaded {
@@ -1039,12 +1045,16 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             }
         }
         Message::SetPanel(panel) => {
-            state.mapping_panel = panel;
+            state.mapping_panel = if panel == MappingPanel::Gyro && is_xinput(state) {
+                MappingPanel::Button
+            } else {
+                panel
+            };
             state.layout_key_capture = false;
             state.combo_key_capture = None;
             state.combo_button_capture = None;
             state.number_edit = None;
-            if panel == MappingPanel::Gyro && state.motion.is_none() {
+            if panel == MappingPanel::Gyro && state.motion.is_none() && !is_xinput(state) {
                 state.motion_error = None;
                 return motion_task();
             }
@@ -2449,9 +2459,16 @@ fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<Message> {
     }
 }
 
+fn is_xinput(state: &FlyStation) -> bool {
+    state
+        .status
+        .as_ref()
+        .is_some_and(|s| s.device_kind == "xinput")
+}
+
 fn diagnostics_text(state: &FlyStation) -> String {
     let daemon = match &state.status {
-        Some(s) => format!("сервис: pid {}, версия {}, протокол {}, uptime {} мс\nустройство: {}\nпуть: {}\nкадры: {} Гц, p50/p95/max: {}/{}/{} мкс", s.pid, s.daemon_version, s.protocol_version, s.uptime_ms, if s.device_connected { "подключено" } else { "нет" }, s.device_path.as_deref().unwrap_or("-"), s.frames_hz, s.latency_p50_us, s.latency_p95_us, s.latency_max_us),
+        Some(s) => format!("сервис: pid {}, версия {}, протокол {}, uptime {} мс\nустройство: {}\nтип: {}\nпуть: {}\nкадры: {} Гц, p50/p95/max: {}/{}/{} мкс", s.pid, s.daemon_version, s.protocol_version, s.uptime_ms, if s.device_connected { "подключено" } else { "нет" }, if s.device_kind.is_empty() { "-" } else { s.device_kind.as_str() }, s.device_path.as_deref().unwrap_or("-"), s.frames_hz, s.latency_p50_us, s.latency_p95_us, s.latency_max_us),
         None => format!("сервис недоступен: {}", state.error.as_deref().unwrap_or("нет ответа")),
     };
     let draft_info = match &state.draft {
@@ -3196,6 +3213,11 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
                 .map(|i| format!("батарея: код {}", i.battery))
                 .unwrap_or_else(|| "батарея: —".to_string())
         });
+    let battery = if is_xinput(state) {
+        "батарея: —".to_string()
+    } else {
+        battery
+    };
     let connected = state
         .status
         .as_ref()
@@ -3203,7 +3225,12 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
         .unwrap_or(false);
     let device_card = container(
         column![
-            text("Vader 4 Pro").size(13),
+            text(if is_xinput(state) {
+                "Vader 4 Pro (XInput)"
+            } else {
+                "Vader 4 Pro"
+            })
+            .size(13),
             text(format!(
                 "{} · {battery}",
                 if connected {
@@ -3320,12 +3347,28 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
                 .collect()
         })
         .unwrap_or_default();
+    let xinput = is_xinput(state);
+    let pad_view = if xinput {
+        PadView::Top
+    } else {
+        state.layout_view
+    };
+    let selected = if xinput
+        && matches!(
+            state.layout_selected.as_deref(),
+            Some("M1" | "M2" | "M3" | "M4" | "C" | "Z")
+        ) {
+        None
+    } else {
+        state.layout_selected.clone()
+    };
     let diagram = PadDiagram {
         pressed,
-        selected: state.layout_selected.clone(),
-        view: state.layout_view,
+        selected: selected.clone(),
+        view: pad_view,
         mapped,
         live: state.live_state.as_ref().map(PadLive::from_live),
+        xinput,
         interactive: true,
     };
     // Пад занимает всё доступное место карточки и масштабируется
@@ -3336,54 +3379,68 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         .into();
     let pad_canvas = pad_canvas.map(|name| Message::Layout(LayoutMessage::SelectButton(name)));
 
-    let view_row = row![
-        app_chip(
-            "Сверху".to_string(),
-            state.layout_view == PadView::Top,
-            Message::Layout(LayoutMessage::SetView(PadView::Top)),
-        ),
-        app_chip(
-            "Сзади (M1–M4)".to_string(),
-            state.layout_view == PadView::Back,
-            Message::Layout(LayoutMessage::SetView(PadView::Back)),
-        ),
-        text("Нажмите кнопку на геймпаде — она подсветится")
-            .size(12)
-            .style(theme::muted_style),
-    ]
+    let mut view_row = row![app_chip(
+        "Сверху".to_string(),
+        pad_view == PadView::Top,
+        Message::Layout(LayoutMessage::SetView(PadView::Top)),
+    )]
     .spacing(6)
-    .align_y(Alignment::Center)
-    .wrap();
+    .align_y(Alignment::Center);
+    if !xinput {
+        view_row = view_row.push(app_chip(
+            "Сзади (M1–M4)".to_string(),
+            pad_view == PadView::Back,
+            Message::Layout(LayoutMessage::SetView(PadView::Back)),
+        ));
+    }
+    let view_row = view_row
+        .push(
+            text("Нажмите кнопку на геймпаде — она подсветится")
+                .size(12)
+                .style(theme::muted_style),
+        )
+        .wrap();
 
-    let panel_row = row![
+    let panel = match state.mapping_panel {
+        MappingPanel::Gyro if xinput => MappingPanel::Button,
+        MappingPanel::Button => MappingPanel::Button,
+        MappingPanel::Analog => MappingPanel::Analog,
+        MappingPanel::Gyro => MappingPanel::Gyro,
+        MappingPanel::Combos => MappingPanel::Combos,
+        MappingPanel::Bindings => MappingPanel::Bindings,
+    };
+    let mut panel_row = row![
         app_chip(
             "Кнопки".to_string(),
-            state.mapping_panel == MappingPanel::Button,
+            panel == MappingPanel::Button,
             Message::SetPanel(MappingPanel::Button),
         ),
         app_chip(
             "Стики и триггеры".to_string(),
-            state.mapping_panel == MappingPanel::Analog,
+            panel == MappingPanel::Analog,
             Message::SetPanel(MappingPanel::Analog),
         ),
-        app_chip(
-            "Gyro и мышь".to_string(),
-            state.mapping_panel == MappingPanel::Gyro,
-            Message::SetPanel(MappingPanel::Gyro),
-        ),
-        app_chip(
-            format!("Макросы ({})", profile.combos.len()),
-            state.mapping_panel == MappingPanel::Combos,
-            Message::SetPanel(MappingPanel::Combos),
-        ),
-        app_chip(
-            "Список биндов".to_string(),
-            state.mapping_panel == MappingPanel::Bindings,
-            Message::SetPanel(MappingPanel::Bindings),
-        ),
     ]
-    .spacing(6)
-    .wrap();
+    .spacing(6);
+    if !xinput {
+        panel_row = panel_row.push(app_chip(
+            "Gyro и мышь".to_string(),
+            panel == MappingPanel::Gyro,
+            Message::SetPanel(MappingPanel::Gyro),
+        ));
+    }
+    let panel_row = panel_row
+        .push(app_chip(
+            format!("Макросы ({})", profile.combos.len()),
+            panel == MappingPanel::Combos,
+            Message::SetPanel(MappingPanel::Combos),
+        ))
+        .push(app_chip(
+            "Список биндов".to_string(),
+            panel == MappingPanel::Bindings,
+            Message::SetPanel(MappingPanel::Bindings),
+        ))
+        .wrap();
 
     let left = column![
         layout::layer_strip(profile, &layer_name, &state.layout_new_layer).map(Message::Layout),
@@ -3411,14 +3468,24 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             event_count: rec.events.len(),
             recent: macro_recorder::recent_lines(&rec.events, rec.start_wall_ms, 8),
         });
-    let inspector_body: Element<'_, Message> = match state.mapping_panel {
+    let inspector_body: Element<'_, Message> = match panel {
         MappingPanel::Button => layout::button_inspector(
             profile,
-            state.layout_selected.as_deref(),
+            if xinput
+                && matches!(
+                    state.layout_selected.as_deref(),
+                    Some("M1" | "M2" | "M3" | "M4" | "C" | "Z")
+                )
+            {
+                None
+            } else {
+                state.layout_selected.as_deref()
+            },
             &layer_name,
             state.layout_key_capture,
             state.advanced_open,
             state.number_edit.as_ref(),
+            xinput,
         )
         .map(Message::Layout),
         MappingPanel::Analog => analog::control_editor(
@@ -3427,6 +3494,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             state.live_state.as_ref(),
             state.zones_open,
             state.number_edit.as_ref(),
+            xinput,
         )
         .map(Message::Analog),
         MappingPanel::Gyro => {
@@ -3472,10 +3540,12 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             state.combo_key_capture,
             state.combo_button_capture,
             state.number_edit.as_ref(),
+            xinput,
         )
         .map(Message::Combos),
         MappingPanel::Bindings => {
-            layout::bindings_list(profile, &layer_name, &state.layout_search).map(Message::Layout)
+            layout::bindings_list(profile, &layer_name, &state.layout_search, xinput)
+                .map(Message::Layout)
         }
     };
     let right = container(scrollable(inspector_body).height(Length::Fill))
@@ -3515,12 +3585,19 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
                 })
         })
         .unwrap_or_default();
+    let xinput = is_xinput(state);
+    let pad_view = if xinput {
+        PadView::Top
+    } else {
+        state.layout_view
+    };
     let diagram = PadDiagram {
         pressed,
         selected: None,
-        view: state.layout_view,
+        view: pad_view,
         mapped,
         live: state.live_state.as_ref().map(PadLive::from_live),
+        xinput,
         interactive: false,
     };
     let pad_canvas: Element<'_, String> = canvas::Canvas::new(diagram)
@@ -3528,21 +3605,21 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
         .height(Length::Fill)
         .into();
     let pad_canvas = pad_canvas.map(|name| Message::Layout(LayoutMessage::SelectButton(name)));
-    let view_row = row![
-        app_chip(
-            "Сверху".to_string(),
-            state.layout_view == PadView::Top,
-            Message::Layout(LayoutMessage::SetView(PadView::Top)),
-        ),
-        app_chip(
-            "Сзади (M1–M4)".to_string(),
-            state.layout_view == PadView::Back,
-            Message::Layout(LayoutMessage::SetView(PadView::Back)),
-        ),
-    ]
+    let mut view_row = row![app_chip(
+        "Сверху".to_string(),
+        pad_view == PadView::Top,
+        Message::Layout(LayoutMessage::SetView(PadView::Top)),
+    )]
     .spacing(6)
-    .align_y(Alignment::Center)
-    .wrap();
+    .align_y(Alignment::Center);
+    if !xinput {
+        view_row = view_row.push(app_chip(
+            "Сзади (M1–M4)".to_string(),
+            pad_view == PadView::Back,
+            Message::Layout(LayoutMessage::SetView(PadView::Back)),
+        ));
+    }
+    let view_row = view_row.wrap();
     let pad = column![view_row, pad_canvas]
         .spacing(10)
         .align_x(Alignment::Center)
@@ -3572,19 +3649,37 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
     let page_content: Element<'_, Message> = match state.page {
         Page::Overview => overview_view(state),
         Page::Mapping => mapping_view(state),
-        Page::Device => device::view(device::DeviceViewState {
-            led_summary: state.led_summary.as_deref(),
-            led_error: state.led_error.as_deref(),
-            device_summary: state.device_summary.as_deref(),
-            device_error: state.device_error.as_deref(),
-            color_text: &state.led_color_text,
-            led_rgb: state.led_rgb,
-            brightness: state.led_brightness,
-            speed: state.led_speed,
-            busy: state.device_busy,
-            number_edit: state.number_edit.as_ref(),
-        })
-        .map(Message::Device),
+        Page::Device => {
+            if is_xinput(state) {
+                container(
+                    column![
+                        text("Подсветка").size(16),
+                        text("В XInput-режиме подсветка и конфиг устройства недоступны: геймпад работает как Xbox 360 без HID-конфига Flydigi. Переключите геймпад в DInput, чтобы управлять LED.")
+                            .size(13)
+                            .style(theme::muted_style),
+                    ]
+                    .spacing(10),
+                )
+                .style(theme::card_style)
+                .padding(16)
+                .width(Length::Fill)
+                .into()
+            } else {
+                device::view(device::DeviceViewState {
+                    led_summary: state.led_summary.as_deref(),
+                    led_error: state.led_error.as_deref(),
+                    device_summary: state.device_summary.as_deref(),
+                    device_error: state.device_error.as_deref(),
+                    color_text: &state.led_color_text,
+                    led_rgb: state.led_rgb,
+                    brightness: state.led_brightness,
+                    speed: state.led_speed,
+                    busy: state.device_busy,
+                    number_edit: state.number_edit.as_ref(),
+                })
+                .map(Message::Device)
+            }
+        }
         Page::Settings => settings_page::view(
             &state.app_settings,
             diagnostics,
@@ -3774,11 +3869,23 @@ mod tests {
             uptime_ms: 0,
             device_connected: true,
             device_path: None,
+            device_kind: "flydigi-v1".into(),
             frames_hz: 0,
             latency_p50_us: 0,
             latency_p95_us: 0,
             latency_max_us: 0,
         }
+    }
+
+    #[test]
+    fn xinput_status_is_detected_by_device_kind() {
+        let mut state = FlyStation {
+            status: Some(connected_status()),
+            ..Default::default()
+        };
+        assert!(!is_xinput(&state));
+        state.status.as_mut().unwrap().device_kind = "xinput".into();
+        assert!(is_xinput(&state));
     }
 
     fn recording_state() -> FlyStation {
