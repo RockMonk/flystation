@@ -39,7 +39,7 @@ pub fn is_config_packet(report: &[u8], led: bool) -> bool {
     } else {
         CMD_READ_CONFIG
     };
-    report.len() >= 15 && report[0] == 0x04 && report[1] != 0xFE && report[15] == cmd
+    report.len() >= 16 && report[0] == 0x04 && report[1] != 0xFE && report[15] == cmd
 }
 
 /// Репорт — ACK пакета записи (эхо 234/231, номер пакета в байте 3).
@@ -49,7 +49,7 @@ pub fn write_ack(report: &[u8], led: bool) -> Option<u8> {
     } else {
         CMD_WRITE_CONFIG
     };
-    if report.len() >= 15 && report[0] == 0x04 && report[1] != 0xFE && report[15] == cmd {
+    if report.len() >= 16 && report[0] == 0x04 && report[1] != 0xFE && report[15] == cmd {
         Some(report[3])
     } else {
         None
@@ -84,7 +84,7 @@ impl ConfigReader {
             return false;
         }
         let idx = report[3] as usize;
-        if idx > self.total || idx != self.received {
+        if idx >= self.total || idx != self.received {
             return false;
         }
         let start = idx * PARCEL_LEN;
@@ -949,5 +949,41 @@ mod tests {
         assert_eq!(write_ack(&r, false), Some(7));
         r[1] = 0xFE;
         assert_eq!(write_ack(&r, false), None);
+    }
+
+    #[test]
+    fn config_packet_rejects_short_reports() {
+        // Регрессия (фаззинг 2026-12-07): is_config_packet/write_ack читают
+        // report[15], поэтому репорт короче 16 байт обязан отклоняться без паники.
+        let mut r = [0u8; 15];
+        r[0] = 0x04;
+        r[3] = 0;
+        assert!(!is_config_packet(&r, false));
+        assert!(!is_config_packet(&r, true));
+        assert_eq!(write_ack(&r, false), None);
+        assert_eq!(write_ack(&r, true), None);
+        let mut r16 = [0u8; 16];
+        r16[0] = 0x04;
+        r16[15] = CMD_READ_CONFIG;
+        assert!(is_config_packet(&r16, false));
+    }
+
+    #[test]
+    fn config_reader_rejects_index_equal_to_total() {
+        // Регрессия (фаззинг 2026-12-07): idx == total раньше проходил
+        // проверку idx > total и выходил за буфер (start = 52 * 10 при len 520).
+        for (led, total, cmd) in [
+            (false, CONFIG_PACKETS, CMD_READ_CONFIG),
+            (true, LED_PACKETS, CMD_READ_LED_CONFIG),
+        ] {
+            let mut reader = ConfigReader::new(led);
+            let mut r = [0u8; 32];
+            r[0] = 0x04;
+            r[3] = total as u8;
+            r[15] = cmd;
+            assert!(!reader.feed(&r, led));
+            assert!(!reader.is_finished());
+            assert!(!reader.feed(&[0x04; 15], led));
+        }
     }
 }

@@ -1,0 +1,106 @@
+//! Property-тесты парсеров (фаза 7).
+//! cargo-fuzz в системе не установлен, поэтому фаззинг делается через
+//! proptest: произвольные байты/события не должны паниковать, а инварианты
+//! парсеров должны держаться на любом входе.
+
+use flydigi_proto::config::{
+    parse_config, parse_led_config, serialize_config, serialize_led_config, ConfigReader,
+};
+use flydigi_proto::v1::{
+    is_info_response, parse_buttons, parse_device_info, parse_hat, parse_input, INPUT_MARKER,
+    REPORT_ID_INPUT,
+};
+use flydigi_proto::xinput::XInputState;
+use flydigi_proto::Buttons;
+use proptest::prelude::*;
+
+proptest! {
+    #[test]
+    fn parse_input_never_panics(data in prop::collection::vec(any::<u8>(), 0..=64)) {
+        let result = parse_input(&data);
+        let expected = data.len() >= 32 && data[0] == REPORT_ID_INPUT && data[1] == INPUT_MARKER;
+        assert_eq!(result.is_some(), expected);
+        if let Some(s) = result {
+            assert!(s.gyro.iter().all(|v| v.is_finite()));
+            assert!(s.accel.iter().all(|v| v.is_finite()));
+            assert!(s.buttons.contains(s.hat.buttons()));
+            if data[23] >= 128 {
+                assert!(s.buttons.contains(Buttons::LT_DIGITAL));
+            }
+            if data[24] >= 128 {
+                assert!(s.buttons.contains(Buttons::RT_DIGITAL));
+            }
+        }
+    }
+
+    #[test]
+    fn parse_buttons_hat_never_panic(data in prop::collection::vec(any::<u8>(), 11..=32)) {
+        let _ = parse_buttons(&data);
+        let _ = parse_hat(&data);
+    }
+
+    #[test]
+    fn device_info_never_panics(data in prop::collection::vec(any::<u8>(), 0..=32)) {
+        if is_info_response(&data) {
+            let info = parse_device_info(&data);
+            assert_eq!(info.device_type, data[3]);
+            assert_eq!(info.firmware, u16::from_le_bytes([data[9], data[10]]));
+        }
+    }
+
+    #[test]
+    fn xinput_events_never_panic_and_stay_clamped(
+        events in prop::collection::vec((any::<u16>(), any::<u16>(), any::<i32>()), 0..=32)
+    ) {
+        let mut state = XInputState::new();
+        for (ev_type, code, value) in events {
+            let _ = state.apply(ev_type, code, value);
+            let s = state.state();
+            assert_eq!(s.lt >= 128, s.buttons.contains(Buttons::LT_DIGITAL));
+            assert_eq!(s.rt >= 128, s.buttons.contains(Buttons::RT_DIGITAL));
+            let dpad = s.buttons & (Buttons::DPAD_UP | Buttons::DPAD_DOWN | Buttons::DPAD_LEFT | Buttons::DPAD_RIGHT);
+            assert_eq!(dpad, s.hat.buttons());
+        }
+    }
+
+    #[test]
+    fn parse_config_never_panics(data in prop::collection::vec(any::<u8>(), 0..=600)) {
+        match parse_config(&data) {
+            Ok(cfg) => {
+                assert!(data.len() >= 230);
+                assert_eq!(cfg.keys.len(), 32);
+                assert_eq!(serialize_config(&cfg).len(), data.len());
+            }
+            Err(_) => {
+                assert!(data.len() < 230 || data[0] > 1 || (data[0] == 0 && data[1] < 2));
+            }
+        }
+    }
+
+    #[test]
+    fn parse_led_config_never_panics(data in prop::collection::vec(any::<u8>(), 0..=600)) {
+        match parse_led_config(&data) {
+            Ok(cfg) => {
+                assert_eq!(cfg.units.len(), 150);
+                assert_eq!(serialize_led_config(&cfg).len(), 470);
+            }
+            Err(_) => {
+                assert!(data.len() < 470);
+            }
+        }
+    }
+
+    #[test]
+    fn config_reader_never_panics(
+        reports in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..=32), 0..=60),
+        led in any::<bool>()
+    ) {
+        let mut reader = ConfigReader::new(led);
+        for report in &reports {
+            let _ = reader.feed(report, led);
+            if reader.is_finished() {
+                assert!(reader.data().is_some());
+            }
+        }
+    }
+}

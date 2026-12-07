@@ -1532,3 +1532,20 @@ V4P, затем Switch Pro), по выбору пользователя.
   - cargo fmt --all — применён; cargo clippy --workspace --all-targets -- -D warnings — OK.
   - cargo test --workspace — 224 passed, 0 failed (flydigi-proto 32, flystation-ipc 7, flystation-ui 74, flystationd 10, input-engine 80, platform 20, vdev 1). По ходу работы один тест падал (wheel_zone_turbo: маркер «не начато» 0 совпадал с t=0, Turbo не переключался) — исправлен заменой маркера на u64::MAX.
   - cargo build --release — OK; сервис перезапущен на новой сборке: pid=76687, устройство=подключено [/dev/input/event8], 205 Гц, латентность p50=4мкс p95=10мкс max=15мкс.
+
+2026-12-07 — Фаза 7: фаззинг парсера и подготовка к упаковке
+Файлы:
+  - Cargo.lock
+  - crates/flydigi-proto/Cargo.toml
+  - crates/flydigi-proto/src/config.rs
+  - crates/flydigi-proto/tests/parser_fuzz.rs (новый)
+  - crates/flydigi-proto/tests/parser_fuzz.proptest-regressions (новый)
+  - crates/flystation-ui/src/service.rs
+  - FIXES.txt
+Изменения:
+  - Добавлены property-тесты парсеров на proptest (cargo-fuzz в системе не установлен): parse_input/parse_buttons/parse_hat, parse_device_info, XInputState::apply, parse_config/parse_led_config и ConfigReader не паникуют на произвольном входе и держат инварианты (конечность gyro/accel, hat ⊆ buttons, цифровые LT/RT при ходе >= 128, клампы XInput, dpad-флаги равны hat.buttons()).
+  - Фаззинг нашёл панику в config.rs: is_config_packet и write_ack проверяли len >= 15, но читали report[15] — исправлено на len >= 16; ConfigReader::feed принимал idx == total (проверка была idx > total) и выходил за буфер при start = total * 10 — исправлено на idx >= total. Добавлены регрессионные тесты config_packet_rejects_short_reports и config_reader_rejects_index_equal_to_total, сид падения сохранён в parser_fuzz.proptest-regressions.
+  - Установка сервиса из UI: unit теперь пишется с реальным путём демона (resolve_daemon_binary: сосед текущего exe, затем PATH) через render_unit_for/unit_content вместо жёсткого %h/.local/bin/flystationd в ExecStart — пакетная установка в /usr/bin и ручная в ~/.local/bin больше не конфликтуют; шаблон в contrib/systemd не менялся. Добавлен тест render_unit_for_replaces_local_path.
+Проверка:
+  - cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo test --workspace — 234 passed, 0 failed (flydigi-proto 34 + 7 property, flystation-ipc 7, flystation-ui 75, flystationd 10, input-engine 80, platform 20, vdev 1).
