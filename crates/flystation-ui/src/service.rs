@@ -110,18 +110,50 @@ async fn stop_running() -> Result<(), String> {
     Err("сервис не остановился за 3 с".into())
 }
 
+/// Найти бинарник демона для ExecStart: сосед текущего exe, затем PATH.
+/// None — бинарник не найден, unit остаётся с шаблоном %h/.local/bin.
+fn resolve_daemon_binary() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("flystationd"));
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            candidates.push(dir.join("flystationd"));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Подставить путь к демону в шаблон комплектного unit.
+pub fn render_unit_for(binary: &Path) -> String {
+    UNIT_FILE.replace("%h/.local/bin/flystationd", &binary.display().to_string())
+}
+
+/// Содержимое unit для записи: с реальным путём демона, если он найден,
+/// иначе шаблон. Так пакетная установка (/usr/bin/flystationd) и ручная
+/// (~/.local/bin/flystationd) не конфликтуют.
+pub fn unit_content() -> String {
+    resolve_daemon_binary()
+        .map(|p| render_unit_for(&p))
+        .unwrap_or_else(|| UNIT_FILE.to_string())
+}
+
 /// Установить unit в ~/.config/systemd/user, включить автозапуск и
 /// запустить. Работающий detached-процесс сначала останавливается,
 /// иначе второй экземпляр не поднимется (SingleInstance).
 pub async fn install() -> Result<String, String> {
     stop_running().await?;
-    blocking(|| {
+    let content = unit_content();
+    blocking(move || {
         let path = unit_path();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("не удалось создать {}: {e}", parent.display()))?;
         }
-        std::fs::write(&path, UNIT_FILE)
+        std::fs::write(&path, content)
             .map_err(|e| format!("не удалось записать {}: {e}", path.display()))?;
         systemctl(&["daemon-reload"])?;
         systemctl(&["enable", "--now", "flystationd"])?;
@@ -182,5 +214,13 @@ mod tests {
         assert!(UNIT_FILE.contains("ExecStart=%h/.local/bin/flystationd"));
         assert!(UNIT_FILE.contains("WantedBy=default.target"));
         assert!(UNIT_FILE.contains("Restart=on-failure"));
+    }
+
+    #[test]
+    fn render_unit_for_replaces_local_path() {
+        let rendered = render_unit_for(Path::new("/usr/bin/flystationd"));
+        assert!(rendered.contains("ExecStart=/usr/bin/flystationd"));
+        assert!(!rendered.contains("%h/.local/bin/flystationd"));
+        assert!(rendered.contains("WantedBy=default.target"));
     }
 }
