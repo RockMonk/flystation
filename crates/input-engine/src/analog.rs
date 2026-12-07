@@ -109,6 +109,18 @@ pub const MAX_ZONE_MAPPINGS: usize = 3;
 /// Зона стика/триггера: диапазон величины 0.0..=1.0 и её маппинги.
 /// Маппинг — строка вида `key:KEY_W`, `button:A` или `mouse:BTN_LEFT`;
 /// движок разбирает её при применении зоны.
+/// Направление отклонения стика для зоны: Any — любая (как раньше, только по величине).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneDirection {
+    #[default]
+    Any,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnalogZone {
     pub name: String,
@@ -116,12 +128,31 @@ pub struct AnalogZone {
     pub max: f32,
     #[serde(default)]
     pub mappings: Vec<String>,
+    /// Направление стика; для триггеров игнорируется.
+    #[serde(default)]
+    pub direction: ZoneDirection,
 }
 
 impl AnalogZone {
     pub fn contains(&self, magnitude: f32) -> bool {
         (magnitude >= self.min && magnitude < self.max)
             || (self.max >= 1.0 && magnitude >= self.min && magnitude <= 1.0)
+    }
+
+    /// Проверка с учётом направления: x/y — нормализованное отклонение
+    /// стика -1.0..=1.0 (вверх — y < 0, как в evdev). Для триггеров
+    /// направление всегда Any, поэтому вызов с (0, 0) тоже проходит.
+    pub fn contains_directional(&self, magnitude: f32, x: f32, y: f32) -> bool {
+        if !self.contains(magnitude) {
+            return false;
+        }
+        match self.direction {
+            ZoneDirection::Any => true,
+            ZoneDirection::Up => y < -0.2 && y.abs() >= x.abs(),
+            ZoneDirection::Down => y > 0.2 && y.abs() >= x.abs(),
+            ZoneDirection::Left => x < -0.2 && x.abs() >= y.abs(),
+            ZoneDirection::Right => x > 0.2 && x.abs() >= y.abs(),
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -154,6 +185,30 @@ impl AnalogZone {
                 }
             } else if let Some(btn) = m.strip_prefix("mouse:") {
                 if !vdev::is_supported_mouse_button(btn) {
+                    return Err(format!("неверный маппинг зоны {}: {m}", self.name));
+                }
+            } else if let Some(rest) = m.strip_prefix("turbo:") {
+                // Повтор по времени — только через Turbo-назначение:
+                // `turbo:<rate_hz 1..=50>:<key|button|mouse>:<код>`.
+                let Some((rate_s, inner)) = rest.split_once(':') else {
+                    return Err(format!("неверный маппинг зоны {}: {m}", self.name));
+                };
+                let Ok(rate) = rate_s.parse::<u32>() else {
+                    return Err(format!("неверный маппинг зоны {}: {m}", self.name));
+                };
+                if rate == 0 || rate > 50 {
+                    return Err(format!("неверный маппинг зоны {}: {m}", self.name));
+                }
+                let valid_inner = if let Some(code) = inner.strip_prefix("key:") {
+                    vdev::is_supported_key(code)
+                } else if let Some(code) = inner.strip_prefix("button:") {
+                    crate::engine::parse_button(code).is_some()
+                } else if let Some(btn) = inner.strip_prefix("mouse:") {
+                    vdev::is_supported_mouse_button(btn)
+                } else {
+                    false
+                };
+                if !valid_inner {
                     return Err(format!("неверный маппинг зоны {}: {m}", self.name));
                 }
             } else {
@@ -331,6 +386,7 @@ mod tests {
             min: 0.3,
             max: 0.8,
             mappings: vec!["key:KEY_W".into()],
+            direction: ZoneDirection::Any,
         };
         assert!(z.validate().is_ok());
         assert!(z.contains(0.3));
@@ -342,6 +398,7 @@ mod tests {
             min: 0.8,
             max: 1.0,
             mappings: vec![],
+            direction: ZoneDirection::Any,
         };
         assert!(full.contains(1.0));
         let mut bad = z.clone();

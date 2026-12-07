@@ -120,15 +120,45 @@ impl XInputState {
                     ABS_Y => self.state.ly = value.clamp(-32768, 32767) as i16,
                     ABS_RX => self.state.rx = value.clamp(-32768, 32767) as i16,
                     ABS_RY => self.state.ry = value.clamp(-32768, 32767) as i16,
-                    ABS_Z => self.state.lt = value.clamp(0, 255) as u8,
-                    ABS_RZ => self.state.rt = value.clamp(0, 255) as u8,
+                    ABS_Z => {
+                        self.state.lt = value.clamp(0, 255) as u8;
+                        // Цифровые LT/RT для маппинга: у XInput цифрового
+                        // триггера нет вовсе, синтезируем с середины хода.
+                        if self.state.lt >= 128 {
+                            self.state.buttons.insert(Buttons::LT_DIGITAL);
+                        } else {
+                            self.state.buttons.remove(Buttons::LT_DIGITAL);
+                        }
+                    }
+                    ABS_RZ => {
+                        self.state.rt = value.clamp(0, 255) as u8;
+                        if self.state.rt >= 128 {
+                            self.state.buttons.insert(Buttons::RT_DIGITAL);
+                        } else {
+                            self.state.buttons.remove(Buttons::RT_DIGITAL);
+                        }
+                    }
                     ABS_HAT0X => {
                         self.hat_x = value.clamp(-1, 1);
                         self.state.hat = hat_from_xy(self.hat_x, self.hat_y);
+                        self.state.buttons.remove(
+                            Buttons::DPAD_UP
+                                | Buttons::DPAD_DOWN
+                                | Buttons::DPAD_LEFT
+                                | Buttons::DPAD_RIGHT,
+                        );
+                        self.state.buttons.insert(self.state.hat.buttons());
                     }
                     ABS_HAT0Y => {
                         self.hat_y = value.clamp(-1, 1);
                         self.state.hat = hat_from_xy(self.hat_x, self.hat_y);
+                        self.state.buttons.remove(
+                            Buttons::DPAD_UP
+                                | Buttons::DPAD_DOWN
+                                | Buttons::DPAD_LEFT
+                                | Buttons::DPAD_RIGHT,
+                        );
+                        self.state.buttons.insert(self.state.hat.buttons());
                     }
                     _ => return false,
                 }

@@ -107,6 +107,10 @@ pub fn button_pos(name: &str, view: PadView) -> Option<(f32, f32, f32)> {
         (PadView::Top, "A") => (432.0, 184.0, 17.0),
         (PadView::Top, "C") => (472.0, 232.0, 12.0),
         (PadView::Top, "Z") => (498.0, 206.0, 12.0),
+        (PadView::Top, "DPAD_UP") => (DPAD_CENTER.0, DPAD_CENTER.1 - 15.0, 12.0),
+        (PadView::Top, "DPAD_DOWN") => (DPAD_CENTER.0, DPAD_CENTER.1 + 15.0, 12.0),
+        (PadView::Top, "DPAD_LEFT") => (DPAD_CENTER.0 - 15.0, DPAD_CENTER.1, 12.0),
+        (PadView::Top, "DPAD_RIGHT") => (DPAD_CENTER.0 + 15.0, DPAD_CENTER.1, 12.0),
         (PadView::Back, "M1") => (240.0, 185.0, 22.0),
         (PadView::Back, "M2") => (400.0, 185.0, 22.0),
         (PadView::Back, "M3") => (287.0, 242.0, 22.0),
@@ -322,7 +326,16 @@ impl canvas::Program<String> for PadDiagram {
             let rect = Path::rounded_rectangle(Point::new(rx, ry), Size::new(rw, rh), 8.0.into());
             let pressed = self.pressed.iter().any(|b| b == name);
             let hovered = state.as_deref() == Some(name);
-            let fill = if pressed {
+            let is_trigger = matches!(name, "LT" | "RT");
+            let trigger_v = if is_trigger {
+                self.live
+                    .as_ref()
+                    .map(|live| if name == "LT" { live.lt } else { live.rt })
+                    .unwrap_or(if pressed { 1.0 } else { 0.0 })
+            } else {
+                0.0
+            };
+            let fill = if pressed && !is_trigger {
                 accent
             } else if hovered {
                 theme::mix(cap, p.text, 0.08)
@@ -336,22 +349,28 @@ impl canvas::Program<String> for PadDiagram {
                     .with_color(cap_edge)
                     .with_width(1.5),
             );
-            // Живое заполнение триггера.
-            if matches!(name, "LT" | "RT") {
-                if let Some(live) = &self.live {
-                    let v = if name == "LT" { live.lt } else { live.rt };
-                    if v > 0.01 && !pressed {
-                        let fill_h = (rh - 6.0) * v.clamp(0.0, 1.0);
-                        let bar = Path::rounded_rectangle(
-                            Point::new(rx + 3.0, ry + rh - 3.0 - fill_h),
-                            Size::new(rw - 6.0, fill_h),
-                            4.0.into(),
-                        );
-                        frame.fill(&bar, theme::mix(cap, accent, 0.55));
-                    }
-                }
+            // Живое заполнение триггера: пропорционально ходу даже при
+            // цифровом нажатии. В DInput бит LT/RT ставится рано, и без
+            // этого триггер выглядел просто подсвеченным целиком.
+            if is_trigger && trigger_v > 0.01 {
+                let fill_h = (rh - 6.0) * trigger_v.clamp(0.0, 1.0);
+                let bar = Path::rounded_rectangle(
+                    Point::new(rx + 3.0, ry + rh - 3.0 - fill_h),
+                    Size::new(rw - 6.0, fill_h),
+                    4.0.into(),
+                );
+                let bar_color = if pressed {
+                    accent
+                } else {
+                    theme::mix(cap, accent, 0.55)
+                };
+                frame.fill(&bar, bar_color);
             }
-            let text_color = if pressed { on_accent } else { glyph };
+            let text_color = if pressed && (!is_trigger || trigger_v >= 0.5) {
+                on_accent
+            } else {
+                glyph
+            };
             frame.fill_text(label(name, rx + rw / 2.0, ry + rh / 2.0, 11.0, text_color));
             if self.selected.as_deref() == Some(name) {
                 frame.stroke(
@@ -496,20 +515,29 @@ impl PadDiagram {
             .map(|l| l.hat.to_lowercase())
             .unwrap_or_default();
         let arms = [
-            ("up", cx - 11.0, cy - 32.0, 22.0, 34.0),
-            ("down", cx - 11.0, cy - 2.0, 22.0, 34.0),
-            ("left", cx - 32.0, cy - 11.0, 34.0, 22.0),
-            ("right", cx - 2.0, cy - 11.0, 34.0, 22.0),
+            ("DPAD_UP", "up", cx - 11.0, cy - 32.0, 22.0, 34.0),
+            ("DPAD_DOWN", "down", cx - 11.0, cy - 2.0, 22.0, 34.0),
+            ("DPAD_LEFT", "left", cx - 32.0, cy - 11.0, 34.0, 22.0),
+            ("DPAD_RIGHT", "right", cx - 2.0, cy - 11.0, 34.0, 22.0),
         ];
-        for (dir, x, y, w, h) in arms {
+        for (name, dir, x, y, w, h) in arms {
             let rect = Path::rounded_rectangle(Point::new(x, y), Size::new(w, h), 6.0.into());
-            let active = hat.contains(dir);
-            frame.fill(&rect, if active { c.accent } else { c.cap });
+            let active = hat.contains(dir) || self.pressed.iter().any(|b| b == name);
+            let selected = self.selected.as_deref() == Some(name);
+            let hovered_arm = hovered.as_deref() == Some(name);
+            let fill = if active {
+                c.accent
+            } else if hovered_arm {
+                theme::mix(c.cap, c.text, 0.08)
+            } else {
+                c.cap
+            };
+            frame.fill(&rect, fill);
             frame.stroke(
                 &rect,
                 canvas::Stroke::default()
-                    .with_color(c.cap_edge)
-                    .with_width(1.5),
+                    .with_color(if selected { c.accent } else { c.cap_edge })
+                    .with_width(if selected { 2.5 } else { 1.5 }),
             );
         }
         let center_sq = Path::rounded_rectangle(

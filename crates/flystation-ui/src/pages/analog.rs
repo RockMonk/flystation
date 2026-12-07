@@ -22,8 +22,8 @@ use iced::widget::{
     text_input,
 };
 use iced::{Element, Length};
-use input_engine::analog::{AnalogZone, Curve};
-use input_engine::gyro::{GyroTarget, VirtualGyroSource};
+use input_engine::analog::{AnalogZone, Curve, ZoneDirection};
+use input_engine::gyro::{GyroActivationMode, GyroTarget, VirtualGyroSource};
 use input_engine::profile::Profile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -150,6 +150,7 @@ pub enum AnalogMessage {
     ZoneNameChanged(usize, String),
     ZoneMinChanged(usize, f32),
     ZoneMaxChanged(usize, f32),
+    ZoneDirectionChanged(usize, ZoneDirection),
     /// Структурный редактор маппингов зоны: тип + цель из списка.
     ZoneMappingKindChanged(usize, usize, ZoneMappingKind),
     ZoneMappingTargetChanged(usize, usize, String),
@@ -159,6 +160,7 @@ pub enum AnalogMessage {
     DeleteZone(usize),
     ToggleZones,
     GyroTarget(GyroTarget),
+    GyroActivationMode(GyroActivationMode),
     GyroActivationChanged(String),
     GyroActivationInvert(bool),
     GyroFullScaleChanged(f32),
@@ -619,6 +621,30 @@ pub fn control_editor<'a>(
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
             );
+            if control.is_stick() {
+                let mut dir_row = row![text("Направление").size(13)]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center);
+                for (dir, label) in [
+                    (ZoneDirection::Any, "любое"),
+                    (ZoneDirection::Up, "вверх"),
+                    (ZoneDirection::Down, "вниз"),
+                    (ZoneDirection::Left, "влево"),
+                    (ZoneDirection::Right, "вправо"),
+                ] {
+                    dir_row = dir_row.push(chip(
+                        label.to_string(),
+                        zone.direction == dir,
+                        AnalogMessage::ZoneDirectionChanged(idx, dir),
+                    ));
+                }
+                zones_col = zones_col.push(dir_row);
+            }
+            zones_col = zones_col.push(
+                text("Повтор по времени — только через Turbo-назначение маппинга зоны: Turbo включает и выключает цель с заданной частотой, пока стик удерживается в зоне.")
+                    .size(12)
+                    .style(theme::muted_style),
+            );
             zones_col = zones_col.push(text("Маппинги").size(13));
             for (mi, mapping) in zone.mappings.iter().enumerate() {
                 zones_col = zones_col.push(zone_mapping_row(idx, mi, mapping, xinput));
@@ -672,6 +698,26 @@ pub fn gyro_advanced<'a>(
         ));
     }
     col = col.push(target_row);
+    let mut mode_row = row![text("Режим").size(13).style(theme::muted_style)]
+        .spacing(6)
+        .align_y(iced::Alignment::Center);
+    for (mode, label) in [
+        (GyroActivationMode::Always, "всегда"),
+        (GyroActivationMode::Hold, "пока зажата"),
+        (GyroActivationMode::Toggle, "вкл/выкл нажатием"),
+    ] {
+        mode_row = mode_row.push(chip(
+            label.to_string(),
+            gyro.activation_mode == mode,
+            AnalogMessage::GyroActivationMode(mode),
+        ));
+    }
+    col = col.push(mode_row);
+    col = col.push(
+        text("Встроенная мышь геймпада (Fn) и gyro→мышь нельзя включать вместе: курсор будет двигаться вдвойне. Отключите Fn-режим на геймпаде, когда gyro управляет мышью.")
+            .size(12)
+            .style(theme::muted_style),
+    );
     col = col.push(
         row![
             text("Кнопка-активатор").size(13),
@@ -865,6 +911,7 @@ mod tests {
             min: 0.5,
             max: 1.0,
             mappings: vec![],
+            direction: input_engine::analog::ZoneDirection::Any,
         });
         assert_eq!(zones_of(&p, AnalogControl::RightTrigger).len(), 1);
         assert_eq!(zones_of(&p, AnalogControl::LeftTrigger).len(), 1);

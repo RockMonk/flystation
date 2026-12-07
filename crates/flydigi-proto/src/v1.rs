@@ -173,9 +173,20 @@ pub fn parse_input(report: &[u8]) -> Option<DeviceState> {
     if report.len() < 32 || report[0] != REPORT_ID_INPUT || report[1] != INPUT_MARKER {
         return None;
     }
+    let mut buttons = parse_buttons(report);
+    // Цифровые LT/RT для маппинга: аппаратный бит ставится только при
+    // полном нажатии, а аналоговый ход уже даёт порог с середины.
+    if report[OFF_LT] >= 128 {
+        buttons.insert(Buttons::LT_DIGITAL);
+    }
+    if report[OFF_RT] >= 128 {
+        buttons.insert(Buttons::RT_DIGITAL);
+    }
+    let hat = parse_hat(report);
+    buttons.insert(hat.buttons());
     Some(DeviceState {
-        buttons: parse_buttons(report),
-        hat: parse_hat(report),
+        buttons,
+        hat,
         lx: remap_stick(report[OFF_LX]),
         ly: remap_stick(report[OFF_LY]),
         rx: remap_stick(report[OFF_RX]),
