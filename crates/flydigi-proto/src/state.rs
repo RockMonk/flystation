@@ -24,6 +24,10 @@ bitflags! {
         const Z = 1 << 16;
         const LT_DIGITAL = 1 << 17;
         const RT_DIGITAL = 1 << 18;
+        const DPAD_UP = 1 << 19;
+        const DPAD_DOWN = 1 << 20;
+        const DPAD_LEFT = 1 << 21;
+        const DPAD_RIGHT = 1 << 22;
     }
 }
 
@@ -38,6 +42,43 @@ pub enum Hat {
     DownLeft,
     Left,
     UpLeft,
+}
+
+impl Hat {
+    /// Направления крестовины как флаги кнопок: диагональ даёт два флага,
+    /// чтобы каждое направление можно было маппить отдельно.
+    pub fn buttons(self) -> Buttons {
+        match self {
+            Self::Center => Buttons::empty(),
+            Self::Up => Buttons::DPAD_UP,
+            Self::UpRight => Buttons::DPAD_UP | Buttons::DPAD_RIGHT,
+            Self::Right => Buttons::DPAD_RIGHT,
+            Self::DownRight => Buttons::DPAD_DOWN | Buttons::DPAD_RIGHT,
+            Self::Down => Buttons::DPAD_DOWN,
+            Self::DownLeft => Buttons::DPAD_DOWN | Buttons::DPAD_LEFT,
+            Self::Left => Buttons::DPAD_LEFT,
+            Self::UpLeft => Buttons::DPAD_UP | Buttons::DPAD_LEFT,
+        }
+    }
+
+    /// Собрать hat из флагов направлений (выход движка после ремапа).
+    pub fn from_buttons(buttons: Buttons) -> Self {
+        let x = i32::from(buttons.contains(Buttons::DPAD_RIGHT))
+            - i32::from(buttons.contains(Buttons::DPAD_LEFT));
+        let y = i32::from(buttons.contains(Buttons::DPAD_DOWN))
+            - i32::from(buttons.contains(Buttons::DPAD_UP));
+        match (x, y) {
+            (0, -1) => Self::Up,
+            (1, -1) => Self::UpRight,
+            (1, 0) => Self::Right,
+            (1, 1) => Self::DownRight,
+            (0, 1) => Self::Down,
+            (-1, 1) => Self::DownLeft,
+            (-1, 0) => Self::Left,
+            (-1, -1) => Self::UpLeft,
+            _ => Self::Center,
+        }
+    }
 }
 
 impl Hat {

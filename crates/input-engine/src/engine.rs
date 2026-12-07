@@ -14,14 +14,14 @@
 
 use crate::activators::{Activator, ActivatorKind};
 use crate::combos::{ComboEvent, ComboPlayer};
-use crate::gyro::{virtual_gyro, GyroProcessor};
+use crate::gyro::{virtual_gyro, GyroActivationMode, GyroProcessor};
 use crate::layers::{LayerStack, ShortcutDetector, SlotHotkeyDetector};
 use crate::profile::{Action, Profile};
 use crate::stick_mouse::{MouseToStickProcessor, StickSide, StickToMouseProcessor};
-use flydigi_proto::{Buttons, DeviceState};
+use flydigi_proto::{Buttons, DeviceState, Hat};
 use std::collections::HashMap;
 
-pub const ALL_BUTTONS: [(&str, Buttons); 19] = [
+pub const ALL_BUTTONS: [(&str, Buttons); 23] = [
     ("A", Buttons::A),
     ("B", Buttons::B),
     ("X", Buttons::X),
@@ -41,6 +41,10 @@ pub const ALL_BUTTONS: [(&str, Buttons); 19] = [
     ("Z", Buttons::Z),
     ("LT", Buttons::LT_DIGITAL),
     ("RT", Buttons::RT_DIGITAL),
+    ("DPAD_UP", Buttons::DPAD_UP),
+    ("DPAD_DOWN", Buttons::DPAD_DOWN),
+    ("DPAD_LEFT", Buttons::DPAD_LEFT),
+    ("DPAD_RIGHT", Buttons::DPAD_RIGHT),
 ];
 
 const N: usize = ALL_BUTTONS.len();
@@ -66,6 +70,10 @@ pub fn parse_button(name: &str) -> Option<Buttons> {
         "Z" | "BTN_TRIGGER_HAPPY6" => Some(Buttons::Z),
         "LT" | "LT_DIGITAL" | "BTN_TL2" => Some(Buttons::LT_DIGITAL),
         "RT" | "RT_DIGITAL" | "BTN_TR2" => Some(Buttons::RT_DIGITAL),
+        "DPAD_UP" => Some(Buttons::DPAD_UP),
+        "DPAD_DOWN" => Some(Buttons::DPAD_DOWN),
+        "DPAD_LEFT" => Some(Buttons::DPAD_LEFT),
+        "DPAD_RIGHT" => Some(Buttons::DPAD_RIGHT),
         _ => None,
     }
 }
@@ -199,7 +207,14 @@ pub struct Engine {
     /// обработанного ввода, сбрасываются при остановке комбо-владельца.
     combo_stick: [Option<(usize, i16, i16)>; 2],
     combo_trigger: [Option<(usize, u8)>; 2],
+    /// Turbo-состояние маппингов зон: (zone_idx, map_idx) -> (вкл, время последнего переключения).
+    /// Повтор по времени — только через назначение Turbo, прямого таймера в зоне нет.
+    zone_turbo: HashMap<(usize, usize), (bool, u64)>,
     gyro_processor: GyroProcessor,
+    /// Состояние переключения gyro (режим Toggle): вкл/выкл.
+    gyro_toggle_on: bool,
+    /// Была ли зажата кнопка-активатор gyro на прошлом кадре (фронт для Toggle).
+    prev_gyro_activation_held: bool,
     prev_now_ms: Option<u64>,
     stick_mouse_processor: StickToMouseProcessor,
     mouse_stick_processor: MouseToStickProcessor,
@@ -226,7 +241,10 @@ impl Engine {
             combo_players,
             combo_stick: [None; 2],
             combo_trigger: [None; 2],
+            zone_turbo: HashMap::new(),
             gyro_processor: GyroProcessor::new(),
+            gyro_toggle_on: false,
+            prev_gyro_activation_held: false,
             prev_now_ms: None,
             stick_mouse_processor: StickToMouseProcessor::new(),
             mouse_stick_processor: MouseToStickProcessor::new(),
@@ -288,7 +306,10 @@ impl Engine {
         self.combo_players = vec![None; self.profile.combos.len()];
         self.combo_stick = [None; 2];
         self.combo_trigger = [None; 2];
+        self.zone_turbo.clear();
         self.gyro_processor.reset();
+        self.gyro_toggle_on = false;
+        self.prev_gyro_activation_held = false;
         self.prev_now_ms = None;
         self.stick_mouse_processor.reset();
         self.mouse_stick_processor.reset();
@@ -736,6 +757,12 @@ impl Engine {
             input.lt as f32 / 255.0,
             input.rt as f32 / 255.0,
         ];
+        let stick_xy = [
+            (input.lx as f32 / 32768.0, input.ly as f32 / 32768.0),
+            (input.rx as f32 / 32768.0, input.ry as f32 / 32768.0),
+            (0.0, 0.0),
+            (0.0, 0.0),
+        ];
         let zone_lists = [
             &self.profile.analog.left_stick.zones,
             &self.profile.analog.right_stick.zones,
@@ -745,9 +772,84 @@ impl Engine {
         let mut zone_idx = 0usize;
         for (src, zones) in zone_lists.iter().enumerate() {
             for zone in zones.iter() {
-                let active = zone.contains(mags[src]);
+                // Стики — с учётом направления отклонения, триггеры — только величина.
+                let active = if src < 2 {
+                    zone.contains_directional(mags[src], stick_xy[src].0, stick_xy[src].1)
+                } else {
+                    zone.contains(mags[src])
+                };
                 let owner = Owner::Zone(zone_idx);
-                for mapping in &zone.mappings {
+                for (map_idx, mapping) in zone.mappings.iter().enumerate() {
+                    // Повтор по времени — только через назначение Turbo:
+                    // `turbo:<rate_hz>:<key|button|mouse>:<код>`, например
+                    // `turbo:10:mouse:BTN_WHEEL_UP`. Прямого таймера в зоне нет.
+                    if let Some(rest) = mapping.strip_prefix("turbo:") {
+                        if let Some((rate_s, inner)) = rest.split_once(':') {
+                            if let Ok(rate) = rate_s.parse::<u32>() {
+                                let rate = rate.clamp(1, 50) as u64;
+                                let half = (1000 / rate / 2).max(1);
+                                let (mut on, mut last) = self
+                                    .zone_turbo
+                                    .get(&(zone_idx, map_idx))
+                                    .copied()
+                                    .unwrap_or((false, u64::MAX));
+                                if active {
+                                    if last == u64::MAX {
+                                        on = true;
+                                        last = now_ms;
+                                    } else if now_ms.saturating_sub(last) >= half {
+                                        on = !on;
+                                        last = now_ms;
+                                    }
+                                } else {
+                                    on = false;
+                                    last = u64::MAX;
+                                }
+                                self.zone_turbo.insert((zone_idx, map_idx), (on, last));
+                                let on = on && active;
+                                if let Some(code) = inner.strip_prefix("key:") {
+                                    if on {
+                                        press_held(
+                                            &mut self.key_owners,
+                                            code,
+                                            owner,
+                                            &mut pressed_keys,
+                                        );
+                                    } else {
+                                        release_held(
+                                            &mut self.key_owners,
+                                            code,
+                                            owner,
+                                            &mut released_keys,
+                                        );
+                                    }
+                                } else if let Some(code) = inner.strip_prefix("button:") {
+                                    if on {
+                                        if let Some(flag) = parse_button(code) {
+                                            out_buttons.insert(flag);
+                                        }
+                                    }
+                                } else if let Some(btn) = inner.strip_prefix("mouse:") {
+                                    if on {
+                                        press_held(
+                                            &mut self.mouse_owners,
+                                            btn,
+                                            owner,
+                                            &mut pressed_mouse,
+                                        );
+                                    } else {
+                                        release_held(
+                                            &mut self.mouse_owners,
+                                            btn,
+                                            owner,
+                                            &mut released_mouse,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if let Some(code) = mapping.strip_prefix("key:") {
                         if active {
                             press_held(&mut self.key_owners, code, owner, &mut pressed_keys);
@@ -774,8 +876,9 @@ impl Engine {
             }
         }
 
-        // Gyro (p4-5): активация по кнопке из настроек (или инвертированно),
-        // без кнопки — всегда. Настройки берём по ссылке, без клона.
+        // Gyro (p4-5): режимы активации — всегда / пока зажата /
+        // переключение нажатием (Toggle — по фронту кнопки-активатора).
+        // Без кнопки — всегда. Настройки берём по ссылке, без клона.
         self.prev_now_ms = Some(now_ms);
         let gyro_settings = &self.profile.gyro;
         let gyro_active = match &gyro_settings.activation_button {
@@ -784,7 +887,20 @@ impl Engine {
                 let held = parse_button(name)
                     .map(|flag| input.buttons.contains(flag))
                     .unwrap_or(false);
-                held != gyro_settings.activation_invert
+                match gyro_settings.activation_mode {
+                    GyroActivationMode::Always => true,
+                    GyroActivationMode::Toggle => {
+                        if held && !self.prev_gyro_activation_held {
+                            self.gyro_toggle_on = !self.gyro_toggle_on;
+                        }
+                        self.prev_gyro_activation_held = held;
+                        self.gyro_toggle_on
+                    }
+                    GyroActivationMode::Hold => {
+                        self.prev_gyro_activation_held = held;
+                        held != gyro_settings.activation_invert
+                    }
+                }
             }
         };
         let gyro_out =
@@ -875,6 +991,9 @@ impl Engine {
         }
 
         pad.buttons = out_buttons;
+        // Выходной hat — из ремапленных DPAD-флагов: замапленная крестовина
+        // больше не даёт hat в игру, а кнопка, замапленная в DPAD, даёт.
+        pad.hat = Hat::from_buttons(out_buttons);
         self.prev_buttons = input.buttons;
         EngineOutput {
             pad,
@@ -1444,6 +1563,7 @@ mod tests {
             min: 0.2,
             max: 0.7,
             mappings: vec!["key:KEY_W".into()],
+            direction: crate::analog::ZoneDirection::Any,
         }];
         assert!(p.validate().is_ok());
         let mut e = Engine::new(p);
@@ -1594,6 +1714,7 @@ mod tests {
             min: 0.2,
             max: 0.7,
             mappings: vec!["key:KEY_W".into(), "button:A".into()],
+            direction: crate::analog::ZoneDirection::Any,
         }];
         assert!(p.validate().is_ok());
         let mut e = Engine::new(p);
@@ -1612,6 +1733,67 @@ mod tests {
     }
 
     #[test]
+    fn directional_stick_zone_only_fires_in_its_direction() {
+        let mut p = profile_with(BTreeMap::new());
+        p.analog.left_stick.zones = vec![crate::analog::AnalogZone {
+            name: "scroll-up".into(),
+            min: 0.2,
+            max: 1.0,
+            mappings: vec!["key:KEY_W".into()],
+            direction: crate::analog::ZoneDirection::Up,
+        }];
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        // Отклонение вправо той же величины — зона «вверх» молчит.
+        let mut s = state(Buttons::empty());
+        s.lx = 20000;
+        assert!(e.process(&s, 0).key_events.is_empty());
+        // Отклонение вверх — срабатывает.
+        let mut s = state(Buttons::empty());
+        s.ly = -20000;
+        let out = e.process(&s, 16);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(out.key_events[0].pressed);
+        // Возврат в центр — отпускание.
+        let out = e.process(&state(Buttons::empty()), 32);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(!out.key_events[0].pressed);
+    }
+
+    #[test]
+    fn wheel_zone_turbo_clicks_while_stick_held() {
+        let mut p = profile_with(BTreeMap::new());
+        p.analog.right_stick.zones = vec![crate::analog::AnalogZone {
+            name: "scroll".into(),
+            min: 0.2,
+            max: 1.0,
+            mappings: vec!["turbo:10:mouse:BTN_WHEEL_UP".into()],
+            direction: crate::analog::ZoneDirection::Up,
+        }];
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::empty());
+        s.ry = -20000;
+        let pressed_count = |e: &mut Engine, t: u64| {
+            e.process(&s, t)
+                .mouse_events
+                .iter()
+                .filter(|ev| ev.pressed)
+                .count()
+        };
+        // Turbo 10 Гц: полупериод 50 мс — щелчок при входе, пауза, щелчок.
+        assert_eq!(pressed_count(&mut e, 0), 1);
+        assert_eq!(pressed_count(&mut e, 50), 0);
+        assert_eq!(pressed_count(&mut e, 100), 1);
+        assert_eq!(pressed_count(&mut e, 150), 0);
+        assert_eq!(pressed_count(&mut e, 200), 1);
+        // Выход из зоны сбрасывает Turbo: новый вход — снова сразу.
+        let center = state(Buttons::empty());
+        let _ = e.process(&center, 210);
+        assert_eq!(pressed_count(&mut e, 220), 1);
+    }
+
+    #[test]
     fn trigger_zone_presses_button() {
         let mut p = profile_with(BTreeMap::new());
         p.analog.left_trigger.zones = vec![crate::analog::AnalogZone {
@@ -1619,6 +1801,7 @@ mod tests {
             min: 0.5,
             max: 1.0,
             mappings: vec!["button:B".into()],
+            direction: crate::analog::ZoneDirection::Any,
         }];
         assert!(p.validate().is_ok());
         let mut e = Engine::new(p);

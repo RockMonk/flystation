@@ -539,6 +539,7 @@ fn zone_mapping_editor_builds_engine_strings() {
             min: 0.2,
             max: 0.8,
             mappings: vec![],
+            direction: input_engine::analog::ZoneDirection::Any,
         });
     let mut state = FlyStation {
         draft: Some(ProfileDraft::new(p)),

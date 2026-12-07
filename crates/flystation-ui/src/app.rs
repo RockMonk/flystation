@@ -2388,6 +2388,17 @@ fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<Message> {
             });
             Task::none()
         }
+        AnalogMessage::ZoneDirectionChanged(idx, dir) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(zone) = analog::zones_mut(p, control).get_mut(idx) {
+                    zone.direction = dir;
+                }
+            });
+            Task::none()
+        }
         AnalogMessage::ZoneMappingKindChanged(idx, mi, kind) => {
             let Some(draft) = &mut state.draft else {
                 return Task::none();
@@ -2468,6 +2479,7 @@ fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<Message> {
                     min: 0.25,
                     max: 0.75,
                     mappings: Vec::new(),
+                    direction: input_engine::analog::ZoneDirection::Any,
                 });
             });
             Task::none()
@@ -2489,6 +2501,13 @@ fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<Message> {
                 return Task::none();
             };
             draft.edit(|p| p.gyro.target = target);
+            Task::none()
+        }
+        AnalogMessage::GyroActivationMode(mode) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| p.gyro.activation_mode = mode);
             Task::none()
         }
         AnalogMessage::GyroActivationChanged(s) => {

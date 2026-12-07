@@ -109,6 +109,19 @@ impl VirtualGyroSettings {
     }
 }
 
+/// Режим активации gyro: всегда, пока кнопка зажата, или переключение нажатием.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GyroActivationMode {
+    /// Всегда активен (кнопка-активатор игнорируется).
+    Always,
+    /// Активен, пока кнопка зажата (по умолчанию; activation_invert инвертирует).
+    #[default]
+    Hold,
+    /// Включение/выключение нажатием кнопки-активатора.
+    Toggle,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GyroSettings {
     #[serde(default)]
@@ -136,6 +149,9 @@ pub struct GyroSettings {
     /// true — gyro активен, пока кнопка НЕ нажата.
     #[serde(default)]
     pub activation_invert: bool,
+    /// Режим активации: всегда / пока зажата / переключение нажатием.
+    #[serde(default)]
+    pub activation_mode: GyroActivationMode,
     /// Угловая скорость, дающая полное отклонение виртуального стика, °/с.
     #[serde(default = "default_stick_full_scale")]
     pub stick_full_scale_dps: f32,
@@ -171,6 +187,7 @@ impl Default for GyroSettings {
             invert_y: false,
             activation_button: None,
             activation_invert: false,
+            activation_mode: GyroActivationMode::default(),
             stick_full_scale_dps: default_stick_full_scale(),
             flick: FlickStickSettings::default(),
             virtual_gyro: VirtualGyroSettings::default(),

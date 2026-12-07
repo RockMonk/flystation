@@ -1515,3 +1515,20 @@ V4P, затем Switch Pro), по выбору пользователя.
   - cargo fmt --all — применён; cargo clippy --workspace --all-targets -- -D warnings — OK.
   - cargo test --workspace — 222 passed, 0 failed (flydigi-proto 32, flystation-ipc 7, flystation-ui 74, flystationd 10, input-engine 78, platform 20, vdev 1).
   - cargo build --release — OK; сервис перезапущен на новой сборке: pid=558838, устройство на момент проверки не подключено, демон в цикле ожидания и подхватит геймпад при включении.
+
+2026-12-07 — Крестовина как маппируемые кнопки, заполнение LT/RT, режимы gyro, направленные зоны стиков, повтор колеса только через Turbo
+Файлы:
+  - crates/flydigi-proto/src/state.rs, src/v1.rs, src/xinput.rs
+  - crates/input-engine/src/analog.rs, src/engine.rs, src/gyro.rs
+  - crates/flystation-ui/src/app.rs, src/app/tests.rs, src/pages/analog.rs, src/widgets/pad_diagram.rs
+  - FIXES.txt
+Изменения:
+  - Крестовина: в Buttons добавлены DPAD_UP/DPAD_DOWN/DPAD_LEFT/DPAD_RIGHT (биты 19–22), Hat::buttons()/Hat::from_buttons() — диагональ даёт два флага. V1-парсер добавляет флаги из hat, XInput-парсер синхронизирует флаги при каждом ABS_HAT0X/ABS_HAT0Y. ALL_BUTTONS расширен до 23 записей, parse_button понимает DPAD_*; движок пересобирает выходной pad.hat из ремапленных флагов, поэтому замапленная крестовина больше не даёт hat в игру, а кнопка, замапленная в DPAD, — даёт. В схеме пада направления крестовины кликабельны и подсвечиваются при нажатии/выборе, как обычные кнопки.
+  - Триггеры LT/RT в DInput: в схеме пада заполнение теперь пропорционально ходу (live.lt/live.rt), а не просто подсветка всего триггера при цифровом бите — бит в DInput ставится рано, раньше триггер выглядел нажатым целиком.
+  - Gyro: в UI панели «Gyro и мышь» добавлен выбор режима активации — «всегда» / «пока зажата» / «вкл/выкл нажатием» (GyroActivationMode) — и предупреждение, что встроенную мышь геймпада (Fn) и gyro→мышь нельзя включать вместе, иначе курсор движется вдвойне.
+  - Направленные зоны стиков: AnalogZone.direction (ZoneDirection: Any по умолчанию, Up/Down/Left/Right), contains_directional(magnitude, x, y) — сначала диапазон величины, затем направление: вверх y < -0.2 и |y| >= |x|, вниз y > 0.2 и |y| >= |x|, влево x < -0.2 и |x| >= |y|, вправо x > 0.2 и |x| >= |y|. Движок применяет направление только для стиков, для триггеров — только величина. В редакторе зон — чипы направления (только для стиков).
+  - Повтор колеса — только через назначение Turbo, прямого таймера в зоне нет: поле AnalogZone.repeat_ms, состояние zone_repeat_last, слайдер/поле «Повтор колеса» и сообщения ZoneRepeatChanged/NumberTarget::ZoneRepeat полностью удалены. Новый формат маппинга зоны — `turbo:<rate_hz 1..=50>:<key|button|mouse>:<код>`, например `turbo:10:mouse:BTN_WHEEL_UP`; движок держит Turbo-состояние в zone_turbo (ключ (zone_idx, map_idx), маркер «не начато» — u64::MAX, чтобы t=0 не путался с началом), включает цель при входе в зону и переключает каждые half = (1000/rate/2) мс, пока стик в зоне, при выходе сбрасывает. Валидация AnalogZone.validate проверяет формат и диапазон rate. Тест wheel_zone_repeat_clicks_while_stick_held заменён на wheel_zone_turbo_clicks_while_stick_held (Turbo 10 Гц: щелчки на 0/100/200 мс, паузы на 50/150 мс, сброс при выходе из зоны). Примечание: старая запись в памяти про repeat_ms устарела — поле удалено по требованию пользователя.
+Проверка:
+  - cargo fmt --all — применён; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo test --workspace — 224 passed, 0 failed (flydigi-proto 32, flystation-ipc 7, flystation-ui 74, flystationd 10, input-engine 80, platform 20, vdev 1). По ходу работы один тест падал (wheel_zone_turbo: маркер «не начато» 0 совпадал с t=0, Turbo не переключался) — исправлен заменой маркера на u64::MAX.
+  - cargo build --release — OK; сервис перезапущен на новой сборке: pid=76687, устройство=подключено [/dev/input/event8], 205 Гц, латентность p50=4мкс p95=10мкс max=15мкс.
