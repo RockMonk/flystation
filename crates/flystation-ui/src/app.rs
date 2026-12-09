@@ -1068,7 +1068,11 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     tasks.push(daemon_task());
                 }
             }
-            if state.page == Page::Device && !state.device_busy && !is_xinput(state) {
+            if state.page == Page::Device
+                && !state.device_busy
+                && !is_xinput(state)
+                && !is_switch_pro(state)
+            {
                 if state.led_summary.is_none() {
                     tasks.push(led_task(false));
                 }
@@ -1106,7 +1110,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     Task::batch(tasks)
                 }
                 Page::Device => {
-                    if is_xinput(state) {
+                    if is_xinput(state) || is_switch_pro(state) {
                         Task::none()
                     } else {
                         Task::batch([led_task(false), device_config_task(false)])
@@ -2656,6 +2660,13 @@ fn is_xinput(state: &FlyStation) -> bool {
         .is_some_and(|s| s.device_kind == "xinput")
 }
 
+fn is_switch_pro(state: &FlyStation) -> bool {
+    state
+        .status
+        .as_ref()
+        .is_some_and(|s| s.device_kind == "switch-pro")
+}
+
 /// Тип подключённого геймпада из статуса сервиса ("" — нет устройства).
 fn connected_kind(state: &FlyStation) -> &str {
     state
@@ -3791,6 +3802,12 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
         });
     let battery = if is_xinput(state) {
         "батарея: —".to_string()
+    } else if is_switch_pro(state) {
+        match state.live_state.as_ref().and_then(|l| l.battery) {
+            Some(6) => "батарея: зарядка".to_string(),
+            Some(level) => format!("батарея: уровень {level}/5"),
+            None => "батарея: —".to_string(),
+        }
     } else {
         battery
     };
@@ -3803,6 +3820,8 @@ fn sidebar(state: &FlyStation) -> Element<'_, Message> {
         column![
             text(if is_xinput(state) {
                 "XInput Controller"
+            } else if is_switch_pro(state) {
+                "Switch Pro Controller"
             } else {
                 "Vader 4 Pro"
             })
@@ -3904,12 +3923,14 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         })
         .unwrap_or_default();
     let xinput = is_xinput(state);
-    let pad_view = if xinput {
+    let switch_pro = is_switch_pro(state);
+    let kind = connected_kind(state);
+    let pad_view = if xinput || switch_pro {
         PadView::Top
     } else {
         state.layout_view
     };
-    let selected = if xinput
+    let selected = if (xinput || switch_pro)
         && matches!(
             state.layout_selected.as_deref(),
             Some("M1" | "M2" | "M3" | "M4" | "C" | "Z")
@@ -3925,6 +3946,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         mapped,
         live: state.live_state.as_ref().map(PadLive::from_live),
         xinput,
+        switch_pro,
         interactive: true,
     };
     // Пад занимает всё доступное место карточки и масштабируется
@@ -3942,7 +3964,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
     )]
     .spacing(6)
     .align_y(Alignment::Center);
-    if !xinput {
+    if !xinput && !switch_pro {
         view_row = view_row.push(app_chip(
             "Сзади (M1–M4)".to_string(),
             pad_view == PadView::Back,
@@ -3997,7 +4019,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
     let inspector_body: Element<'_, Message> = match panel {
         MappingPanel::Button => layout::button_inspector(
             profile,
-            if xinput
+            if (xinput || switch_pro)
                 && matches!(
                     state.layout_selected.as_deref(),
                     Some("M1" | "M2" | "M3" | "M4" | "C" | "Z")
@@ -4011,7 +4033,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             state.layout_key_capture,
             state.advanced_open,
             state.number_edit.as_ref(),
-            xinput,
+            kind,
         )
         .map(Message::Layout),
         MappingPanel::Analog => analog::control_editor(
@@ -4020,7 +4042,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             state.live_state.as_ref(),
             state.zones_open,
             state.number_edit.as_ref(),
-            xinput,
+            kind,
         )
         .map(Message::Analog),
         MappingPanel::Gyro => {
@@ -4066,11 +4088,11 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             state.combo_key_capture,
             state.combo_button_capture,
             state.number_edit.as_ref(),
-            xinput,
+            kind,
         )
         .map(Message::Combos),
         MappingPanel::Radial => {
-            radial::view(profile, state.radial_selected, xinput).map(Message::Radial)
+            radial::view(profile, state.radial_selected, kind).map(Message::Radial)
         }
         MappingPanel::Rumble => rumble::view(rumble::RumbleViewState {
             left: state.rumble_left,
@@ -4080,11 +4102,12 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             duration_ms: state.rumble_duration_ms,
             level: profile.rumble_level as f32,
             xinput,
+            switch_pro,
             number_edit: state.number_edit.as_ref(),
         })
         .map(Message::Rumble),
         MappingPanel::Bindings => {
-            layout::bindings_list(profile, &layer_name, &state.layout_search, xinput)
+            layout::bindings_list(profile, &layer_name, &state.layout_search, kind)
                 .map(Message::Layout)
         }
     };
@@ -4159,7 +4182,11 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
         Some(p) => input_engine::profile::connected_kind_of(&p.device) == Some("xinput"),
         None => is_xinput(state),
     };
-    let pad_view = if xinput {
+    let switch_pro = match preview {
+        Some(p) => input_engine::profile::connected_kind_of(&p.device) == Some("switch-pro"),
+        None => is_switch_pro(state),
+    };
+    let pad_view = if xinput || switch_pro {
         PadView::Top
     } else {
         state.layout_view
@@ -4171,6 +4198,7 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
         mapped,
         live: state.live_state.as_ref().map(PadLive::from_live),
         xinput,
+        switch_pro,
         interactive: false,
     };
     let pad_canvas: Element<'_, String> = canvas::Canvas::new(diagram)
@@ -4185,7 +4213,7 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
     )]
     .spacing(6)
     .align_y(Alignment::Center);
-    if !xinput {
+    if !xinput && !switch_pro {
         view_row = view_row.push(app_chip(
             "Сзади (M1–M4)".to_string(),
             pad_view == PadView::Back,
@@ -4271,11 +4299,15 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
         Page::Overview => overview_view(state),
         Page::Mapping => mapping_view(state),
         Page::Device => {
-            if is_xinput(state) {
+            if is_xinput(state) || is_switch_pro(state) {
                 container(
                     column![
                         text("Подсветка").size(16),
-                        text("В XInput-режиме подсветка и конфиг устройства недоступны: геймпад работает как Xbox 360 без HID-конфига Flydigi. Переключите геймпад в DInput, чтобы управлять LED.")
+                        text(if is_switch_pro(state) {
+                            "У Switch Pro Controller нет конфига Flydigi и LED-подсветки: демон включает только светодиод игрока P1. Настройки подсветки доступны для Vader 4 Pro в DInput-режиме."
+                        } else {
+                            "В XInput-режиме подсветка и конфиг устройства недоступны: геймпад работает как Xbox 360 без HID-конфига Flydigi. Переключите геймпад в DInput, чтобы управлять LED."
+                        })
                             .size(13)
                             .style(theme::muted_style),
                     ]

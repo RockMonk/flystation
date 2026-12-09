@@ -432,6 +432,78 @@ pub fn find_xinput_path() -> Option<std::path::PathBuf> {
     })
 }
 
+/// Найти evdev-устройство Nintendo Switch Pro Controller (057e:2009),
+/// которое создаёт hid-nintendo параллельно с hidraw. Наш виртуальный
+/// пад имеет VID/PID Xbox 360 и сюда не попадает.
+pub fn find_switch_evdev_path() -> Option<std::path::PathBuf> {
+    evdev::enumerate().find_map(|(path, dev)| {
+        let id = dev.input_id();
+        if id.vendor() != 0x057e || id.product() != 0x2009 {
+            return None;
+        }
+        let has_buttons = dev
+            .supported_keys()
+            .map(|keys| keys.contains(KeyCode::BTN_SOUTH) && keys.contains(KeyCode::BTN_MODE))
+            .unwrap_or(false);
+        let has_axes = dev
+            .supported_absolute_axes()
+            .map(|axes| {
+                axes.contains(AbsoluteAxisCode::ABS_X) && axes.contains(AbsoluteAxisCode::ABS_HAT0X)
+            })
+            .unwrap_or(false);
+        (has_buttons && has_axes).then_some(path)
+    })
+}
+
+/// Grab физического evdev Switch Pro на время сессии демона.
+/// hidraw grab (HIDIOCGRAB) на ядрах 7.x недоступен и evdev не скрывает,
+/// поэтому без этого grab игры получали бы ввод дважды: напрямую от
+/// hid-nintendo и через виртуальный пад демона. События grabbed-устройства
+/// не читаются — ввод идёт только из hidraw; держатель просто живёт
+/// до конца сессии, Drop снимает grab.
+pub struct SwitchEvdevGrab {
+    dev: evdev::Device,
+    grabbed: bool,
+}
+
+impl SwitchEvdevGrab {
+    pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
+        let mut dev = evdev::Device::open(path)?;
+        dev.set_nonblocking(true)?;
+        let grabbed = match dev.grab() {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(error = %e, path = %path.display(), "evdev grab Switch Pro не удался; физический пад останется виден играм");
+                false
+            }
+        };
+        tracing::info!(path = %path.display(), grabbed, "физический evdev Switch Pro открыт для grab");
+        Ok(Self { dev, grabbed })
+    }
+}
+
+impl Drop for SwitchEvdevGrab {
+    fn drop(&mut self) {
+        if self.grabbed {
+            let _ = self.dev.ungrab();
+        }
+    }
+}
+
+/// Найти и захватить физический evdev Switch Pro, если он есть.
+/// None — не найден или не открылся: сессия hidraw всё равно работает,
+/// скрытие тогда остаётся только на SDL ignore в environment.d.
+pub fn grab_switch_evdev() -> Option<SwitchEvdevGrab> {
+    let path = find_switch_evdev_path()?;
+    match SwitchEvdevGrab::open(&path) {
+        Ok(g) => Some(g),
+        Err(e) => {
+            tracing::warn!(error = %e, path = %path.display(), "не удалось открыть evdev Switch Pro для grab");
+            None
+        }
+    }
+}
+
 /// Физический XInput-пад через evdev/xpad: grab скрывает его от игр,
 /// события складываются в DeviceState чистым парсером flydigi-proto.
 pub struct XInputPad {
@@ -609,7 +681,7 @@ impl Drop for XInputPad {
 }
 
 /// Соответствие флагов DeviceState кнопкам evdev (раскладка SDL/Xbox).
-const BUTTON_MAP: [(Buttons, KeyCode); 19] = [
+const BUTTON_MAP: [(Buttons, KeyCode); 20] = [
     (Buttons::A, KeyCode::BTN_SOUTH),
     (Buttons::B, KeyCode::BTN_EAST),
     (Buttons::X, KeyCode::BTN_WEST),
@@ -629,6 +701,7 @@ const BUTTON_MAP: [(Buttons, KeyCode); 19] = [
     (Buttons::M4, KeyCode::BTN_TRIGGER_HAPPY4),
     (Buttons::C, KeyCode::BTN_TRIGGER_HAPPY5),
     (Buttons::Z, KeyCode::BTN_TRIGGER_HAPPY6),
+    (Buttons::CAPTURE, KeyCode::BTN_TRIGGER_HAPPY7),
 ];
 
 fn hat_xy(h: Hat) -> (i32, i32) {

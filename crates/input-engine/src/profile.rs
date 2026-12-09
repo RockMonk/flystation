@@ -25,6 +25,7 @@ pub struct AnalogSettings {
 /// подключённого устройства (`DaemonStatus.device_kind`).
 pub const DEVICE_VADER4PRO: &str = "vader4pro";
 pub const DEVICE_XINPUT: &str = "xinput";
+pub const DEVICE_SWITCH_PRO: &str = "switch-pro";
 
 /// Тип подключённого устройства, для которого создан профиль:
 /// `vader4pro` (и legacy `flydigi-v1`) — «flydigi-v1», `xinput` —
@@ -33,6 +34,7 @@ pub fn connected_kind_of(device: &str) -> Option<&'static str> {
     match device {
         "vader4pro" | "flydigi-v1" => Some("flydigi-v1"),
         "xinput" => Some("xinput"),
+        "switch-pro" => Some("switch-pro"),
         _ => None,
     }
 }
@@ -59,10 +61,10 @@ pub fn can_apply_to_connected(device: &str, connected_kind: &str) -> bool {
 
 /// Значение `device` для нового профиля под подключённый тип.
 pub fn default_device_for_connected_kind(connected_kind: &str) -> &'static str {
-    if connected_kind == "xinput" {
-        DEVICE_XINPUT
-    } else {
-        DEVICE_VADER4PRO
+    match connected_kind {
+        "xinput" => DEVICE_XINPUT,
+        "switch-pro" => DEVICE_SWITCH_PRO,
+        _ => DEVICE_VADER4PRO,
     }
 }
 
@@ -70,6 +72,7 @@ pub fn default_device_for_connected_kind(connected_kind: &str) -> &'static str {
 pub fn device_label(device: &str) -> &'static str {
     match connected_kind_of(device) {
         Some("xinput") => "XInput Controller",
+        Some("switch-pro") => "Switch Pro Controller",
         Some(_) => "Vader 4 Pro",
         None => "другой геймпад",
     }
@@ -531,7 +534,10 @@ mod tests {
         assert!(profile_matches_connected("vader4pro", "flydigi-v1"));
         assert!(profile_matches_connected("flydigi-v1", "flydigi-v1"));
         assert!(profile_matches_connected("xinput", "xinput"));
+        assert!(profile_matches_connected("switch-pro", "switch-pro"));
         assert!(!profile_matches_connected("vader4pro", "xinput"));
+        assert!(!profile_matches_connected("switch-pro", "xinput"));
+        assert!(!profile_matches_connected("xinput", "switch-pro"));
         assert!(!profile_matches_connected("xinput", "flydigi-v1"));
         assert!(profile_matches_connected("vader4pro", ""));
         assert!(can_apply_to_connected("vader4pro", "flydigi-v1"));
@@ -539,7 +545,12 @@ mod tests {
         assert!(!can_apply_to_connected("vader4pro", ""));
         assert_eq!(device_label("vader4pro"), "Vader 4 Pro");
         assert_eq!(device_label("xinput"), "XInput Controller");
+        assert_eq!(device_label("switch-pro"), "Switch Pro Controller");
         assert_eq!(default_device_for_connected_kind("xinput"), "xinput");
+        assert_eq!(
+            default_device_for_connected_kind("switch-pro"),
+            "switch-pro"
+        );
         assert_eq!(default_device_for_connected_kind("flydigi-v1"), "vader4pro");
     }
 }

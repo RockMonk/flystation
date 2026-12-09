@@ -8,6 +8,7 @@ pub mod discovery;
 pub mod driver;
 pub mod error;
 pub mod state;
+pub mod switch;
 pub mod v1;
 pub mod xinput;
 

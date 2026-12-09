@@ -54,6 +54,10 @@ fn main() -> anyhow::Result<()> {
             if let Err(e) = run_session(&p, &shutdown, &shared_state) {
                 tracing::warn!(error = %e, "сессия завершена, переподключение...");
             }
+        } else if let Some(p) = find_switch_path() {
+            if let Err(e) = run_switch_session(&p, &shutdown, &shared_state) {
+                tracing::warn!(error = %e, "сессия Switch Pro завершена, переподключение...");
+            }
         } else if let Some(p) = find_xinput_path() {
             if let Err(e) = run_xinput_session(&p, &shutdown, &shared_state) {
                 tracing::warn!(error = %e, "сессия XInput завершена, переподключение...");
@@ -76,6 +80,12 @@ fn main() -> anyhow::Result<()> {
 fn find_vendor_path() -> Option<String> {
     let devices = flydigi_proto::discovery::list().ok()?;
     flydigi_proto::discovery::vendor_path(&devices)
+}
+
+/// Путь к hidraw Nintendo Switch Pro Controller (057e:2009).
+fn find_switch_path() -> Option<String> {
+    let devices = flydigi_proto::discovery::list().ok()?;
+    flydigi_proto::discovery::switch_path(&devices)
 }
 
 #[cfg(target_os = "linux")]
@@ -125,6 +135,17 @@ fn run_xinput_session(
     shared_state: &Arc<Mutex<SharedState>>,
 ) -> anyhow::Result<()> {
     let result = run_xinput_session_inner(path, shutdown, shared_state);
+    clear_session_state(shared_state);
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn run_switch_session(
+    path: &str,
+    shutdown: &AtomicBool,
+    shared_state: &Arc<Mutex<SharedState>>,
+) -> anyhow::Result<()> {
+    let result = run_switch_session_inner(path, shutdown, shared_state);
     clear_session_state(shared_state);
     result
 }
@@ -554,6 +575,366 @@ fn run_session_inner(
     Ok(())
 }
 
+/// Ожидание ответа Switch Pro: репорт `report_id`, для subcommand —
+/// с эхом команды в байте 14. Входные репорты на время инициализации
+/// пропускаются; отсутствие ответа — не фатально, сессия всё равно
+/// попробует читать стандартный поток.
+#[cfg(target_os = "linux")]
+fn switch_wait_for_reply(
+    hid: &mut platform::linux::HidRaw,
+    report_id: u8,
+    subcommand: Option<u8>,
+) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let mut buf = [0u8; 64];
+    while Instant::now() < deadline {
+        match hid.read_timeout(&mut buf, 50) {
+            Ok(n) if n > 0 => {
+                if buf[0] == report_id && subcommand.map(|c| n > 14 && buf[14] == c).unwrap_or(true)
+                {
+                    return Some(buf[..n].to_vec());
+                }
+            }
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// Чтение калибровки стика из SPI. Пользовательская калибровка
+/// начинается с магии B2 A1, за ней — те же 9 байт, что в заводской.
+#[cfg(target_os = "linux")]
+fn switch_read_calibration(
+    hid: &mut platform::linux::HidRaw,
+    counter: &mut u8,
+    address: u32,
+    user: bool,
+    left: bool,
+) -> Option<flydigi_proto::switch::StickCalibration> {
+    use flydigi_proto::switch;
+    let packet = switch::spi_read_packet(*counter, address, if user { 11 } else { 9 });
+    *counter = (*counter + 1) & 0x0f;
+    hid.write(&packet).ok()?;
+    let raw = switch_wait_for_reply(
+        hid,
+        switch::REPORT_SUBCOMMAND_REPLY,
+        Some(switch::subcommand::SPI_READ),
+    )?;
+    let reply = switch::parse_subcommand_reply(&raw)?;
+    if !reply.is_success() {
+        return None;
+    }
+    let spi = switch::parse_spi_read_reply(&reply)?;
+    if spi.address != address {
+        return None;
+    }
+    let data = if user {
+        if spi.data.len() < 11 || !(spi.data[..2] == [0xb2, 0xa1] || spi.data[..2] == [0xa1, 0xb2])
+        {
+            return None;
+        }
+        &spi.data[2..11]
+    } else {
+        spi.data
+    };
+    if left {
+        switch::parse_left_stick_calibration(data)
+    } else {
+        switch::parse_right_stick_calibration(data)
+    }
+}
+
+/// Инициализация Switch Pro: USB-handshake/baud/no-timeout (на
+/// Bluetooth пропускается — там нет ответа 0x81), вибрация и IMU
+/// включены, светодиод игрока, калибровки стиков из
+/// SPI (пользовательская поверх заводской), режим репортов 0x30 —
+/// последним. Возвращает калибровки и следующий счётчик пакетов.
+#[cfg(target_os = "linux")]
+fn switch_init(
+    hid: &mut platform::linux::HidRaw,
+) -> (
+    flydigi_proto::switch::StickCalibration,
+    flydigi_proto::switch::StickCalibration,
+    u8,
+) {
+    use flydigi_proto::switch;
+    let mut left_cal = switch::StickCalibration::default();
+    let mut right_cal = switch::StickCalibration::default();
+    for (i, command) in switch::usb_init_sequence().into_iter().enumerate() {
+        let replied = hid.write(&command).is_ok()
+            && switch_wait_for_reply(hid, switch::REPORT_USB_REPLY, None).is_some();
+        if i == 0 && !replied {
+            // Нет ответа 0x81 на handshake — это Bluetooth: USB-команды
+            // там не поддерживаются, остальные шаги пропускаем.
+            break;
+        }
+    }
+    let packets = [
+        switch::enable_vibration_packet(0, true),
+        switch::enable_imu_packet(1, true),
+        switch::set_player_lights_packet(2, 0x01),
+    ];
+    let mut counter = 3u8;
+    for packet in packets {
+        if hid.write(&packet).is_ok() {
+            let _ = switch_wait_for_reply(hid, switch::REPORT_SUBCOMMAND_REPLY, Some(packet[10]));
+        }
+    }
+    if let Some(cal) = switch_read_calibration(
+        hid,
+        &mut counter,
+        switch::SPI_LEFT_STICK_FACTORY_CAL,
+        false,
+        true,
+    ) {
+        left_cal = cal;
+    }
+    if let Some(cal) = switch_read_calibration(
+        hid,
+        &mut counter,
+        switch::SPI_RIGHT_STICK_FACTORY_CAL,
+        false,
+        false,
+    ) {
+        right_cal = cal;
+    }
+    if let Some(cal) = switch_read_calibration(
+        hid,
+        &mut counter,
+        switch::SPI_LEFT_STICK_USER_CAL,
+        true,
+        true,
+    ) {
+        left_cal = cal;
+    }
+    if let Some(cal) = switch_read_calibration(
+        hid,
+        &mut counter,
+        switch::SPI_RIGHT_STICK_USER_CAL,
+        true,
+        false,
+    ) {
+        right_cal = cal;
+    }
+    let packet = switch::set_report_mode_packet(counter, switch::REPORT_STANDARD);
+    counter = (counter + 1) & 0x0f;
+    if hid.write(&packet).is_ok() {
+        let _ = switch_wait_for_reply(
+            hid,
+            switch::REPORT_SUBCOMMAND_REPLY,
+            Some(switch::subcommand::SET_REPORT_MODE),
+        );
+    }
+    (left_cal, right_cal, counter)
+}
+
+#[cfg(target_os = "linux")]
+fn run_switch_session_inner(
+    path: &str,
+    shutdown: &AtomicBool,
+    shared_state: &Arc<Mutex<SharedState>>,
+) -> anyhow::Result<()> {
+    use flydigi_proto::switch;
+    let mut hid = platform::linux::HidRaw::open(path)
+        .map_err(|e| anyhow::anyhow!("open/grab {path}: {e}"))?;
+    // Скрываем физический evdev от hid-nintendo на всю сессию, иначе
+    // игры увидят ввод и напрямую, и через виртуальный пад.
+    let _switch_evdev_grab = platform::linux::grab_switch_evdev();
+    let backend = platform::linux::LinuxOutput;
+    let mut pad = backend
+        .create_pad(vdev::PadModel::Xbox360)
+        .map_err(|e| anyhow::anyhow!("create_pad: {e}"))?;
+    let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
+        Ok(k) => Some(k),
+        Err(e) => {
+            tracing::warn!(error = %e, "виртуальная клавиатура недоступна: Key-действия профиля будут пропущены");
+            None
+        }
+    };
+    let mut mouse: Option<Box<dyn VirtualMouse>> = match backend.create_mouse() {
+        Ok(m) => Some(m),
+        Err(e) => {
+            tracing::warn!(error = %e, "виртуальная мышь недоступна: MouseButton-действия профиля будут пропущены");
+            None
+        }
+    };
+    let mut physical_mouse: Option<Box<dyn PhysicalMouse>> = match backend.create_physical_mouse() {
+        Ok(m) => Some(m),
+        Err(e) => {
+            tracing::warn!(error = %e, "физическая мышь недоступна: mouse->stick будет пропущен");
+            None
+        }
+    };
+    if let Ok(mut s) = shared_state.lock() {
+        s.device_connected = true;
+        s.device_path = Some(path.to_string());
+        s.device_kind = "switch-pro".to_string();
+        s.device_info = None;
+        s.led_summary = None;
+        s.device_summary = None;
+    }
+    let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
+    let (left_cal, right_cal, mut counter) = switch_init(&mut hid);
+    tracing::info!(profile = %engine.profile().name, path, "Switch Pro passthrough активен (hidraw + виртуальный пад)");
+    const STALL_TIMEOUT: Duration = Duration::from_secs(3);
+    const METRICS_INTERVAL: Duration = Duration::from_secs(1);
+    const LIVE_INTERVAL: Duration = Duration::from_millis(33);
+    const RUMBLE_REFRESH: Duration = Duration::from_millis(50);
+    let mut metrics = platform::linux::LatencyMetrics::new();
+    let mut last_input = Instant::now();
+    let mut last_metrics = Instant::now();
+    let mut last_live: Option<Instant> = None;
+    let mut last_frame: Option<Instant> = None;
+    let mut ipc_rumble_until: Option<Instant> = None;
+    let mut prev_buttons = flydigi_proto::state::Buttons::empty();
+    let mut muted = false;
+    let mut was_muted = false;
+    let mut last_analog: Option<Instant> = None;
+    let mut prev_analog: Option<flystation_ipc::AnalogSample> = None;
+    let mut mixer = platform::RumbleMixer::default();
+    let mut current_rumble = (0u16, 0u16);
+    let mut last_rumble_sent = Instant::now();
+    let mut buf = [0u8; 64];
+    while !shutdown.load(Ordering::SeqCst) {
+        if let Some(batch) =
+            apply_pending_profile(&mut engine, &mut applied_profile_toml, shared_state)
+        {
+            send_release_batch(&batch, &mut keyboard, &mut mouse, false);
+        }
+        reject_pending_device_op(shared_state, "Switch Pro");
+        let n = hid.read_timeout(&mut buf, 5)?;
+        if n > 0 {
+            if let Some(mut s) = switch::parse_input_calibrated(&buf[..n], &left_cal, &right_cal) {
+                last_input = Instant::now();
+                s.timestamp_ms = now_wall_ms();
+                record_macro_input(
+                    shared_state,
+                    &s,
+                    &mut prev_buttons,
+                    muted,
+                    &mut last_analog,
+                    &mut prev_analog,
+                );
+                if let Some(pm) = physical_mouse.as_mut() {
+                    match pm.poll_delta() {
+                        Ok((dx, dy)) if (dx, dy) != (0, 0) => {
+                            engine.feed_mouse_delta(dx, dy);
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::warn!(error = %e, "не удалось прочитать физическую мышь, отключаю mouse->stick до следующей сессии");
+                            physical_mouse = None;
+                        }
+                    }
+                }
+                let dt_ms = last_frame
+                    .map(|t| t.elapsed().as_secs_f32() * 1000.0)
+                    .unwrap_or(16.0);
+                last_frame = Some(Instant::now());
+                let process_start = Instant::now();
+                let out = engine.process_with_dt(&s, s.timestamp_ms, dt_ms);
+                if last_live
+                    .map(|t| t.elapsed() >= LIVE_INTERVAL)
+                    .unwrap_or(true)
+                {
+                    last_live = Some(Instant::now());
+                    muted = publish_live_state(
+                        shared_state,
+                        &s,
+                        &out.active_layer,
+                        muted,
+                        out.radial_menu
+                            .as_ref()
+                            .map(|snap| flystation_ipc::RadialLive {
+                                name: snap.name.clone(),
+                                labels: snap.labels.clone(),
+                                selected: snap.selected,
+                            }),
+                    );
+                }
+                if muted && !was_muted {
+                    let batch = engine.release_held();
+                    send_release_batch(&batch, &mut keyboard, &mut mouse, true);
+                    pad.send(&flydigi_proto::state::DeviceState::default())?;
+                }
+                was_muted = muted;
+                if let Some(slot) = out.slot_request {
+                    handle_slot_request(shared_state, slot);
+                }
+                if !muted {
+                    pad.send(&out.pad)?;
+                    for ev in &out.rumble_events {
+                        mixer.set_combo(
+                            platform::RumbleCommand {
+                                left: (ev.left as u16) << 8,
+                                right: (ev.right as u16) << 8,
+                                left_trigger: (ev.left_trigger as u16) << 8,
+                                right_trigger: (ev.right_trigger as u16) << 8,
+                            },
+                            Instant::now() + Duration::from_millis(ev.duration_ms),
+                        );
+                    }
+                    if let Some(kb) = keyboard.as_mut() {
+                        for ev in &out.key_events {
+                            if let Err(e) = kb.send_key(&ev.code, ev.pressed) {
+                                tracing::warn!(error = %e, code = %ev.code, "не удалось отправить клавишу");
+                            }
+                        }
+                    }
+                    if let Some(mouse) = mouse.as_mut() {
+                        for ev in &out.mouse_events {
+                            if let Err(e) = mouse.send_button(&ev.button, ev.pressed) {
+                                tracing::warn!(error = %e, button = %ev.button, "не удалось отправить кнопку мыши");
+                            }
+                        }
+                        if out.mouse_move != (0, 0) {
+                            if let Err(e) = mouse.move_by(out.mouse_move.0, out.mouse_move.1) {
+                                tracing::warn!(error = %e, "не удалось двигать виртуальную мышь");
+                            }
+                        }
+                    }
+                }
+                metrics.observe(process_start.elapsed());
+            }
+        } else if last_input.elapsed() > STALL_TIMEOUT {
+            anyhow::bail!("поток Switch Pro завис: нет репортов 0x30 дольше {STALL_TIMEOUT:?}");
+        }
+        poll_ipc_rumble(shared_state, &mut mixer, &mut ipc_rumble_until);
+        if let Some(cmd) = pad.poll_ff()? {
+            mixer.set_ff(cmd);
+        }
+        mixer.set_level(engine.profile().rumble_level);
+        if let Some(cmd) = mixer.poll(Instant::now()) {
+            current_rumble = (
+                cmd.left.max(cmd.left_trigger),
+                cmd.right.max(cmd.right_trigger),
+            );
+            hid.write(&switch::rumble_packet(
+                counter,
+                current_rumble.0,
+                current_rumble.1,
+            ))?;
+            counter = (counter + 1) & 0x0f;
+            last_rumble_sent = Instant::now();
+        } else if current_rumble != (0, 0) && last_rumble_sent.elapsed() >= RUMBLE_REFRESH {
+            hid.write(&switch::rumble_packet(
+                counter,
+                current_rumble.0,
+                current_rumble.1,
+            ))?;
+            counter = (counter + 1) & 0x0f;
+            last_rumble_sent = Instant::now();
+        }
+        if last_metrics.elapsed() >= METRICS_INTERVAL {
+            last_metrics = Instant::now();
+            publish_metrics(shared_state, &mut metrics);
+        }
+    }
+    let _ = hid.write(&switch::rumble_packet(counter, 0, 0));
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn run_xinput_session_inner(
     path: &std::path::Path,
@@ -618,7 +999,7 @@ fn run_xinput_session_inner(
         {
             send_release_batch(&batch, &mut keyboard, &mut mouse, false);
         }
-        reject_pending_device_op(shared_state);
+        reject_pending_device_op(shared_state, "XInput");
         xpad.poll_timeout(5)
             .map_err(|e| anyhow::anyhow!("чтение XInput {}: {e}", path.display()))?;
         let frame_start = Instant::now();
@@ -773,12 +1154,11 @@ fn send_release_batch(
     }
 }
 
-fn reject_pending_device_op(shared_state: &Arc<Mutex<SharedState>>) {
+fn reject_pending_device_op(shared_state: &Arc<Mutex<SharedState>>, mode: &str) {
     if let Ok(mut s) = shared_state.lock() {
         if s.pending_device_op.take().is_some() {
             s.device_op_busy = false;
-            s.device_op_error =
-                Some("операции с конфигом и LED недоступны в XInput-режиме".to_string());
+            s.device_op_error = Some(format!("операции с конфигом и LED недоступны для {mode}"));
         }
     }
 }
@@ -1038,6 +1418,15 @@ fn apply_pending_profile(
 
 #[cfg(not(target_os = "linux"))]
 fn run_session(
+    _path: &str,
+    _shutdown: &AtomicBool,
+    _shared_state: &Arc<Mutex<SharedState>>,
+) -> anyhow::Result<()> {
+    anyhow::bail!("демон пока реализован только для Linux")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_switch_session(
     _path: &str,
     _shutdown: &AtomicBool,
     _shared_state: &Arc<Mutex<SharedState>>,

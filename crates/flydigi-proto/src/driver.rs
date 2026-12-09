@@ -30,7 +30,24 @@ impl DeviceDriver for V1Driver {
     }
 }
 
+/// Драйвер Nintendo Switch Pro Controller (057e:2009, репорт 0x30).
+pub struct SwitchProDriver;
+
+impl DeviceDriver for SwitchProDriver {
+    fn id(&self) -> &'static str {
+        "switch-pro"
+    }
+
+    fn matches(&self, vid: u16, pid: u16) -> bool {
+        crate::switch::is_switch_pro(vid, pid)
+    }
+
+    fn parse_input(&self, report: &[u8]) -> Option<DeviceState> {
+        crate::switch::parse_input(report)
+    }
+}
+
 /// Реестр драйверов. Новые устройства добавляются сюда.
 pub fn registry() -> Vec<Box<dyn DeviceDriver>> {
-    vec![Box::new(V1Driver)]
+    vec![Box::new(V1Driver), Box::new(SwitchProDriver)]
 }

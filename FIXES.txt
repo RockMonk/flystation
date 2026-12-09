@@ -1567,3 +1567,24 @@ V4P, затем Switch Pro), по выбору пользователя.
   - cargo fmt --all — применён; cargo clippy --workspace --all-targets -- -D warnings — OK.
   - cargo test --workspace — 243 passed, 0 failed (flydigi-proto 34 + 7 property, flystation-ipc 7, flystation-ui 78, flystationd 10, input-engine 86, platform 20, vdev 1). Новые тесты: sector_from_stick (кардинальные/диагональные сектора, мёртвая зона), открытие меню удержанием, выбор сектора правым стиком, импульс при отпускании, отпускание без выбора.
   - cargo build --release — OK. Живая проверка на геймпаде — за пользователем.
+
+2026-12-09 — Поддержка Nintendo Switch Pro Controller
+Файлы:
+  - crates/flydigi-proto/src/switch.rs (новый), src/discovery.rs, src/driver.rs, src/lib.rs, src/state.rs, tests/parser_fuzz.rs
+  - crates/flystationd/src/main.rs, src/ipc.rs
+  - crates/platform/src/linux.rs
+  - crates/input-engine/src/profile.rs, src/engine.rs
+  - crates/flystation-ui/src/app.rs, src/pages/layout.rs, src/pages/analog.rs, src/pages/combos.rs, src/pages/radial.rs, src/pages/rumble.rs, src/widgets/pad_diagram.rs
+  - contrib/udev/70-flystation.rules, contrib/environment.d/flystation.conf
+  - README.md, PLAN.md, docs/PROFILES.md, FIXES.txt
+Изменения:
+  - Протокол (flydigi-proto::switch): VID 057e PID 2009; USB-инициализация 0x80 (handshake, baud, handshake, no-timeout), subcommands через репорт 0x01 (device info, режим репортов 0x30, IMU, вибрация, светодиоды игрока, чтение SPI), ответы 0x21 с ACK и эхом subcommand. Разбор стандартного репорта 0x30: кнопки A/B/X/Y по позиции как в SDL (физическая B — Buttons::A, A — B, Y — X, X — Y), крестовина, L/R/ZL/ZR (ZL/ZR цифровые, lt/rt только 0/255), Capture, Plus/Minus, Home, стики 12 бит с калибровкой и инверсией Y, батарея (уровень 0..5, 6 — зарядка), IMU: три сэмпла, берётся последний, accel 1/4096 g, gyro 1/16.384 °/с.
+  - Калибровки стиков: заводские из SPI (0x603d левый, 0x6046 правый, порядок полей у правого иной) и пользовательские (0x8010/0x801b, магия B2 A1) поверх заводских; невалидная калибровка с нулевыми диапазонами отклоняется, иначе дефолт 2048±1400.
+  - Демон: отдельная сессия run_switch_session — hidraw, виртуальный Xbox-пад, клавиатура/мышь, тот же движок и профили, что у V1/XInput; тип устройства switch-pro ставится до загрузки профиля, чужие профили отклоняются, операции конфига Flydigi отклоняются. Инициализация: USB-handshake пропускается на Bluetooth (нет ответа 0x81 на первый шаг), затем вибрация, IMU, светодиод P1, калибровки из SPI и режим 0x30 последним. HD-вибрация репортом 0x10 с обновлением каждые 50 мс; LT добавляется к левому актуатору, RT — к правому. Stall 3 с без репортов 0x30 завершает сессию для переподключения.
+  - Скрытие физического пада: evdev от hid-nintendo (057e:2009) захватывается grab-ом на всю сессию (platform::grab_switch_evdev), плюс 0x057e/0x2009 добавлен в SDL_GAMECONTROLLER_IGNORE_DEVICES; udev даёт uaccess на hidraw 057e:2009.
+  - Профили и UI: device = "switch-pro" как отдельный тип с тем же разделением профилей (чужой профиль — только просмотр на своей схеме). Схема пада без M1–M4 и C/Z, но с Capture; редакторы кнопок/зон/макросов/radial фильтруют список кнопок по типу устройства (button_names_for_kind); панель вибрации поясняет HD-актуаторы; страница «Подсветка» объясняет отсутствие LED-конфига; батарея в сайдбаре — уровень 0..5 или «зарядка».
+  - Тесты: юнит-тесты протокола (кнопки, калибровки, IMU, ответы SPI, пакеты, HD-rumble) и property-тесты parser_fuzz для Switch (вход 0x30, калибровки, ответы subcommand не паникуют и держат инварианты).
+Проверка:
+  - cargo fmt --all — применён; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo test --workspace — 255 passed, 0 failed.
+  - cargo build --release — OK. Живая проверка на Switch Pro (USB и Bluetooth) — за пользователем.

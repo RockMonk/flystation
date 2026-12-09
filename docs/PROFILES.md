@@ -8,8 +8,11 @@
 
 - `device = "vader4pro"` — Flydigi Vader 4 Pro в DInput/V1-режиме.
 - `device = "xinput"` — универсальный XInput Controller.
+- `device = "switch-pro"` — Nintendo Switch Pro Controller (057e:2009, USB/Bluetooth HID).
 
 Профиль чужого типа остаётся в списке и открывается для просмотра на схеме своего геймпада, но применить его к подключённому железу нельзя. Это ограничение проверяют и UI, и демон.
+
+У Switch Pro Controller есть кнопка Capture и IMU (гироскоп и акселерометр), но нет M1–M4, C/Z и аналоговых триггеров: ZL/ZR цифровые, поэтому lt/rt принимают только 0 или 255. Конфиг Flydigi и LED-подсветка недоступны; демон включает светодиод игрока P1 и HD-вибрацию двух актуаторов.
 
 ## Базовая структура
 
@@ -106,7 +109,7 @@ menu = "quick"
 
 ## Gyro и мышь
 
-Блоки `[gyro]`, `[gyro.flick]`, `[gyro.virtual_gyro]`, `[stick_to_mouse]` и `[mouse_to_stick]` описывают gyro-aim, flick stick, виртуальный gyro и преобразования стик↔мышь. Полный пример — `profiles/advanced.toml`. В XInput-режиме gyro и LED недоступны аппаратно, поэтому соответствующие настройки не применяются к XInput-профилям.
+Блоки `[gyro]`, `[gyro.flick]`, `[gyro.virtual_gyro]`, `[stick_to_mouse]` и `[mouse_to_stick]` описывают gyro-aim, flick stick, виртуальный gyro и преобразования стик↔мышь. Полный пример — `profiles/advanced.toml`. В XInput-режиме gyro и LED недоступны аппаратно, поэтому соответствующие настройки не применяются к XInput-профилям. У Switch Pro gyro доступен через IMU стандартного репорта 0x30 и работает с теми же настройками `[gyro]`; LED-конфига Flydigi у него нет.
 
 ## Проверка профиля
 

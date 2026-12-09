@@ -38,6 +38,7 @@ pub struct RumbleViewState<'a> {
     /// Общий уровень вибрации профиля, 0..=100 %.
     pub level: f32,
     pub xinput: bool,
+    pub switch_pro: bool,
     pub number_edit: Option<&'a NumberEdit>,
 }
 
@@ -85,6 +86,7 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
         duration_ms,
         level,
         xinput,
+        switch_pro,
         number_edit,
     } = state;
     let mut col = column![text("Виброотклик").size(15)].spacing(10);
@@ -124,12 +126,12 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
     ));
     // В XInput отдельных моторов триггеров нет: LT идёт в левый мотор,
     // RT — в правый, подписываем это прямо на ползунках (P1).
-    let lt_label: &str = if xinput {
+    let lt_label: &str = if xinput || switch_pro {
         "Левый триггер LT → левый мотор"
     } else {
         "Левый триггер LT"
     };
-    let rt_label: &str = if xinput {
+    let rt_label: &str = if xinput || switch_pro {
         "Правый триггер RT → правый мотор"
     } else {
         "Правый триггер RT"
@@ -151,6 +153,13 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
     if xinput {
         col = col.push(
             text("У XInput-геймпадов отдельных моторов триггеров нет: LT добавляется к левому мотору, RT — к правому, поэтому проверка триггеров ощущается в ручках геймпада.")
+                .size(12)
+                .style(theme::muted_style),
+        );
+    }
+    if switch_pro {
+        col = col.push(
+            text("У Switch Pro Controller HD-вибрация идёт на два актуатора в ручках: LT добавляется к левому, RT — к правому, отдельных моторов триггеров нет.")
                 .size(12)
                 .style(theme::muted_style),
         );

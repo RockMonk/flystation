@@ -257,7 +257,7 @@ pub fn view<'a>(
     key_capture: Option<(usize, usize)>,
     button_capture: Option<(usize, usize)>,
     number_edit: Option<&'a NumberEdit>,
-    xinput: bool,
+    kind: &str,
 ) -> Element<'a, CombosMessage> {
     let mut col = column![
         text("Макросы").size(16),
@@ -322,7 +322,7 @@ pub fn view<'a>(
                 key_capture,
                 button_capture,
                 number_edit,
-                xinput,
+                kind,
             ));
             let status = match combo.validate() {
                 Ok(()) => "комбо валидно".to_string(),
@@ -344,13 +344,14 @@ fn step_target_picker<'a>(
     step: &'a ComboStep,
     key_capture: Option<(usize, usize)>,
     button_capture: Option<(usize, usize)>,
-    xinput: bool,
+    kind: &str,
 ) -> Option<Element<'a, CombosMessage>> {
     let target = step_target(step)?;
     match step {
         ComboStep::PressButton { .. } | ComboStep::ReleaseButton { .. } => {
             let current = short_button_name(target);
-            let options = options_with_current(crate::pages::layout::button_names(xinput), current);
+            let options =
+                options_with_current(crate::pages::layout::button_names_for_kind(kind), current);
             let capturing = button_capture == Some((idx, j));
             Some(
                 row![
@@ -443,7 +444,7 @@ fn combo_editor<'a>(
     key_capture: Option<(usize, usize)>,
     button_capture: Option<(usize, usize)>,
     number_edit: Option<&'a NumberEdit>,
-    xinput: bool,
+    kind: &str,
 ) -> Element<'a, CombosMessage> {
     let mut col = column![
         row![
@@ -470,8 +471,7 @@ fn combo_editor<'a>(
     .spacing(8);
     for (j, step) in combo.steps.iter().enumerate() {
         let mut r = row![text(format!("{}. {}", j + 1, step_summary(step)))].spacing(8);
-        if let Some(picker) = step_target_picker(idx, j, step, key_capture, button_capture, xinput)
-        {
+        if let Some(picker) = step_target_picker(idx, j, step, key_capture, button_capture, kind) {
             r = r.push(picker);
         }
         if let Some(num) = step_number(step) {

@@ -28,6 +28,7 @@ bitflags! {
         const DPAD_DOWN = 1 << 20;
         const DPAD_LEFT = 1 << 21;
         const DPAD_RIGHT = 1 << 22;
+        const CAPTURE = 1 << 23;
     }
 }
 
