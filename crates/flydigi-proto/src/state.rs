@@ -80,6 +80,21 @@ impl Hat {
             _ => Self::Center,
         }
     }
+
+    /// Координаты hat: x — вправо +, y — вниз + (как в evdev).
+    pub fn xy(self) -> (i32, i32) {
+        match self {
+            Self::Center => (0, 0),
+            Self::Up => (0, -1),
+            Self::UpRight => (1, -1),
+            Self::Right => (1, 0),
+            Self::DownRight => (1, 1),
+            Self::Down => (0, 1),
+            Self::DownLeft => (-1, 1),
+            Self::Left => (-1, 0),
+            Self::UpLeft => (-1, -1),
+        }
+    }
 }
 
 impl Hat {

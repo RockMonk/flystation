@@ -32,6 +32,12 @@ pub enum ActionKindChoice {
     Chord,
     /// Radial-меню — открывается, пока зажата кнопка (Action::Radial).
     Radial,
+    /// Гироскоп: включить/выключить (Action::GyroToggle).
+    GyroToggle,
+    /// Гироскоп: включить (Action::GyroOn).
+    GyroOn,
+    /// Гироскоп: выключить (Action::GyroOff).
+    GyroOff,
 }
 
 impl ActionKindChoice {
@@ -47,6 +53,9 @@ impl ActionKindChoice {
             Self::Combo => "Макрос",
             Self::Chord => "Комбо",
             Self::Radial => "Radial",
+            Self::GyroToggle => "Гиро вкл/выкл",
+            Self::GyroOn => "Гиро вкл",
+            Self::GyroOff => "Гиро выкл",
         }
     }
 
@@ -62,6 +71,9 @@ impl ActionKindChoice {
             Some(Action::Combo { .. }) => Self::Combo,
             Some(Action::Chord { .. }) => Self::Chord,
             Some(Action::Radial { .. }) => Self::Radial,
+            Some(Action::GyroToggle) => Self::GyroToggle,
+            Some(Action::GyroOn) => Self::GyroOn,
+            Some(Action::GyroOff) => Self::GyroOff,
         }
     }
 }
@@ -225,8 +237,10 @@ pub(crate) fn options_with_current(mut options: Vec<String>, current: &str) -> V
     options
 }
 
-/// Имена кнопок по типу устройства: у Switch Pro нет M1–M4 и C/Z,
-/// но есть CAPTURE; у XInput нет и CAPTURE.
+/// Имена кнопок-целей по стандарту выхода профиля (output_device):
+/// у Switch Pro нет M1–M4 и C/Z, но есть CAPTURE; у XInput нет и CAPTURE.
+/// Аргумент — значение output_device ("xinput" / "switch-pro"),
+/// а не тип подключённого входа.
 pub fn button_names_for_kind(kind: &str) -> Vec<String> {
     ALL_BUTTONS
         .iter()
@@ -336,6 +350,9 @@ pub fn action_label(action: &Action) -> String {
                 .join(" + ")
         ),
         Action::Radial { menu } => format!("radial-меню {menu}"),
+        Action::GyroToggle => "гиро: вкл/выкл".to_string(),
+        Action::GyroOn => "гиро: вкл".to_string(),
+        Action::GyroOff => "гиро: выкл".to_string(),
     }
 }
 
@@ -360,6 +377,9 @@ pub fn action_target(action: &Action) -> String {
         Action::Combo { name } => name.clone(),
         Action::Chord { targets } => targets.join("+"),
         Action::Radial { menu } => menu.clone(),
+        Action::GyroToggle => "gyro_toggle".to_string(),
+        Action::GyroOn => "gyro_on".to_string(),
+        Action::GyroOff => "gyro_off".to_string(),
     }
 }
 
@@ -389,6 +409,9 @@ pub fn action_badge(action: &Action) -> String {
         Action::Combo { name } => format!("Co:{}", name.chars().take(4).collect::<String>()),
         Action::Chord { targets } => format!("Ch{}", targets.len()),
         Action::Radial { menu } => format!("Rd:{}", menu.chars().take(4).collect::<String>()),
+        Action::GyroToggle => "Gy~".to_string(),
+        Action::GyroOn => "Gy+".to_string(),
+        Action::GyroOff => "Gy-".to_string(),
     }
 }
 
@@ -620,6 +643,9 @@ pub fn button_inspector<'a>(
         ActionKindChoice::Shift,
         ActionKindChoice::Combo,
         ActionKindChoice::Radial,
+        ActionKindChoice::GyroToggle,
+        ActionKindChoice::GyroOn,
+        ActionKindChoice::GyroOff,
     ] {
         kind_row = kind_row.push(chip(
             k.label().to_string(),
@@ -736,6 +762,13 @@ pub fn button_inspector<'a>(
                     ]
                     .spacing(8)
                     .align_y(iced::Alignment::Center),
+                );
+            }
+            Action::GyroToggle | Action::GyroOn | Action::GyroOff => {
+                col = col.push(
+                    text("Действие гироскопа без цели: срабатывает по нажатию кнопки-источника и меняет главный выключатель gyro поверх режимов активации.")
+                        .size(12)
+                        .style(theme::muted_style),
                 );
             }
             Action::Chord { targets } => {

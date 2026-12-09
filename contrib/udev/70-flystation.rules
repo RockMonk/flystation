@@ -21,3 +21,5 @@ SUBSYSTEM=="hid", ACTION=="add", KERNEL=="0003:04B4:2412.*", ENV{HID_PHYS}=="*/i
 SUBSYSTEM=="hid", ACTION=="add", KERNEL=="0003:37D7:*", ENV{HID_PHYS}=="*/input0", RUN+="/bin/sh -c 'echo %k > /sys%p/driver/unbind'"
 # Доступ к uinput (обычно уже есть через uaccess; правило на всякий случай).
 KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"
+# Доступ к uhid для виртуального Switch Pro пада (output_device = "switch-pro").
+KERNEL=="uhid", TAG+="uaccess", OPTIONS+="static_node=uhid"

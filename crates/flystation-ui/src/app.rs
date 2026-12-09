@@ -234,6 +234,7 @@ pub enum Message {
     DraftRevert,
     DraftUndo,
     DraftRedo,
+    SetOutputDevice(String),
     FocusLayoutSearch,
     ProfileApplied(Result<String, String>),
     ProfileSaved(Result<String, String>),
@@ -1418,6 +1419,14 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::SetOutputDevice(output) => {
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|profile| {
+                    profile.output_device = output;
+                });
+            }
+            Task::none()
+        }
         Message::FocusLayoutSearch => {
             state.page = Page::Mapping;
             state.mapping_panel = MappingPanel::Bindings;
@@ -1917,6 +1926,9 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
                             _ => radial_name.clone().unwrap_or_default(),
                         },
                     },
+                    ActionKindChoice::GyroToggle => Action::GyroToggle,
+                    ActionKindChoice::GyroOn => Action::GyroOn,
+                    ActionKindChoice::GyroOff => Action::GyroOff,
                 };
                 layer.map.insert(selected.clone(), action);
             });
@@ -1953,8 +1965,12 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
                         Action::Shift { layer } => *layer = target.clone(),
                         Action::Combo { name } => *name = target.clone(),
                         Action::Radial { menu } => *menu = target.clone(),
-                        // Цели комбо правятся отдельными сообщениями.
-                        Action::Chord { .. } => {}
+                        // Цели комбо правятся отдельными сообщениями,
+                        // у gyro-действий цели нет.
+                        Action::Chord { .. }
+                        | Action::GyroToggle
+                        | Action::GyroOn
+                        | Action::GyroOff => {}
                     }
                 }
             });
@@ -3655,6 +3671,20 @@ fn profile_info_row(state: &FlyStation) -> Element<'_, Message> {
             .align_y(Alignment::Center),
         );
     }
+    if let Some(draft) = &state.draft {
+        let output = draft.current().output_device.as_str();
+        info = info.push(text("Выход").size(12).style(theme::muted_style));
+        info = info.push(app_chip(
+            "XInput".to_string(),
+            output == "xinput",
+            Message::SetOutputDevice("xinput".to_string()),
+        ));
+        info = info.push(app_chip(
+            "Switch Pro".to_string(),
+            output == "switch-pro",
+            Message::SetOutputDevice("switch-pro".to_string()),
+        ));
+    }
 
     info.into()
 }
@@ -3926,7 +3956,12 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         .unwrap_or_default();
     let xinput = is_xinput(state);
     let switch_pro = is_switch_pro(state);
-    let kind = connected_kind(state);
+    // Цели кнопок (button:/chord/зоны/radial) фильтруются по стандарту
+    // выхода профиля, а не по подключённому входу: XInput-пад может
+    // выдавать CAPTURE виртуального Switch Pro, а M1–M4/C/Z на выходе
+    // Switch Pro нет. Источники (схема пада) по-прежнему фильтруются
+    // по входу через xinput/switch_pro выше.
+    let kind = profile.output_device.as_str();
     let pad_view = if xinput || switch_pro {
         PadView::Top
     } else {

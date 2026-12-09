@@ -1590,3 +1590,24 @@ V4P, затем Switch Pro), по выбору пользователя.
   - cargo test --workspace — 256 passed, 0 failed.
   - cargo build --release — OK.
   - Живая проверка на Vader 4 Pro в режиме Switch Pro по Bluetooth 2026-12-09: кнопки/стики/крестовина — по позиции как в SDL, двойного ввода нет (физический evdev — 0 событий, виртуальный — 24948), HD-вибрация слева/справа/вместе подтверждена, IMU: yaw/pitch/roll исправлены и подтверждены пользователем; Capture и индикатор игрока P1 у Vader 4 Pro в этом режиме физически отсутствуют.
+
+2026-12-09 — Кросс-стандартный вывод: output_device, gyro-действия и виртуальный Switch Pro
+Файлы:
+  - crates/input-engine/src/profile.rs, src/engine.rs
+  - crates/flydigi-proto/src/switch.rs, src/state.rs
+  - crates/platform/src/linux.rs
+  - crates/flystationd/src/main.rs
+  - crates/flystation-ui/src/app.rs, src/pages/layout.rs
+  - contrib/udev/70-flystation.rules
+  - docs/PROFILES.md, FIXES.txt
+Изменения:
+  - Профиль: новое поле output_device — "xinput" (по умолчанию; старые профили без поля ведут себя как раньше) или "switch-pro"; другие значения отклоняются валидацией. Хелперы output_device_label/output_pad_model.
+  - Движок: действия GyroToggle/GyroOn/GyroOff (type = "gyro_toggle"/"gyro_on"/"gyro_off") — главный выключатель gyro поверх gyro.enabled и режимов активации: None — как в профиле, Some(true) принудительно включает aim и выходной gyro, Some(false) гасит и то и другое; EngineOutput.gyro_on. Без явного действия passthrough и virtual gyro в выходной пад работают как раньше.
+  - Виртуальный Switch Pro (platform::LinuxSwitchPad, /dev/uhid, 057e:2009): HID-дескриптор, CREATE2, входной репорт 0x30 из DeviceState (pack_stick с калибровкой 2048±1400, IMU, цифровые ZL/ZR при lt/rt >= 128), ответы 0x21 на subcommand (device info, калибровки стиков из SPI, напряжение) и 0x81 на USB-команды, HD-вибрация хоста через poll_ff; неизменное состояние повторяется не чаще раза в 16 мс.
+  - Демон: sync_output_pad пересоздаёт виртуальный пад при применении профиля с другим output_device (во всех трёх сессиях — V1, Switch, XInput); при ошибке создания (например, нет доступа к /dev/uhid) остаётся на текущем выходе, пишет предупреждение и повторяет попытку не чаще раза в 5 секунд. udev: KERNEL=="uhid", TAG+="uaccess".
+  - UI: переключатель выхода XInput / Switch Pro в строке профиля карточки пада (Message::SetOutputDevice); списки кнопок-целей (действия, комбо, зоны, radial) фильтруются по output_device профиля, а не по подключённому входу: у выхода Switch Pro есть CAPTURE, но нет M1–M4 и C/Z. Алиасы кнопок в движке: L/R, ZL/ZR, PLUS/MINUS, HOME.
+  - Документация: раздел «Стандарт выхода» в docs/PROFILES.md.
+Проверка:
+  - cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo test --workspace — 259 passed, 0 failed (flydigi-proto 44 + 10 property, flystation-ipc 7, flystation-ui 78, flystationd 10, input-engine 89, platform 20, vdev 1). Новые тесты: standard_report_roundtrip (состояние → репорт 0x30 → парсер, rumble хоста), output_device_defaults_and_validates, gyro_mapping_actions_toggle_master_switch (GyroToggle/GyroOn/GyroOff поверх gyro.enabled = false).
+  - cargo build --release — OK. Живая проверка виртуального Switch Pro на играх — за пользователем.

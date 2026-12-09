@@ -57,21 +57,21 @@ pub fn parse_button(name: &str) -> Option<Buttons> {
         "B" | "BTN_EAST" => Some(Buttons::B),
         "X" | "BTN_WEST" => Some(Buttons::X),
         "Y" | "BTN_NORTH" => Some(Buttons::Y),
-        "LB" | "BTN_TL" => Some(Buttons::LB),
-        "RB" | "BTN_TR" => Some(Buttons::RB),
+        "LB" | "BTN_TL" | "L" => Some(Buttons::LB),
+        "RB" | "BTN_TR" | "R" => Some(Buttons::RB),
         "LS" | "BTN_THUMBL" => Some(Buttons::LS),
         "RS" | "BTN_THUMBR" => Some(Buttons::RS),
-        "START" | "BTN_START" => Some(Buttons::START),
-        "BACK" | "BTN_SELECT" => Some(Buttons::BACK),
-        "GUIDE" | "BTN_MODE" => Some(Buttons::GUIDE),
+        "START" | "BTN_START" | "PLUS" => Some(Buttons::START),
+        "BACK" | "BTN_SELECT" | "MINUS" => Some(Buttons::BACK),
+        "GUIDE" | "BTN_MODE" | "HOME" => Some(Buttons::GUIDE),
         "M1" | "BTN_TRIGGER_HAPPY1" => Some(Buttons::M1),
         "M2" | "BTN_TRIGGER_HAPPY2" => Some(Buttons::M2),
         "M3" | "BTN_TRIGGER_HAPPY3" => Some(Buttons::M3),
         "M4" | "BTN_TRIGGER_HAPPY4" => Some(Buttons::M4),
         "C" | "BTN_TRIGGER_HAPPY5" => Some(Buttons::C),
         "Z" | "BTN_TRIGGER_HAPPY6" => Some(Buttons::Z),
-        "LT" | "LT_DIGITAL" | "BTN_TL2" => Some(Buttons::LT_DIGITAL),
-        "RT" | "RT_DIGITAL" | "BTN_TR2" => Some(Buttons::RT_DIGITAL),
+        "LT" | "LT_DIGITAL" | "BTN_TL2" | "ZL" => Some(Buttons::LT_DIGITAL),
+        "RT" | "RT_DIGITAL" | "BTN_TR2" | "ZR" => Some(Buttons::RT_DIGITAL),
         "DPAD_UP" => Some(Buttons::DPAD_UP),
         "DPAD_DOWN" => Some(Buttons::DPAD_DOWN),
         "DPAD_LEFT" => Some(Buttons::DPAD_LEFT),
@@ -123,6 +123,8 @@ pub struct EngineOutput {
     pub shortcut_action: Option<String>,
     /// Открытое radial-меню для оверлея; None — меню закрыто.
     pub radial_menu: Option<RadialSnapshot>,
+    /// Текущее состояние главного выключателя gyro (для live-состояния UI).
+    pub gyro_on: bool,
 }
 
 /// Владелец зажатой клавиши/кнопки мыши. Код отпускается, когда его
@@ -239,6 +241,12 @@ pub struct Engine {
     gyro_processor: GyroProcessor,
     /// Состояние переключения gyro (режим Toggle): вкл/выкл.
     gyro_toggle_on: bool,
+    /// Главный выключатель gyro из маппинга (GyroToggle/GyroOn/GyroOff).
+    /// None — явного переопределения не было: gyro-aim следует
+    /// gyro.enabled профиля, а passthrough/virtual gyro в выходной
+    /// пад работают как раньше. Some(true) — принудительно включить
+    /// и aim, и выходной gyro; Some(false) — выключить всё.
+    gyro_master_on: Option<bool>,
     /// Была ли зажата кнопка-активатор gyro на прошлом кадре (фронт для Toggle).
     prev_gyro_activation_held: bool,
     prev_now_ms: Option<u64>,
@@ -272,6 +280,7 @@ impl Engine {
             radial_pulse: None,
             gyro_processor: GyroProcessor::new(),
             gyro_toggle_on: false,
+            gyro_master_on: None,
             prev_gyro_activation_held: false,
             prev_now_ms: None,
             stick_mouse_processor: StickToMouseProcessor::new(),
@@ -341,6 +350,7 @@ impl Engine {
         self.radial_pulse = None;
         self.gyro_processor.reset();
         self.gyro_toggle_on = false;
+        self.gyro_master_on = None;
         self.prev_gyro_activation_held = false;
         self.prev_now_ms = None;
         self.stick_mouse_processor.reset();
@@ -649,6 +659,22 @@ impl Engine {
                         }
                     }
                     Action::Shift { .. } => {}
+                    Action::GyroToggle => {
+                        if eff_pressed && !eff_was {
+                            self.gyro_master_on =
+                                Some(!self.gyro_master_on.unwrap_or(self.profile.gyro.enabled));
+                        }
+                    }
+                    Action::GyroOn => {
+                        if eff_pressed && !eff_was {
+                            self.gyro_master_on = Some(true);
+                        }
+                    }
+                    Action::GyroOff => {
+                        if eff_pressed && !eff_was {
+                            self.gyro_master_on = Some(false);
+                        }
+                    }
                     Action::Chord { targets } => {
                         // Комбо: одновременное нажатие всех целей, пока
                         // источник зажат. Клавиши/мышь — по краям через
@@ -1048,9 +1074,15 @@ impl Engine {
                 }
             }
         };
+        let gyro_active = gyro_active && self.gyro_master_on != Some(false);
+        // Главный выключатель из маппинга (GyroToggle/GyroOn/GyroOff)
+        // — поверх gyro.enabled профиля: GyroOn при enabled=false
+        // должен включать и gyro-aim, а не только passthrough pad.gyro.
+        let mut effective_gyro = gyro_settings.clone();
+        effective_gyro.enabled = self.gyro_master_on.unwrap_or(gyro_settings.enabled);
         let gyro_out =
             self.gyro_processor
-                .process(gyro_settings, input.gyro, dt_ms, now_ms, gyro_active);
+                .process(&effective_gyro, input.gyro, dt_ms, now_ms, gyro_active);
         let mut mouse_move = (gyro_out.mouse_dx, gyro_out.mouse_dy);
         if let Some((sx, sy)) = gyro_out.stick {
             pad.rx = sx;
@@ -1093,6 +1125,9 @@ impl Engine {
         }
         if gyro_settings.invert_z {
             pad.gyro[2] = -pad.gyro[2];
+        }
+        if self.gyro_master_on == Some(false) {
+            pad.gyro = [0.0; 3];
         }
 
         // Собираем события из списков кодов (аллокации только здесь,
@@ -1166,6 +1201,7 @@ impl Engine {
             slot_request,
             shortcut_action,
             radial_menu,
+            gyro_on: self.gyro_master_on.unwrap_or(self.profile.gyro.enabled),
         }
     }
 }
@@ -1175,6 +1211,7 @@ impl Default for Profile {
         Self {
             name: "default".into(),
             device: "vader4pro".into(),
+            output_device: "xinput".into(),
             layers: vec![crate::profile::Layer {
                 name: "base".into(),
                 map: Default::default(),
@@ -1203,6 +1240,7 @@ mod tests {
         Profile {
             name: "test".into(),
             device: "vader4pro".into(),
+            output_device: "xinput".into(),
             layers: vec![Layer {
                 name: "base".into(),
                 map,
@@ -1563,6 +1601,7 @@ mod tests {
         Profile {
             name: "test".into(),
             device: "vader4pro".into(),
+            output_device: "xinput".into(),
             layers: vec![
                 Layer {
                     name: "base".into(),
@@ -2050,6 +2089,58 @@ mod tests {
         let mut s = state(Buttons::empty());
         s.gyro = [10.0, 20.0, 30.0];
         assert_eq!(e.process(&s, 0).pad.gyro, [10.0, 20.0, -30.0]);
+    }
+
+    #[test]
+    fn gyro_mapping_actions_toggle_master_switch() {
+        let mut map = BTreeMap::new();
+        map.insert("M1".into(), Action::GyroToggle);
+        map.insert("M2".into(), Action::GyroOff);
+        map.insert("M3".into(), Action::GyroOn);
+        let mut p = profile_with(map);
+        // Gyro-aim в профиле выключен: без явного действия passthrough
+        // в выходной пад сохраняется, мышь от gyro не двигается.
+        p.gyro.smoothing = 0.0;
+        p.gyro.deadzone_dps = 0.0;
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::empty());
+        s.gyro = [0.0, 100.0, 0.0];
+        let out = e.process(&s, 0);
+        assert_eq!(out.mouse_move, (0, 0));
+        assert_eq!(out.pad.gyro, [0.0, 100.0, 0.0]);
+        assert!(!out.gyro_on);
+        // GyroToggle включает aim поверх gyro.enabled = false.
+        let mut s = state(Buttons::M1);
+        s.gyro = [0.0, 100.0, 0.0];
+        let out = e.process(&s, 16);
+        assert_eq!(out.mouse_move, (3, 0));
+        assert!(out.gyro_on);
+        let mut s = state(Buttons::empty());
+        s.gyro = [0.0, 100.0, 0.0];
+        e.process(&s, 32);
+        // Повторный GyroToggle выключает и aim, и выходной gyro.
+        let mut s = state(Buttons::M1);
+        s.gyro = [0.0, 100.0, 0.0];
+        let out = e.process(&s, 48);
+        assert_eq!(out.mouse_move, (0, 0));
+        assert_eq!(out.pad.gyro, [0.0; 3]);
+        assert!(!out.gyro_on);
+        let mut s = state(Buttons::empty());
+        s.gyro = [0.0, 100.0, 0.0];
+        e.process(&s, 64);
+        // GyroOn / GyroOff идемпотентны и работают по фронту.
+        let mut s = state(Buttons::M3);
+        s.gyro = [0.0, 100.0, 0.0];
+        let out = e.process(&s, 80);
+        assert_eq!(out.mouse_move, (3, 0));
+        assert!(out.gyro_on);
+        let mut s = state(Buttons::M2);
+        s.gyro = [0.0, 100.0, 0.0];
+        let out = e.process(&s, 96);
+        assert_eq!(out.mouse_move, (0, 0));
+        assert_eq!(out.pad.gyro, [0.0; 3]);
+        assert!(!out.gyro_on);
     }
 
     #[test]
