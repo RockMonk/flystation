@@ -5,6 +5,7 @@
 //! переоткрывает. Остановка — Ctrl-C / SIGTERM (systemd).
 
 mod device_op;
+mod hid_visibility;
 mod ipc;
 mod logging;
 
@@ -186,11 +187,12 @@ fn run_session_inner(
     let mut hid = platform::linux::HidRaw::open(path)
         .map_err(|e| anyhow::anyhow!("open/grab {path}: {e}"))?;
     let backend = platform::linux::LinuxOutput;
-    let mut pad = backend
-        .create_pad(vdev::PadModel::Xbox360)
-        .map_err(|e| anyhow::anyhow!("create_pad: {e}"))?;
-    let mut output_device = "xinput".to_string();
+    // Виртуальный пад создаётся sync_output_pad по output_device
+    // применённого профиля; в родном режиме (native) его нет.
+    let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
+    let mut output_device = String::new();
     let mut output_attempt: Option<Instant> = None;
+    let mut hid_visibility = hid_visibility::HidVisibility::default();
     let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
         Ok(k) => Some(k),
         Err(e) => {
@@ -287,6 +289,13 @@ fn run_session_inner(
             &engine.profile().output_device,
             &mut output_attempt,
         );
+        // Родной режим: физический геймпад виден играм, захват снят,
+        // а игровой интерфейс возвращён hid-generic помощником
+        // (на ядре 7.x скрытие — udev-отвязка, grab недоступен).
+        hid.set_grabbed(!input_engine::profile::is_native_output(
+            &engine.profile().output_device,
+        ));
+        hid_visibility.sync(&engine.profile().output_device);
         // Берём queued-операцию конфига из IPC: один владелец hidraw —
         // сессия; второй процесс в устройство не пишет.
         if device_op.is_none() {
@@ -431,7 +440,9 @@ fn run_session_inner(
                             let _ = mouse.send_button(&ev.button, false);
                         }
                     }
-                    pad.send(&flydigi_proto::state::DeviceState::default())?;
+                    if let Some(pad) = pad.as_mut() {
+                        pad.send(&flydigi_proto::state::DeviceState::default())?;
+                    }
                 }
                 was_muted = muted;
                 if let Some(slot) = out.slot_request {
@@ -440,7 +451,9 @@ fn run_session_inner(
                 // Mute глушит только вывод движка: ввод, буфер событий
                 // и live-монитор продолжают работать.
                 if !muted {
-                    pad.send(&out.pad)?;
+                    if let Some(pad) = pad.as_mut() {
+                        pad.send(&out.pad)?;
+                    }
                     for ev in &out.rumble_events {
                         mixer.set_combo(
                             platform::RumbleCommand {
@@ -551,7 +564,11 @@ fn run_session_inner(
                 ipc_rumble_until = None;
             }
         }
-        if let Some(cmd) = pad.poll_ff()? {
+        if let Some(cmd) = pad
+            .as_mut()
+            .and_then(|p| p.poll_ff().transpose())
+            .transpose()?
+        {
             mixer.set_ff(cmd);
         }
         mixer.set_level(engine.profile().rumble_level);
@@ -749,12 +766,12 @@ fn run_switch_session_inner(
         .map_err(|e| anyhow::anyhow!("open/grab {path}: {e}"))?;
     // Скрываем физический evdev от hid-nintendo на всю сессию, иначе
     // игры увидят ввод и напрямую, и через виртуальный пад.
-    let _switch_evdev_grab = platform::linux::grab_switch_evdev();
+    let mut switch_evdev_grab = platform::linux::grab_switch_evdev();
     let backend = platform::linux::LinuxOutput;
-    let mut pad = backend
-        .create_pad(vdev::PadModel::Xbox360)
-        .map_err(|e| anyhow::anyhow!("create_pad: {e}"))?;
-    let mut output_device = "xinput".to_string();
+    // Виртуальный пад создаётся sync_output_pad по output_device
+    // применённого профиля; в родном режиме (native) его нет.
+    let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
+    let mut output_device = String::new();
     let mut output_attempt: Option<Instant> = None;
     let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
         Ok(k) => Some(k),
@@ -820,6 +837,12 @@ fn run_switch_session_inner(
             &engine.profile().output_device,
             &mut output_attempt,
         );
+        // Родной режим: физический геймпад виден играм, захваты сняты.
+        let native = input_engine::profile::is_native_output(&engine.profile().output_device);
+        hid.set_grabbed(!native);
+        if let Some(grab) = switch_evdev_grab.as_mut() {
+            grab.set_grabbed(!native);
+        }
         reject_pending_device_op(shared_state, "Switch Pro");
         let n = hid.read_timeout(&mut buf, 5)?;
         if n > 0 {
@@ -874,14 +897,18 @@ fn run_switch_session_inner(
                 if muted && !was_muted {
                     let batch = engine.release_held();
                     send_release_batch(&batch, &mut keyboard, &mut mouse, true);
-                    pad.send(&flydigi_proto::state::DeviceState::default())?;
+                    if let Some(pad) = pad.as_mut() {
+                        pad.send(&flydigi_proto::state::DeviceState::default())?;
+                    }
                 }
                 was_muted = muted;
                 if let Some(slot) = out.slot_request {
                     handle_slot_request(shared_state, slot);
                 }
                 if !muted {
-                    pad.send(&out.pad)?;
+                    if let Some(pad) = pad.as_mut() {
+                        pad.send(&out.pad)?;
+                    }
                     for ev in &out.rumble_events {
                         mixer.set_combo(
                             platform::RumbleCommand {
@@ -919,7 +946,11 @@ fn run_switch_session_inner(
             anyhow::bail!("поток Switch Pro завис: нет репортов 0x30 дольше {STALL_TIMEOUT:?}");
         }
         poll_ipc_rumble(shared_state, &mut mixer, &mut ipc_rumble_until);
-        if let Some(cmd) = pad.poll_ff()? {
+        if let Some(cmd) = pad
+            .as_mut()
+            .and_then(|p| p.poll_ff().transpose())
+            .transpose()?
+        {
             mixer.set_ff(cmd);
         }
         mixer.set_level(engine.profile().rumble_level);
@@ -962,10 +993,10 @@ fn run_xinput_session_inner(
     let mut xpad = platform::linux::XInputPad::open(path)
         .map_err(|e| anyhow::anyhow!("open XInput {}: {e}", path.display()))?;
     let backend = platform::linux::LinuxOutput;
-    let mut pad = backend
-        .create_pad(vdev::PadModel::Xbox360)
-        .map_err(|e| anyhow::anyhow!("create_pad: {e}"))?;
-    let mut output_device = "xinput".to_string();
+    // Виртуальный пад создаётся sync_output_pad по output_device
+    // применённого профиля; в родном режиме (native) его нет.
+    let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
+    let mut output_device = String::new();
     let mut output_attempt: Option<Instant> = None;
     let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
         Ok(k) => Some(k),
@@ -1026,6 +1057,10 @@ fn run_xinput_session_inner(
             &engine.profile().output_device,
             &mut output_attempt,
         );
+        // Родной режим: физический геймпад виден играм, захват снят.
+        xpad.set_grabbed(!input_engine::profile::is_native_output(
+            &engine.profile().output_device,
+        ));
         reject_pending_device_op(shared_state, "XInput");
         xpad.poll_timeout(5)
             .map_err(|e| anyhow::anyhow!("чтение XInput {}: {e}", path.display()))?;
@@ -1092,14 +1127,18 @@ fn run_xinput_session_inner(
         if muted && !was_muted {
             let batch = engine.release_held();
             send_release_batch(&batch, &mut keyboard, &mut mouse, true);
-            pad.send(&flydigi_proto::state::DeviceState::default())?;
+            if let Some(pad) = pad.as_mut() {
+                pad.send(&flydigi_proto::state::DeviceState::default())?;
+            }
         }
         was_muted = muted;
         if let Some(slot) = out.slot_request {
             handle_slot_request(shared_state, slot);
         }
         if !muted {
-            pad.send(&out.pad)?;
+            if let Some(pad) = pad.as_mut() {
+                pad.send(&out.pad)?;
+            }
             for ev in &out.rumble_events {
                 mixer.set_combo(
                     platform::RumbleCommand {
@@ -1133,7 +1172,11 @@ fn run_xinput_session_inner(
         }
         metrics.observe(frame_start.elapsed());
         poll_ipc_rumble(shared_state, &mut mixer, &mut ipc_rumble_until);
-        if let Some(cmd) = pad.poll_ff()? {
+        if let Some(cmd) = pad
+            .as_mut()
+            .and_then(|p| p.poll_ff().transpose())
+            .transpose()?
+        {
             mixer.set_ff(cmd);
         }
         mixer.set_level(engine.profile().rumble_level);
@@ -1369,19 +1412,32 @@ fn publish_metrics(
     }
 }
 
-/// Пересоздать виртуальный пад, если стандарт выхода применённого
-/// профиля отличается от текущего. Ошибка создания (например, нет
-/// доступа к /dev/uhid) не роняет сессию: остаёмся на текущем выходе
-/// и повторяем попытку не чаще раза в 5 секунд.
+/// Привести виртуальный пад к стандарту выхода применённого профиля.
+/// Родной режим (native): виртуального пада нет, физический геймпад
+/// остаётся виден играм в своём исходном стандарте, профиль добавляет
+/// только клавиатуру/мышь. Ошибка создания виртуального пада (например,
+/// нет доступа к /dev/uhid) не роняет сессию: остаёмся на текущем
+/// выходе и повторяем попытку не чаще раза в 5 секунд.
 #[cfg(target_os = "linux")]
 fn sync_output_pad(
     backend: &platform::linux::LinuxOutput,
-    pad: &mut Box<dyn platform::VirtualPad>,
+    pad: &mut Option<Box<dyn platform::VirtualPad>>,
     current: &mut String,
     desired: &str,
     last_attempt: &mut Option<Instant>,
 ) {
     if current == desired {
+        return;
+    }
+    if input_engine::profile::is_native_output(desired) {
+        if let Some(old) = pad.as_mut() {
+            let _ = old.send(&flydigi_proto::state::DeviceState::default());
+        }
+        *pad = None;
+        *current = desired.to_string();
+        tracing::info!(
+            "родной режим вывода: виртуальный пад убран, физический геймпад виден играм"
+        );
         return;
     }
     if last_attempt
@@ -1393,9 +1449,11 @@ fn sync_output_pad(
     *last_attempt = Some(Instant::now());
     match backend.create_pad(input_engine::profile::output_pad_model(desired)) {
         Ok(mut new_pad) => {
-            let _ = pad.send(&flydigi_proto::state::DeviceState::default());
+            if let Some(old) = pad.as_mut() {
+                let _ = old.send(&flydigi_proto::state::DeviceState::default());
+            }
             let _ = new_pad.send(&flydigi_proto::state::DeviceState::default());
-            *pad = new_pad;
+            *pad = Some(new_pad);
             *current = desired.to_string();
             tracing::info!(output = %current, "виртуальный пад пересоздан под стандарт профиля");
         }

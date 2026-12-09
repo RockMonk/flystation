@@ -1,0 +1,42 @@
+#!/bin/sh
+# FlyStation: вернуть/скрыть игровой HID-интерфейс Flydigi (iface 0).
+# Использование: flystation-hid-switch bind|unbind
+# bind   — привязать игровой интерфейс к hid-generic (родной режим:
+#          игры снова видят физический геймпад как DirectInput).
+# unbind — отвязать его обратно (виртуальные режимы: без двойного ввода).
+# Трогает только устройства Flydigi 04b4:2412 и 37d7:* с HID_PHYS
+# .../input0. Vendor-интерфейс (.../input2, hidraw демона) не трогает.
+# Идемпотентно: если интерфейс уже в нужном состоянии — ничего не делает.
+# Ставится в /usr/local/bin с владельцем root; демон вызывает через
+# sudo -n по правилу из contrib/sudoers.d/flystation-hid.
+set -eu
+
+action="${1:-}"
+case "$action" in
+    bind|unbind) ;;
+    *) echo "usage: $0 bind|unbind" >&2; exit 2 ;;
+esac
+
+for dev in /sys/bus/hid/devices/0003:04B4:2412.* /sys/bus/hid/devices/0003:37D7:*; do
+    [ -e "$dev/uevent" ] || continue
+    phys="$(sed -n 's/^HID_PHYS=//p' "$dev/uevent" | head -n 1)"
+    case "$phys" in
+        */input0) ;;
+        *) continue ;;
+    esac
+    name="$(basename "$dev")"
+    if [ -e "$dev/driver" ]; then
+        driver="$(basename "$(readlink "$dev/driver")")"
+        [ "$driver" = "hid-generic" ] || continue
+        if [ "$action" = "unbind" ]; then
+            echo "$name" > /sys/bus/hid/drivers/hid-generic/unbind
+            echo "$name: игровой интерфейс отвязан от hid-generic"
+        fi
+    else
+        if [ "$action" = "bind" ]; then
+            echo "$name" > /sys/bus/hid/drivers/hid-generic/bind
+            echo "$name: игровой интерфейс привязан к hid-generic"
+        fi
+    fi
+done
+exit 0

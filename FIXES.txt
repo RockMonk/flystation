@@ -1611,3 +1611,22 @@ V4P, затем Switch Pro), по выбору пользователя.
   - cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
   - cargo test --workspace — 259 passed, 0 failed (flydigi-proto 44 + 10 property, flystation-ipc 7, flystation-ui 78, flystationd 10, input-engine 89, platform 20, vdev 1). Новые тесты: standard_report_roundtrip (состояние → репорт 0x30 → парсер, rumble хоста), output_device_defaults_and_validates, gyro_mapping_actions_toggle_master_switch (GyroToggle/GyroOn/GyroOff поверх gyro.enabled = false).
   - cargo build --release — OK. Живая проверка виртуального Switch Pro на играх — за пользователем.
+
+2026-12-09 — Родной режим вывода (native) и автоматическое переключение видимости Flydigi
+Файлы:
+  - crates/input-engine/src/profile.rs
+  - crates/flystationd/src/main.rs, src/hid_visibility.rs (новый)
+  - crates/platform/src/linux.rs
+  - crates/flystation-ui/src/app.rs
+  - contrib/helper/flystation-hid-switch (новый), contrib/sudoers.d/flystation-hid (новый), contrib/environment.d/flystation.conf
+  - docs/PROFILES.md, FIXES.txt
+Изменения:
+  - Профиль: третье значение output_device — "native" (OUTPUT_NATIVE, is_native_output, подпись «Родной режим (без виртуального пада)»); валидация принимает xinput / switch-pro / native. UI: третья кнопка «Родной» в переключателе выхода строки профиля.
+  - Демон: виртуальный пад стал опциональным (Option) во всех трёх сессиях (V1, Switch, XInput): при native пад обнуляется и уничтожается, send/poll_ff пропускаются, клавиатура и мышь продолжают работать — назначения key/mouse, макросы, зоны и gyro→мышь действуют поверх родного геймпада. Добавлены set_grabbed для hidraw, XInput evdev и evdev Switch Pro: в native захват физического устройства снимается.
+  - Автоматика для Vader 4 Pro в DInput (ядро 7.x, HIDIOCGRAB нет, скрытие — udev-отвязка hid-generic iface 0): новый модуль hid_visibility — демон при смене выхода вызывает root-помощник /usr/local/bin/flystation-hid-switch (bind в native, unbind в виртуальных режимах) через sudo -n, идемпотентно по состоянию sysfs, повтор не чаще раза в 5 с; помощник трогает только 04b4:2412 и 37d7:* с HID_PHYS .../input0, vendor-интерфейс не трогает. Доступ — одна строка в contrib/sudoers.d/flystation-hid. Если помощник не установлен, демон предупреждает в лог и продолжает работу.
+  - SDL: 0x04b4/0x2412 убран из SDL_GAMECONTROLLER_IGNORE_DEVICES в contrib/environment.d/flystation.conf и в установленной ~/.config/environment.d/flystation.conf (остался только 0x057e/0x2009) — скрытием Vader теперь полностью управляет bind/unbind, иначе SDL-игры не увидели бы пад даже в native.
+  - UI: при применении профиля с native на подключённом Vader (не XInput/Switch) — тост «родной режим: игровой интерфейс возвращён системе; если игра уже запущена, перезапустите её».
+Проверка:
+  - cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo test --workspace — 262 passed, 0 failed (flydigi-proto 44 + 10 property, flystation-ipc 7, flystation-ui 78, flystationd 13, input-engine 89, platform 20, vdev 1). Новые тесты: hid_visibility (игровой интерфейс — только input0, имена устройств Flydigi V1, native = bound / виртуальные = unbound) и output_device native в profile.
+  - cargo build --release — OK. Установка помощника и sudoers требует пароля sudo (вручную: sudo install -m 0755 contrib/helper/flystation-hid-switch /usr/local/bin/ && sudo install -m 0440 contrib/sudoers.d/flystation-hid /etc/sudoers.d/); живая проверка bind/unbind на геймпаде — за пользователем.
