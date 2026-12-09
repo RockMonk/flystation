@@ -15,6 +15,7 @@ pub enum MotionMessage {
     GyroEnabled(bool),
     GyroInvertX(bool),
     GyroInvertY(bool),
+    GyroInvertZ(bool),
     GyroSensitivityX(f32),
     GyroSensitivityY(f32),
     GyroDeadzone(f32),
@@ -65,6 +66,7 @@ pub fn view<'a>(
         checkbox("Gyro включён", m.gyro.enabled).on_toggle(MotionMessage::GyroEnabled),
         checkbox("Инверсия X", m.gyro.invert_x).on_toggle(MotionMessage::GyroInvertX),
         checkbox("Инверсия Y", m.gyro.invert_y).on_toggle(MotionMessage::GyroInvertY),
+        checkbox("Инверсия Z", m.gyro.invert_z).on_toggle(MotionMessage::GyroInvertZ),
         row![
             text(format!("Чувствительность X: {:.1}", m.gyro.sensitivity_x)),
             iced::widget::slider(

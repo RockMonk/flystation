@@ -134,6 +134,9 @@ enum SettingsCommand {
         /// Gyro: инверсия Y (true/false)
         #[arg(long)]
         gyro_invert_y: Option<bool>,
+        /// Gyro: инверсия Z, крен/roll (true/false)
+        #[arg(long)]
+        gyro_invert_z: Option<bool>,
         /// Stick→mouse: включить или выключить (true/false)
         #[arg(long)]
         stick_mouse_enabled: Option<bool>,
@@ -691,6 +694,7 @@ fn main() -> anyhow::Result<()> {
                 gyro_smoothing,
                 gyro_invert_x,
                 gyro_invert_y,
+                gyro_invert_z,
                 stick_mouse_enabled,
                 stick_mouse_sensitivity_x,
                 stick_mouse_sensitivity_y,
@@ -724,6 +728,9 @@ fn main() -> anyhow::Result<()> {
                     }
                     if let Some(v) = gyro_invert_y {
                         settings.gyro.invert_y = v;
+                    }
+                    if let Some(v) = gyro_invert_z {
+                        settings.gyro.invert_z = v;
                     }
                     if let Some(v) = stick_mouse_enabled {
                         settings.stick_to_mouse.enabled = v;
@@ -1163,8 +1170,8 @@ fn send_motion_settings(
 fn print_motion_settings(settings: &flystation_ipc::MotionSettings) {
     let g = &settings.gyro;
     println!(
-        "[gyro] enabled={} target={:?} sensitivity_x={} sensitivity_y={} deadzone_dps={} smoothing={} invert_x={} invert_y={} activation_button={:?} activation_invert={}",
-        g.enabled, g.target, g.sensitivity_x, g.sensitivity_y, g.deadzone_dps, g.smoothing, g.invert_x, g.invert_y, g.activation_button, g.activation_invert
+        "[gyro] enabled={} target={:?} sensitivity_x={} sensitivity_y={} deadzone_dps={} smoothing={} invert_x={} invert_y={} invert_z={} activation_button={:?} activation_invert={}",
+        g.enabled, g.target, g.sensitivity_x, g.sensitivity_y, g.deadzone_dps, g.smoothing, g.invert_x, g.invert_y, g.invert_z, g.activation_button, g.activation_invert
     );
     let s = &settings.stick_to_mouse;
     println!(

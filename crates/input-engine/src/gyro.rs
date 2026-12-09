@@ -143,6 +143,9 @@ pub struct GyroSettings {
     pub invert_x: bool,
     #[serde(default)]
     pub invert_y: bool,
+    /// Инверсия крена (roll, третья ось gyro) в выходном gyro.
+    #[serde(default)]
+    pub invert_z: bool,
     /// Кнопка-активатор (имя из ALL_BUTTONS); None — gyro всегда активен.
     #[serde(default)]
     pub activation_button: Option<String>,
@@ -185,6 +188,7 @@ impl Default for GyroSettings {
             smoothing: default_smoothing(),
             invert_x: false,
             invert_y: false,
+            invert_z: false,
             activation_button: None,
             activation_invert: false,
             activation_mode: GyroActivationMode::default(),
