@@ -71,11 +71,15 @@ pub fn default_device_for_connected_kind(connected_kind: &str) -> &'static str {
 /// Значения поля `output_device` профиля: стандарт виртуального пада.
 pub const OUTPUT_XINPUT: &str = "xinput";
 pub const OUTPUT_SWITCH_PRO: &str = "switch-pro";
+/// Родной режим: виртуального пада нет, физический геймпад остаётся
+/// в своём исходном стандарте, профиль добавляет клавиатуру/мышь.
+pub const OUTPUT_NATIVE: &str = "native";
 
 /// Человекочитаемая подпись стандарта выхода для UI.
 pub fn output_device_label(output: &str) -> &'static str {
     match output {
         OUTPUT_SWITCH_PRO => "Switch Pro Controller",
+        OUTPUT_NATIVE => "Родной режим (без виртуального пада)",
         _ => "XInput Controller",
     }
 }
@@ -86,6 +90,14 @@ pub fn output_pad_model(output: &str) -> vdev::PadModel {
         OUTPUT_SWITCH_PRO => vdev::PadModel::SwitchPro,
         _ => vdev::PadModel::Xbox360,
     }
+}
+
+/// Родной режим вывода: виртуального пада нет, физический геймпад
+/// остаётся виден играм в своём исходном стандарте (для Vader 4 Pro —
+/// DirectInput), а профиль добавляет только клавиатуру/мышь поверх.
+/// output_pad_model для native не вызывается.
+pub fn is_native_output(output: &str) -> bool {
+    output == OUTPUT_NATIVE
 }
 
 /// Человекочитаемая подпись типа геймпада профиля для UI.
@@ -102,9 +114,10 @@ pub fn device_label(device: &str) -> &'static str {
 pub struct Profile {
     pub name: String,
     pub device: String,
-    /// Стандарт виртуального пада, который видят игры: "xinput" или
-    /// "switch-pro". Не зависит от device входа — любой вход может
-    /// работать как любой выход. Старые профили без поля — xinput.
+    /// Стандарт виртуального пада, который видят игры: "xinput",
+    /// "switch-pro" или "native" (родной режим без виртуального пада).
+    /// Не зависит от device входа — любой вход может работать как
+    /// любой выход. Старые профили без поля — xinput.
     #[serde(default = "default_output_device")]
     pub output_device: String,
     #[serde(default)]
@@ -318,9 +331,12 @@ impl Profile {
         if self.device.trim().is_empty() {
             return Err("пустое поле device".into());
         }
-        if self.output_device != OUTPUT_XINPUT && self.output_device != OUTPUT_SWITCH_PRO {
+        if !matches!(
+            self.output_device.as_str(),
+            OUTPUT_XINPUT | OUTPUT_SWITCH_PRO | OUTPUT_NATIVE
+        ) {
             return Err(format!(
-                "неизвестный output_device: {} (ожидается xinput или switch-pro)",
+                "неизвестный output_device: {} (ожидается xinput, switch-pro или native)",
                 self.output_device
             ));
         }
@@ -546,6 +562,12 @@ mod tests {
         );
         let p2 = Profile::from_toml(&p.to_toml().unwrap()).unwrap();
         assert_eq!(p2.output_device, OUTPUT_SWITCH_PRO);
+        // Родной режим: валиден, виртуального пада нет.
+        p.output_device = OUTPUT_NATIVE.to_string();
+        p.validate().unwrap();
+        assert!(is_native_output(&p.output_device));
+        let p3 = Profile::from_toml(&p.to_toml().unwrap()).unwrap();
+        assert_eq!(p3.output_device, OUTPUT_NATIVE);
         // Неизвестный стандарт выхода отклоняется валидацией.
         p.output_device = "dualshock4".to_string();
         assert!(p.validate().is_err());

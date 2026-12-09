@@ -1445,6 +1445,19 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     state.preview_stem = None;
                     sync_motion_from_draft(state);
                     push_toast(state, format!("профиль применён: {name}"));
+                    // Родной режим на Vader (DInput): демон вернёт
+                    // игровой интерфейс системе автоматически, но уже
+                    // запущенная игра устройство не перечитает.
+                    let native_v1 = state
+                        .draft
+                        .as_ref()
+                        .map(|d| d.current().output_device == "native")
+                        .unwrap_or(false)
+                        && !is_xinput(state)
+                        && !is_switch_pro(state);
+                    if native_v1 {
+                        push_toast(state, "родной режим: игровой интерфейс возвращён системе; если игра уже запущена, перезапустите её".into());
+                    }
                 }
                 Err(e) => push_toast(state, format!("сервис отклонил профиль: {e}")),
             }
@@ -3683,6 +3696,11 @@ fn profile_info_row(state: &FlyStation) -> Element<'_, Message> {
             "Switch Pro".to_string(),
             output == "switch-pro",
             Message::SetOutputDevice("switch-pro".to_string()),
+        ));
+        info = info.push(app_chip(
+            "Родной".to_string(),
+            output == "native",
+            Message::SetOutputDevice("native".to_string()),
         ));
     }
 

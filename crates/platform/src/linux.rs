@@ -491,6 +491,30 @@ impl SwitchEvdevGrab {
     }
 }
 
+impl SwitchEvdevGrab {
+    /// Включить/выключить захват: в родном режиме вывода физический
+    /// пад должен остаться виден играм, захват снимается.
+    pub fn set_grabbed(&mut self, grab: bool) {
+        if grab == self.grabbed {
+            return;
+        }
+        let result = if grab {
+            self.dev.grab()
+        } else {
+            self.dev.ungrab()
+        };
+        match result {
+            Ok(()) => {
+                self.grabbed = grab;
+                tracing::info!(grabbed = grab, "evdev grab Switch Pro переключён");
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, grab, "не удалось переключить evdev grab Switch Pro");
+            }
+        }
+    }
+}
+
 impl Drop for SwitchEvdevGrab {
     fn drop(&mut self) {
         if self.grabbed {
@@ -580,6 +604,29 @@ impl XInputPad {
 
     pub fn state(&self) -> DeviceState {
         self.state.state()
+    }
+
+    /// Включить/выключить захват: в родном режиме вывода физический
+    /// XInput-пад должен остаться виден играм, захват снимается;
+    /// события при этом продолжают читаться для маппинга клавиатуры.
+    pub fn set_grabbed(&mut self, grab: bool) {
+        if grab == self.grabbed {
+            return;
+        }
+        let result = if grab {
+            self.dev.grab()
+        } else {
+            self.dev.ungrab()
+        };
+        match result {
+            Ok(()) => {
+                self.grabbed = grab;
+                tracing::info!(grabbed = grab, "evdev grab XInput переключён");
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, grab, "не удалось переключить evdev grab XInput");
+            }
+        }
     }
 
     /// Ждать события до timeout_ms и применить их к состоянию.
@@ -1371,6 +1418,29 @@ impl HidRaw {
             );
         }
         Ok(Self { file, grabbed })
+    }
+
+    /// Включить/выключить exclusive grab: в родном режиме вывода
+    /// физический геймпад должен остаться виден играм. На ядрах 7.x
+    /// HIDIOCGRAB недоступен, тогда grabbed остаётся false и вызов — no-op.
+    pub fn set_grabbed(&mut self, grab: bool) {
+        use std::os::fd::AsRawFd;
+        if grab == self.grabbed {
+            return;
+        }
+        let rc = unsafe {
+            libc::ioctl(
+                self.file.as_raw_fd(),
+                HIDIOCGRAB,
+                i32::from(grab) as libc::c_int,
+            )
+        };
+        if rc >= 0 {
+            self.grabbed = grab;
+            tracing::info!(grabbed = grab, "hidraw grab переключён");
+        } else if grab {
+            tracing::warn!("HIDIOCGRAB недоступен — физический геймпад останется виден играм");
+        }
     }
 
     /// Чтение с таймаутом через poll. 0 = нет данных за таймаут.
