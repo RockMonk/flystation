@@ -415,6 +415,165 @@ pub fn spi_read_packet(counter: u8, address: u32, len: u8) -> Vec<u8> {
     neutral_subcommand(counter, subcommand::SPI_READ, &args)
 }
 
+fn pack_stick(x: i16, y: i16) -> [u8; 3] {
+    // Обратная операция к normalize_stick с калибровкой по умолчанию:
+    // центр 2048, ход 1400, сырой Y растёт вверх.
+    let raw_x = (2048.0 + f32::from(x) / 32767.0 * 1400.0)
+        .round()
+        .clamp(0.0, 4095.0) as u16;
+    let raw_y = (2048.0 - f32::from(y) / 32767.0 * 1400.0)
+        .round()
+        .clamp(0.0, 4095.0) as u16;
+    [
+        (raw_x & 0xff) as u8,
+        ((raw_x >> 8) & 0x0f) as u8 | (((raw_y & 0x0f) as u8) << 4),
+        (raw_y >> 4) as u8,
+    ]
+}
+
+fn button_bytes(state: &DeviceState) -> (u8, u8, u8) {
+    let b = state.buttons;
+    let mut right = 0u8;
+    let mut shared = 0u8;
+    let mut left = 0u8;
+    // Позиционное отображение, обратное parse_input_calibrated.
+    if b.contains(Buttons::X) {
+        right |= 0x01;
+    }
+    if b.contains(Buttons::Y) {
+        right |= 0x02;
+    }
+    if b.contains(Buttons::A) {
+        right |= 0x04;
+    }
+    if b.contains(Buttons::B) {
+        right |= 0x08;
+    }
+    if b.contains(Buttons::RB) {
+        right |= 0x40;
+    }
+    if b.contains(Buttons::RT_DIGITAL) || state.rt >= 128 {
+        right |= 0x80;
+    }
+    if b.contains(Buttons::BACK) {
+        shared |= 0x01;
+    }
+    if b.contains(Buttons::START) {
+        shared |= 0x02;
+    }
+    if b.contains(Buttons::RS) {
+        shared |= 0x04;
+    }
+    if b.contains(Buttons::LS) {
+        shared |= 0x08;
+    }
+    if b.contains(Buttons::GUIDE) {
+        shared |= 0x10;
+    }
+    if b.contains(Buttons::CAPTURE) {
+        shared |= 0x20;
+    }
+    let hat = Hat::from_buttons(b);
+    let (hx, hy) = hat.xy();
+    if hy < 0 {
+        left |= 0x02;
+    }
+    if hy > 0 {
+        left |= 0x01;
+    }
+    if hx < 0 {
+        left |= 0x08;
+    }
+    if hx > 0 {
+        left |= 0x04;
+    }
+    if b.contains(Buttons::LB) {
+        left |= 0x40;
+    }
+    if b.contains(Buttons::LT_DIGITAL) || state.lt >= 128 {
+        left |= 0x80;
+    }
+    (right, shared, left)
+}
+
+/// Стандартный входной репорт 0x30 виртуального Switch Pro из
+/// нормализованного состояния: кнопки по позиции, стики 12 бит,
+/// цифровые ZL/ZR, три IMU-сэмпла. Обратная операция к parse_input.
+pub fn build_standard_report(state: &DeviceState, timer: u8) -> [u8; 49] {
+    let mut report = [0u8; 49];
+    report[0] = REPORT_STANDARD;
+    report[1] = timer;
+    report[2] = 0x80; // батарея: полный заряд
+    let (right, shared, left) = button_bytes(state);
+    report[3] = right;
+    report[4] = shared;
+    report[5] = left;
+    report[6..9].copy_from_slice(&pack_stick(state.lx, state.ly));
+    report[9..12].copy_from_slice(&pack_stick(state.rx, state.ry));
+    // Обратный remap_imu: raw accel = [-fwd, -right, -up],
+    // raw gyro = [-roll, pitch, -yaw].
+    let raw_accel = [-state.accel[1], -state.accel[0], -state.accel[2]];
+    let raw_gyro = [-state.gyro[2], state.gyro[0], -state.gyro[1]];
+    for i in 0..3 {
+        let base = 13 + i * 12;
+        for axis in 0..3 {
+            let a = (raw_accel[axis] / ACCEL_SCALE)
+                .round()
+                .clamp(-32768.0, 32767.0) as i16;
+            let g = (raw_gyro[axis] / GYRO_SCALE)
+                .round()
+                .clamp(-32768.0, 32767.0) as i16;
+            report[base + axis * 2..base + axis * 2 + 2].copy_from_slice(&a.to_le_bytes());
+            report[base + 6 + axis * 2..base + 8 + axis * 2].copy_from_slice(&g.to_le_bytes());
+        }
+    }
+    report
+}
+
+/// Ответ виртуального пада на subcommand хоста (репорт 0x21):
+/// текущие кнопки/стики, ACK и данные ответа.
+pub fn build_subcommand_reply(
+    state: &DeviceState,
+    timer: u8,
+    ack: u8,
+    subcommand_id: u8,
+    data: &[u8],
+) -> [u8; 49] {
+    let mut report = build_standard_report(state, timer);
+    report[0] = REPORT_SUBCOMMAND_REPLY;
+    report[13] = ack;
+    report[14] = subcommand_id;
+    let len = data.len().min(49 - 15);
+    report[15..15 + len].copy_from_slice(&data[..len]);
+    report
+}
+
+fn decode_rumble_side(side: &[u8]) -> u16 {
+    if side.len() < 4 {
+        return 0;
+    }
+    let encoded = side[3] & 0x3f;
+    if encoded == 0 {
+        return 0;
+    }
+    let amp = ((f32::from(encoded) - 63.0) / 16.0).exp2();
+    (amp * 65535.0).round().clamp(0.0, 65535.0) as u16
+}
+
+/// Амплитуды левого/правого моторов из выходного репорта хоста
+/// (0x10 — только вибрация, 0x01 — вибрация + subcommand).
+pub fn parse_output_rumble(report: &[u8]) -> Option<(u16, u16)> {
+    if report.len() < 10
+        || (report[0] != REPORT_OUTPUT_RUMBLE && report[0] != REPORT_OUTPUT_SUBCOMMAND)
+    {
+        return None;
+    }
+    Some((
+        decode_rumble_side(&report[2..6]),
+        decode_rumble_side(&report[6..10]),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,6 +586,54 @@ mod tests {
         report[6..9].copy_from_slice(&[0x00, 0x08, 0x80]);
         report[9..12].copy_from_slice(&[0x00, 0x08, 0x80]);
         report
+    }
+
+    #[test]
+    fn standard_report_roundtrip() {
+        let mut state = DeviceState {
+            buttons: Buttons::A | Buttons::CAPTURE | Buttons::DPAD_UP | Buttons::LT_DIGITAL,
+            hat: Hat::Up,
+            lx: 32767,
+            ly: -32767,
+            rx: 0,
+            ry: 0,
+            lt: 255,
+            rt: 0,
+            gyro: [100.0, -50.0, 25.0],
+            accel: [0.0, 0.0, 1.0],
+            ..DeviceState::default()
+        };
+        state.buttons |= state.hat.buttons();
+        let report = build_standard_report(&state, 0);
+        assert_eq!(report[0], REPORT_STANDARD);
+        let parsed = parse_input(&report).expect("round-trip parse");
+        assert!(parsed.buttons.contains(Buttons::A));
+        assert!(parsed.buttons.contains(Buttons::CAPTURE));
+        assert!(parsed.buttons.contains(Buttons::DPAD_UP));
+        assert!(parsed.buttons.contains(Buttons::LT_DIGITAL));
+        assert_eq!(parsed.hat, Hat::Up);
+        assert!(parsed.lx > 30000, "lx={}", parsed.lx);
+        assert!(parsed.ly < -30000, "ly={}", parsed.ly);
+        assert!(
+            (parsed.gyro[0] - 100.0).abs() < 2.0,
+            "gyro={:?}",
+            parsed.gyro
+        );
+        assert!(
+            (parsed.gyro[1] + 50.0).abs() < 2.0,
+            "gyro={:?}",
+            parsed.gyro
+        );
+        assert!(
+            (parsed.gyro[2] - 25.0).abs() < 2.0,
+            "gyro={:?}",
+            parsed.gyro
+        );
+        // Выходной репорт хоста: rumble декодируется обратно в амплитуды.
+        let out = rumble_packet(0, 30000, 0);
+        let (l, r) = parse_output_rumble(&out).expect("rumble parse");
+        assert!(l > 10000, "left rumble={l}");
+        assert_eq!(r, 0);
     }
 
     #[test]

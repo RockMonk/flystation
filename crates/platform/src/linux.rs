@@ -14,9 +14,11 @@ use evdev::{
     FFEffectCode, FFEffectData, FFEffectKind, FFReplay, FFTrigger, InputEvent, InputId, KeyCode,
     RelativeAxisCode, UInputCode, UinputAbsSetup,
 };
+use flydigi_proto::switch;
 use flydigi_proto::xinput::{self, XInputState};
 use flydigi_proto::{Buttons, DeviceState, Hat};
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
@@ -24,15 +26,22 @@ pub struct LinuxOutput;
 
 impl OutputBackend for LinuxOutput {
     fn create_pad(&self, model: vdev::PadModel) -> Result<Box<dyn VirtualPad>, PlatformError> {
-        // Реализован только Xbox360 на uinput; остальные модели требуют
-        // uhid и не должны молча подменяться Xbox360 (аудит P2).
-        if model != vdev::PadModel::Xbox360 {
-            return Err(PlatformError::Other(format!(
-                "виртуальный пад {model:?} пока не реализован: доступен только Xbox360"
-            )));
+        // Xbox360 — uinput, SwitchPro — uhid (057e:2009, репорты 0x30/0x21,
+        // subcommand и HD-rumble хоста). Остальные модели не должны молча
+        // подменяться реализованными (аудит P2).
+        match model {
+            vdev::PadModel::Xbox360 => {
+                let pad = LinuxPad::new().map_err(|e| PlatformError::Other(e.to_string()))?;
+                Ok(Box::new(pad))
+            }
+            vdev::PadModel::SwitchPro => {
+                let pad = LinuxSwitchPad::new().map_err(|e| PlatformError::Other(e.to_string()))?;
+                Ok(Box::new(pad))
+            }
+            other => Err(PlatformError::Other(format!(
+                "виртуальный пад {other:?} пока не реализован: доступны Xbox360 и SwitchPro"
+            ))),
         }
-        let pad = LinuxPad::new().map_err(|e| PlatformError::Other(e.to_string()))?;
-        Ok(Box::new(pad))
     }
 
     fn create_keyboard(&self) -> Result<Box<dyn VirtualKeyboard>, PlatformError> {
@@ -1045,6 +1054,289 @@ impl VirtualPad for LinuxPad {
             }
         }
         Ok(result)
+    }
+}
+
+/// HID-дескриптор виртуального Switch Pro: входные репорты 0x30/0x21/0x81
+/// и выходные 0x01/0x10/0x80 объявлены как vendor-данные фиксированной
+/// длины; разбором занимается hid-nintendo/SDL по VID/PID 057e:2009.
+const SWITCH_REPORT_DESCRIPTOR: &[u8] = &[
+    0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, // Generic Desktop, Game Pad, Application
+    0x85, 0x30, 0x75, 0x08, 0x95, 0x30, 0x06, 0x00, 0xff, 0x09, 0x01, 0x81, 0x02, 0x85, 0x21, 0x95,
+    0x30, 0x09, 0x02, 0x81, 0x02, // subcommand reply
+    0x85, 0x81, 0x95, 0x01, 0x09, 0x03, 0x81, 0x02, // USB command reply
+    0x85, 0x01, 0x95, 0x30, 0x09, 0x04, 0x91, 0x02, // subcommand + rumble
+    0x85, 0x10, 0x95, 0x09, 0x09, 0x05, 0x91, 0x02, // rumble only
+    0x85, 0x80, 0x95, 0x01, 0x09, 0x06, 0x91, 0x02, // USB command
+    0xc0,
+];
+
+const UHID_DESTROY: u32 = 1;
+const UHID_OUTPUT: u32 = 6;
+const UHID_GET_REPORT: u32 = 9;
+const UHID_GET_REPORT_REPLY: u32 = 10;
+const UHID_CREATE2: u32 = 11;
+const UHID_INPUT2: u32 = 12;
+const UHID_SET_REPORT: u32 = 13;
+const UHID_SET_REPORT_REPLY: u32 = 14;
+const UHID_DATA_MAX: usize = 4096;
+
+/// Виртуальный Switch Pro Controller через /dev/uhid. Хост (hid-nintendo,
+/// Steam, SDL hidapi) шлёт subcommand-репорты 0x01 и rumble 0x10; ответы
+/// 0x21 и вибрация возвращаются через poll_ff, вход — репорт 0x30.
+pub struct LinuxSwitchPad {
+    file: std::fs::File,
+    timer: u8,
+    last_state: DeviceState,
+    last_body: [u8; 47],
+    last_sent: Option<Instant>,
+    pending_rumble: Option<RumbleCommand>,
+    last_rumble: Option<(u16, u16)>,
+}
+
+impl LinuxSwitchPad {
+    pub fn new() -> std::io::Result<Self> {
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/uhid")
+            .map_err(|e| {
+                std::io::Error::new(
+                    e.kind(),
+                    format!("открыть /dev/uhid для виртуального Switch Pro: {e}; установите contrib/udev/70-flystation.rules и переподключите сессию"),
+                )
+            })?;
+        // struct uhid_event { u32 type; union { uhid_create2_req } } packed:
+        // name[128], phys[64], uniq[64], rd_size u16, bus u16,
+        // vendor/product/version/country u32, rd_data[]
+        let rd = SWITCH_REPORT_DESCRIPTOR;
+        let mut ev = vec![0u8; 4 + 128 + 64 + 64 + 2 + 2 + 16 + rd.len()];
+        ev[0..4].copy_from_slice(&UHID_CREATE2.to_le_bytes());
+        let name = b"Nintendo Switch Pro Controller";
+        ev[4..4 + name.len()].copy_from_slice(name);
+        let phys = b"flystation/uhid";
+        ev[132..132 + phys.len()].copy_from_slice(phys);
+        let uniq = b"flystation-switch-pro";
+        ev[196..196 + uniq.len()].copy_from_slice(uniq);
+        ev[260..262].copy_from_slice(&(rd.len() as u16).to_le_bytes());
+        ev[262..264].copy_from_slice(&3u16.to_le_bytes()); // BUS_USB
+        ev[264..268].copy_from_slice(&u32::from(switch::SWITCH_PRO_VID).to_le_bytes());
+        ev[268..272].copy_from_slice(&u32::from(switch::SWITCH_PRO_PID).to_le_bytes());
+        ev[272..276].copy_from_slice(&0x0100u32.to_le_bytes());
+        ev[280..280 + rd.len()].copy_from_slice(rd);
+        file.write_all(&ev)?;
+        nix::fcntl::fcntl(
+            file.as_raw_fd(),
+            nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::O_NONBLOCK),
+        )
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let mut pad = Self {
+            file,
+            timer: 0,
+            last_state: DeviceState::default(),
+            last_body: [0; 47],
+            last_sent: None,
+            pending_rumble: None,
+            last_rumble: None,
+        };
+        // Дать ядру создать HID-устройство и прислать START/OPEN.
+        for _ in 0..20 {
+            pad.drain_events();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        tracing::info!("виртуальный Switch Pro создан (uhid, 057e:2009)");
+        Ok(pad)
+    }
+
+    fn write_event(&mut self, ev: &[u8]) -> std::io::Result<()> {
+        self.file.write_all(ev)
+    }
+
+    fn send_input(&mut self, report: &[u8]) {
+        // uhid_input2_req: size u16, data[4096]
+        let mut ev = vec![0u8; 4 + 2 + report.len()];
+        ev[0..4].copy_from_slice(&UHID_INPUT2.to_le_bytes());
+        ev[4..6].copy_from_slice(&(report.len() as u16).to_le_bytes());
+        ev[6..].copy_from_slice(report);
+        if let Err(e) = self.write_event(&ev) {
+            tracing::warn!(error = %e, "uhid: не удалось отправить входной репорт Switch Pro");
+        }
+    }
+
+    fn note_rumble(&mut self, report: &[u8]) {
+        if let Some((left, right)) = switch::parse_output_rumble(report) {
+            if self.last_rumble != Some((left, right)) {
+                self.last_rumble = Some((left, right));
+                self.pending_rumble = Some(RumbleCommand {
+                    left,
+                    right,
+                    left_trigger: 0,
+                    right_trigger: 0,
+                });
+            }
+        }
+    }
+
+    fn handle_output_report(&mut self, report: &[u8]) {
+        self.note_rumble(report);
+        match report.first() {
+            Some(&switch::REPORT_USB_COMMAND) => {
+                // Ответ на USB-инициализацию хоста: 0x81 + эхо команды.
+                let cmd = report.get(1).copied().unwrap_or(0);
+                self.send_input(&[switch::REPORT_USB_REPLY, cmd]);
+            }
+            Some(&switch::REPORT_OUTPUT_SUBCOMMAND) if report.len() >= 11 => {
+                let sub = report[10];
+                let args = &report[11..];
+                let (ack, data) = subcommand_reply_data(sub, args);
+                self.timer = self.timer.wrapping_add(1);
+                let reply =
+                    switch::build_subcommand_reply(&self.last_state, self.timer, ack, sub, &data);
+                self.send_input(&reply);
+            }
+            _ => {}
+        }
+    }
+
+    fn drain_events(&mut self) {
+        // struct uhid_event целиком: type + самый большой union-член.
+        let mut buf = vec![0u8; 4 + UHID_DATA_MAX + 16];
+        loop {
+            let n = match self.file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => {
+                    tracing::warn!(error = %e, "uhid: чтение событий виртуального Switch Pro");
+                    break;
+                }
+            };
+            if n < 4 {
+                continue;
+            }
+            let kind = u32::from_le_bytes(buf[0..4].try_into().unwrap());
+            match kind {
+                UHID_OUTPUT => {
+                    // uhid_output_req: data[4096], size u16, rtype u8
+                    let size_off = 4 + UHID_DATA_MAX;
+                    if n >= size_off + 2 {
+                        let size = usize::from(u16::from_le_bytes(
+                            buf[size_off..size_off + 2].try_into().unwrap(),
+                        ))
+                        .min(UHID_DATA_MAX);
+                        let report = buf[4..4 + size].to_vec();
+                        self.handle_output_report(&report);
+                    }
+                }
+                UHID_GET_REPORT if n >= 10 => {
+                    // get_report_req: id u32, rnum u8, rtype u8;
+                    // reply: id u32, err u16, size u16, data[]
+                    let id = buf[4..8].to_vec();
+                    let rnum = buf[8];
+                    let mut ev = vec![0u8; 4 + 4 + 2 + 2 + 1];
+                    ev[0..4].copy_from_slice(&UHID_GET_REPORT_REPLY.to_le_bytes());
+                    ev[4..8].copy_from_slice(&id);
+                    ev[10..12].copy_from_slice(&1u16.to_le_bytes());
+                    ev[12] = rnum;
+                    let _ = self.write_event(&ev);
+                }
+                UHID_SET_REPORT if n >= 12 => {
+                    // set_report_req: id u32, rnum u8, rtype u8, size u16, data[]
+                    let id = buf[4..8].to_vec();
+                    let size = usize::from(u16::from_le_bytes(buf[10..12].try_into().unwrap()))
+                        .min(UHID_DATA_MAX);
+                    if n >= 12 + size {
+                        let report = buf[12..12 + size].to_vec();
+                        self.handle_output_report(&report);
+                    }
+                    let mut ev = vec![0u8; 4 + 4 + 2];
+                    ev[0..4].copy_from_slice(&UHID_SET_REPORT_REPLY.to_le_bytes());
+                    ev[4..8].copy_from_slice(&id);
+                    let _ = self.write_event(&ev);
+                }
+                _ => {} // START/STOP/OPEN/CLOSE — состояние хоста, действий не требует
+            }
+        }
+    }
+}
+
+fn encode_12bit(values: [u16; 6]) -> [u8; 9] {
+    let mut out = [0u8; 9];
+    for i in 0..3 {
+        let (a, b) = (values[i * 2], values[i * 2 + 1]);
+        out[i * 3] = (a & 0xff) as u8;
+        out[i * 3 + 1] = ((a >> 8) & 0x0f) as u8 | (((b & 0x0f) as u8) << 4);
+        out[i * 3 + 2] = (b >> 4) as u8;
+    }
+    out
+}
+
+/// Данные ответа виртуального пада на subcommand хоста. Калибровки
+/// стиков — те же центр 2048 / ход 1400, что зашиты в pack_stick,
+/// иначе хост пересчитает стики по чужой калибровке.
+fn subcommand_reply_data(sub: u8, args: &[u8]) -> (u8, Vec<u8>) {
+    use switch::subcommand;
+    match sub {
+        subcommand::DEVICE_INFO => (
+            0x82,
+            vec![0x03, 0x48, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x02],
+        ),
+        subcommand::SPI_READ if args.len() >= 5 => {
+            let address = u32::from_le_bytes(args[0..4].try_into().unwrap());
+            let len = usize::from(args[4]).min(0x1d);
+            let mut data = Vec::with_capacity(5 + len);
+            data.extend_from_slice(&address.to_le_bytes());
+            data.push(len as u8);
+            let payload: Vec<u8> = match address {
+                switch::SPI_LEFT_STICK_FACTORY_CAL | switch::SPI_LEFT_STICK_USER_CAL => {
+                    encode_12bit([1400, 1400, 2048, 2048, 1400, 1400]).to_vec()
+                }
+                switch::SPI_RIGHT_STICK_FACTORY_CAL | switch::SPI_RIGHT_STICK_USER_CAL => {
+                    encode_12bit([2048, 2048, 1400, 1400, 1400, 1400]).to_vec()
+                }
+                _ => vec![0; len],
+            };
+            data.extend(payload.iter().take(len));
+            data.resize(5 + len, 0);
+            (0x90, data)
+        }
+        subcommand::GET_VOLTAGE => (0xd0, vec![0x70, 0x17]), // ~6000 мВ
+        _ => (0x80, Vec::new()),
+    }
+}
+
+impl VirtualPad for LinuxSwitchPad {
+    fn send(&mut self, state: &DeviceState) -> Result<(), PlatformError> {
+        self.last_state = *state;
+        self.drain_events();
+        self.timer = self.timer.wrapping_add(1);
+        let report = switch::build_standard_report(state, self.timer);
+        let body: [u8; 47] = report[2..49].try_into().unwrap();
+        // Switch Pro шлёт ~60-120 Гц; демон может звать send на 1000 Гц.
+        // Неизменное состояние повторяем не чаще раза в 16 мс (heartbeat
+        // для хоста), изменения — сразу.
+        let heartbeat = self
+            .last_sent
+            .map(|t| t.elapsed() >= Duration::from_millis(16))
+            .unwrap_or(true);
+        if body == self.last_body && !heartbeat {
+            return Ok(());
+        }
+        self.last_body = body;
+        self.last_sent = Some(Instant::now());
+        self.send_input(&report);
+        Ok(())
+    }
+
+    fn poll_ff(&mut self) -> Result<Option<RumbleCommand>, PlatformError> {
+        self.drain_events();
+        Ok(self.pending_rumble.take())
+    }
+}
+
+impl Drop for LinuxSwitchPad {
+    fn drop(&mut self) {
+        let _ = self.file.write_all(&UHID_DESTROY.to_le_bytes());
     }
 }
 

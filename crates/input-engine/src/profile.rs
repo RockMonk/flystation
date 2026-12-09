@@ -68,6 +68,26 @@ pub fn default_device_for_connected_kind(connected_kind: &str) -> &'static str {
     }
 }
 
+/// Значения поля `output_device` профиля: стандарт виртуального пада.
+pub const OUTPUT_XINPUT: &str = "xinput";
+pub const OUTPUT_SWITCH_PRO: &str = "switch-pro";
+
+/// Человекочитаемая подпись стандарта выхода для UI.
+pub fn output_device_label(output: &str) -> &'static str {
+    match output {
+        OUTPUT_SWITCH_PRO => "Switch Pro Controller",
+        _ => "XInput Controller",
+    }
+}
+
+/// Модель виртуального пада для значения output_device.
+pub fn output_pad_model(output: &str) -> vdev::PadModel {
+    match output {
+        OUTPUT_SWITCH_PRO => vdev::PadModel::SwitchPro,
+        _ => vdev::PadModel::Xbox360,
+    }
+}
+
 /// Человекочитаемая подпись типа геймпада профиля для UI.
 pub fn device_label(device: &str) -> &'static str {
     match connected_kind_of(device) {
@@ -82,6 +102,11 @@ pub fn device_label(device: &str) -> &'static str {
 pub struct Profile {
     pub name: String,
     pub device: String,
+    /// Стандарт виртуального пада, который видят игры: "xinput" или
+    /// "switch-pro". Не зависит от device входа — любой вход может
+    /// работать как любой выход. Старые профили без поля — xinput.
+    #[serde(default = "default_output_device")]
+    pub output_device: String,
     #[serde(default)]
     pub layers: Vec<Layer>,
     #[serde(default)]
@@ -115,6 +140,10 @@ pub struct Profile {
 
 fn default_rumble_level() -> u8 {
     100
+}
+
+fn default_output_device() -> String {
+    OUTPUT_XINPUT.to_string()
 }
 
 /// Минимум и максимум секторов radial-меню.
@@ -204,6 +233,12 @@ pub enum Action {
     Radial {
         menu: String,
     },
+    /// Гироскоп: переключить главный выключатель gyro (по фронту нажатия).
+    GyroToggle,
+    /// Гироскоп: включить главный выключатель gyro.
+    GyroOn,
+    /// Гироскоп: выключить главный выключатель gyro.
+    GyroOff,
     Turbo {
         code: String,
         rate_hz: u32,
@@ -282,6 +317,12 @@ impl Profile {
         }
         if self.device.trim().is_empty() {
             return Err("пустое поле device".into());
+        }
+        if self.output_device != OUTPUT_XINPUT && self.output_device != OUTPUT_SWITCH_PRO {
+            return Err(format!(
+                "неизвестный output_device: {} (ожидается xinput или switch-pro)",
+                self.output_device
+            ));
         }
         if self.rumble_level > 100 {
             return Err("общий уровень вибрации должен быть 0..=100".into());
@@ -422,6 +463,7 @@ impl Profile {
                             return Err(format!("Radial на несуществующее меню: {menu}"));
                         }
                     }
+                    Action::GyroToggle | Action::GyroOn | Action::GyroOff => {}
                     Action::Chord { targets } => {
                         if targets.len() < 2 || targets.len() > MAX_CHORD_TARGETS {
                             return Err(format!(
@@ -464,6 +506,7 @@ mod tests {
         let p = Profile {
             name: "test".into(),
             device: "vader4pro".into(),
+            output_device: "xinput".into(),
             analog: AnalogSettings::default(),
             layers: vec![Layer {
                 name: "base".into(),
@@ -482,6 +525,30 @@ mod tests {
         let s = p.to_toml().unwrap();
         let p2 = Profile::from_toml(&s).unwrap();
         assert_eq!(p, p2);
+    }
+
+    #[test]
+    fn output_device_defaults_and_validates() {
+        // Старый профиль без output_device — xinput, поведение прежнее.
+        let p = Profile::from_toml(
+            "name = \"old\"\ndevice = \"xinput\"\n[[layers]]\nname = \"base\"\n",
+        )
+        .unwrap();
+        assert_eq!(p.output_device, OUTPUT_XINPUT);
+        p.validate().unwrap();
+        // Кросс-стандарт: вход XInput, выход Switch Pro.
+        let mut p = p;
+        p.output_device = OUTPUT_SWITCH_PRO.to_string();
+        p.validate().unwrap();
+        assert_eq!(
+            output_pad_model(&p.output_device),
+            vdev::PadModel::SwitchPro
+        );
+        let p2 = Profile::from_toml(&p.to_toml().unwrap()).unwrap();
+        assert_eq!(p2.output_device, OUTPUT_SWITCH_PRO);
+        // Неизвестный стандарт выхода отклоняется валидацией.
+        p.output_device = "dualshock4".to_string();
+        assert!(p.validate().is_err());
     }
 
     #[test]

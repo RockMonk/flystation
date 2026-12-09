@@ -189,6 +189,8 @@ fn run_session_inner(
     let mut pad = backend
         .create_pad(vdev::PadModel::Xbox360)
         .map_err(|e| anyhow::anyhow!("create_pad: {e}"))?;
+    let mut output_device = "xinput".to_string();
+    let mut output_attempt: Option<Instant> = None;
     let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
         Ok(k) => Some(k),
         Err(e) => {
@@ -278,6 +280,13 @@ fn run_session_inner(
                 }
             }
         }
+        sync_output_pad(
+            &backend,
+            &mut pad,
+            &mut output_device,
+            &engine.profile().output_device,
+            &mut output_attempt,
+        );
         // Берём queued-операцию конфига из IPC: один владелец hidraw —
         // сессия; второй процесс в устройство не пишет.
         if device_op.is_none() {
@@ -745,6 +754,8 @@ fn run_switch_session_inner(
     let mut pad = backend
         .create_pad(vdev::PadModel::Xbox360)
         .map_err(|e| anyhow::anyhow!("create_pad: {e}"))?;
+    let mut output_device = "xinput".to_string();
+    let mut output_attempt: Option<Instant> = None;
     let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
         Ok(k) => Some(k),
         Err(e) => {
@@ -802,6 +813,13 @@ fn run_switch_session_inner(
         {
             send_release_batch(&batch, &mut keyboard, &mut mouse, false);
         }
+        sync_output_pad(
+            &backend,
+            &mut pad,
+            &mut output_device,
+            &engine.profile().output_device,
+            &mut output_attempt,
+        );
         reject_pending_device_op(shared_state, "Switch Pro");
         let n = hid.read_timeout(&mut buf, 5)?;
         if n > 0 {
@@ -947,6 +965,8 @@ fn run_xinput_session_inner(
     let mut pad = backend
         .create_pad(vdev::PadModel::Xbox360)
         .map_err(|e| anyhow::anyhow!("create_pad: {e}"))?;
+    let mut output_device = "xinput".to_string();
+    let mut output_attempt: Option<Instant> = None;
     let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
         Ok(k) => Some(k),
         Err(e) => {
@@ -999,6 +1019,13 @@ fn run_xinput_session_inner(
         {
             send_release_batch(&batch, &mut keyboard, &mut mouse, false);
         }
+        sync_output_pad(
+            &backend,
+            &mut pad,
+            &mut output_device,
+            &engine.profile().output_device,
+            &mut output_attempt,
+        );
         reject_pending_device_op(shared_state, "XInput");
         xpad.poll_timeout(5)
             .map_err(|e| anyhow::anyhow!("чтение XInput {}: {e}", path.display()))?;
@@ -1339,6 +1366,46 @@ fn publish_metrics(
         s.latency_p50_us = p50;
         s.latency_p95_us = p95;
         s.latency_max_us = max;
+    }
+}
+
+/// Пересоздать виртуальный пад, если стандарт выхода применённого
+/// профиля отличается от текущего. Ошибка создания (например, нет
+/// доступа к /dev/uhid) не роняет сессию: остаёмся на текущем выходе
+/// и повторяем попытку не чаще раза в 5 секунд.
+#[cfg(target_os = "linux")]
+fn sync_output_pad(
+    backend: &platform::linux::LinuxOutput,
+    pad: &mut Box<dyn platform::VirtualPad>,
+    current: &mut String,
+    desired: &str,
+    last_attempt: &mut Option<Instant>,
+) {
+    if current == desired {
+        return;
+    }
+    if last_attempt
+        .map(|t| t.elapsed() < Duration::from_secs(5))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    *last_attempt = Some(Instant::now());
+    match backend.create_pad(input_engine::profile::output_pad_model(desired)) {
+        Ok(mut new_pad) => {
+            let _ = pad.send(&flydigi_proto::state::DeviceState::default());
+            let _ = new_pad.send(&flydigi_proto::state::DeviceState::default());
+            *pad = new_pad;
+            *current = desired.to_string();
+            tracing::info!(output = %current, "виртуальный пад пересоздан под стандарт профиля");
+        }
+        Err(e) => {
+            tracing::warn!(
+                output = %desired,
+                error = %e,
+                "не удалось создать виртуальный пад стандарта профиля; остаюсь на текущем выходе"
+            );
+        }
     }
 }
 
