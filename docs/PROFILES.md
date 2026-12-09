@@ -33,7 +33,7 @@ code = "KEY_LEFTSHIFT"
 
 ## Слои и действия
 
-Слои описываются блоками `[[layers]]`. Внутри слоя `layers.map.<КНОПКА>` задаёт действие кнопки, `layers.activators.<КНОПКА>` — активатор (single/double/triple/long/start/release и др.). В примерах встречаются действия `key`, `button`, `mouse_button`, `turbo`, `combo` и `shift`.
+Слои описываются блоками `[[layers]]`. Внутри слоя `layers.map.<КНОПКА>` задаёт действие кнопки, `layers.activators.<КНОПКА>` — активатор (single/double/triple/long/start/release и др.). В примерах встречаются действия `key`, `button`, `mouse_button`, `turbo`, `combo`, `shift` и `radial`.
 
 Shift-действие удерживает целевой слой, пока кнопка нажата. Слоты переключаются через `[[slot_hotkeys]]`, а комбинации кнопок — через `[[shortcuts]]`.
 
@@ -68,6 +68,41 @@ code = "KEY_R"
 Единые лимиты валидации: `repeat` — 0..=1000, пауза — до 60000 мс. `repeat = 1` означает один проход, `repeat = 0` — повторять до остановки комбо. Слайдеры в UI уже уже, ручной ввод ограничен теми же максимумами валидации.
 
 Типы шагов: `press_button`, `release_button`, `press_key`, `release_key`, `press_mouse`, `release_mouse`, `stick`, `trigger`, `pause`, `rumble`.
+
+## Radial-меню
+
+Radial-меню описываются блоками `[[radial_menus]]`, в каждом — от 2 до 8 секторов. Сектор 0 — вверх, остальные идут по часовой стрелке. Цель сектора задаётся строкой `key:<код>`, `button:<кнопка>`, `mouse:<кнопка>` или `combo:<имя макроса>`:
+
+```toml
+[[radial_menus]]
+name = "quick"
+
+[[radial_menus.sectors]]
+label = "Вверх"
+target = "key:KEY_1"
+
+[[radial_menus.sectors]]
+label = "Вправо"
+target = "key:KEY_2"
+
+[[radial_menus.sectors]]
+label = "Вниз"
+target = "key:KEY_3"
+
+[[radial_menus.sectors]]
+label = "Влево"
+target = "key:KEY_4"
+```
+
+Меню назначается кнопке действием `radial`:
+
+```toml
+[layers.map.M1]
+type = "radial"
+menu = "quick"
+```
+
+Меню открыто, пока кнопка-источник зажата. Сектор выбирается правым стиком (мёртвая зона 0.5), при отпускании кнопки действие сектора срабатывает импульсом 80 мс, а цель `combo:` запускает макрос. Открытое меню и выбранный сектор показываются колесом в окне FlyStation. Редактор меню — панель «Radial» в разделе маппинга.
 
 ## Gyro и мышь
 

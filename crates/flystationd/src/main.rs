@@ -376,6 +376,13 @@ fn run_session_inner(
                             battery: s.battery,
                             active_layer: out.active_layer.clone(),
                             timestamp_ms: s.timestamp_ms,
+                            radial_menu: out.radial_menu.as_ref().map(|snap| {
+                                flystation_ipc::RadialLive {
+                                    name: snap.name.clone(),
+                                    labels: snap.labels.clone(),
+                                    selected: snap.selected,
+                                }
+                            }),
                         });
                     }
                 }
@@ -660,7 +667,19 @@ fn run_xinput_session_inner(
             .unwrap_or(true)
         {
             last_live = Some(Instant::now());
-            muted = publish_live_state(shared_state, &s, &out.active_layer, muted);
+            muted = publish_live_state(
+                shared_state,
+                &s,
+                &out.active_layer,
+                muted,
+                out.radial_menu
+                    .as_ref()
+                    .map(|snap| flystation_ipc::RadialLive {
+                        name: snap.name.clone(),
+                        labels: snap.labels.clone(),
+                        selected: snap.selected,
+                    }),
+            );
         }
         if muted && !was_muted {
             let batch = engine.release_held();
@@ -822,6 +841,7 @@ fn publish_live_state(
     s: &flydigi_proto::state::DeviceState,
     active_layer: &str,
     muted: bool,
+    radial_menu: Option<flystation_ipc::RadialLive>,
 ) -> bool {
     if let Ok(mut shared) = shared_state.lock() {
         let muted = crate::ipc::mute_active(shared.output_mute_until_ms, s.timestamp_ms);
@@ -843,6 +863,7 @@ fn publish_live_state(
             battery: s.battery,
             active_layer: active_layer.to_string(),
             timestamp_ms: s.timestamp_ms,
+            radial_menu,
         });
         muted
     } else {

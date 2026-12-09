@@ -1,0 +1,523 @@
+//! Редактор radial-меню (Фаза 4b) и колесо-оверлей.
+//! Меню открывается удержанием кнопки с Action::Radial, сектор
+//! выбирается правым стиком, действие сектора срабатывает
+//! импульсом при отпускании кнопки (движок input-engine).
+//! Правки применяет app.rs через черновик профиля.
+
+use crate::pages::layout::{button_names, mouse_choices, options_with_current, short_button_name};
+use crate::theme;
+use flystation_ipc::RadialLive;
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::canvas::{self, Event, Frame, Geometry, Path, Text};
+use iced::widget::{button, column, pick_list, row, text, text_input};
+use iced::{mouse, Color, Element, Length, Point, Rectangle, Renderer, Theme};
+use input_engine::profile::{
+    parse_target, Profile, RadialMenu, RadialSector, MAX_RADIAL_SECTORS, MIN_RADIAL_SECTORS,
+};
+use std::f32::consts::TAU;
+
+/// Вид цели сектора: цель хранится строкой с префиксом
+/// `key:` / `button:` / `mouse:` / `combo:` (как маппинги зон).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectorTargetKind {
+    Key,
+    Button,
+    Mouse,
+    Combo,
+}
+
+impl SectorTargetKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Key => "Клавиша",
+            Self::Button => "Кнопка пада",
+            Self::Mouse => "Мышь",
+            Self::Combo => "Макрос",
+        }
+    }
+}
+
+impl std::fmt::Display for SectorTargetKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum RadialMessage {
+    Select(usize),
+    AddMenu,
+    Delete(usize),
+    NameChanged(usize, String),
+    AddSector(usize),
+    DeleteSector(usize, usize),
+    MoveSectorUp(usize, usize),
+    MoveSectorDown(usize, usize),
+    SectorLabelChanged(usize, usize, String),
+    SectorTargetKindChanged(usize, usize, SectorTargetKind),
+    SectorTargetValueChanged(usize, usize, String),
+}
+
+/// Вид цели сектора по её строке.
+pub fn sector_target_kind(target: &str) -> SectorTargetKind {
+    if target.starts_with("combo:") {
+        return SectorTargetKind::Combo;
+    }
+    match parse_target(target) {
+        Some(("button", _)) => SectorTargetKind::Button,
+        Some(("mouse", _)) => SectorTargetKind::Mouse,
+        _ => SectorTargetKind::Key,
+    }
+}
+
+/// Значение цели сектора без префикса (код клавиши/кнопки/мыши
+/// или имя макроса).
+pub fn sector_target_value(target: &str) -> &str {
+    if let Some(name) = target.strip_prefix("combo:") {
+        return name;
+    }
+    parse_target(target).map(|(_, code)| code).unwrap_or(target)
+}
+
+/// Цель по умолчанию при смене вида сектора.
+pub fn default_sector_target(kind: SectorTargetKind, profile: &Profile) -> String {
+    match kind {
+        SectorTargetKind::Key => "key:KEY_A".into(),
+        SectorTargetKind::Button => "button:A".into(),
+        SectorTargetKind::Mouse => "mouse:BTN_LEFT".into(),
+        SectorTargetKind::Combo => format!(
+            "combo:{}",
+            profile
+                .combos
+                .first()
+                .map(|c| c.name.as_str())
+                .unwrap_or("")
+        ),
+    }
+}
+
+/// Сектор по умолчанию для кнопки «Добавить сектор».
+pub fn default_sector(n: usize) -> RadialSector {
+    RadialSector {
+        label: format!("Сектор {n}"),
+        target: "key:KEY_A".into(),
+    }
+}
+
+/// Подпись позиции сектора: сектор 0 — вверх, далее по часовой
+/// стрелке (как sector_from_stick в движке).
+pub fn sector_position_label(idx: usize, count: usize) -> String {
+    let names8 = [
+        "вверх",
+        "вверх-вправо",
+        "вправо",
+        "вниз-вправо",
+        "вниз",
+        "вниз-влево",
+        "влево",
+        "вверх-влево",
+    ];
+    let names4 = ["вверх", "вправо", "вниз", "влево"];
+    match count {
+        8 => names8[idx % 8].to_string(),
+        4 => names4[idx % 4].to_string(),
+        _ if count > 0 => format!("{}°", idx * 360 / count),
+        _ => String::new(),
+    }
+}
+
+/// Колесо radial-меню на canvas: сектора-клинья, выбранный —
+/// акцентом, в центре — имя меню или подпись выбранного сектора.
+/// Используется и как предпросмотр в редакторе, и как оверлей
+/// по живому состоянию из демона.
+#[derive(Debug, Clone)]
+pub struct RadialWheel {
+    pub name: String,
+    pub labels: Vec<String>,
+    pub selected: Option<usize>,
+}
+
+impl RadialWheel {
+    pub fn from_menu(menu: &RadialMenu) -> Self {
+        Self {
+            name: menu.name.clone(),
+            labels: menu.sectors.iter().map(|s| s.label.clone()).collect(),
+            selected: None,
+        }
+    }
+
+    pub fn from_live(live: &RadialLive) -> Self {
+        Self {
+            name: live.name.clone(),
+            labels: live.labels.clone(),
+            selected: live.selected,
+        }
+    }
+}
+
+fn wedge_path(center: Point, radius: f32, start: f32, width: f32) -> Path {
+    Path::new(|b| {
+        b.move_to(center);
+        let segments = 16;
+        for k in 0..=segments {
+            let a = start + width * k as f32 / segments as f32;
+            b.line_to(Point::new(
+                center.x + radius * a.sin(),
+                center.y - radius * a.cos(),
+            ));
+        }
+        b.line_to(center);
+    })
+}
+
+impl canvas::Program<RadialMessage> for RadialWheel {
+    type State = ();
+
+    fn update(
+        &self,
+        _state: &mut Self::State,
+        _event: Event,
+        _bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> (canvas::event::Status, Option<RadialMessage>) {
+        (canvas::event::Status::Ignored, None)
+    }
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let palette = theme.palette();
+        let center = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+        let radius = (bounds.width.min(bounds.height) / 2.0 - 6.0).max(10.0);
+        let count = self.labels.len();
+        if count > 0 {
+            let width = TAU / count as f32;
+            for (i, label) in self.labels.iter().enumerate() {
+                let start = i as f32 * width - width / 2.0;
+                let wedge = wedge_path(center, radius, start, width);
+                let is_selected = self.selected == Some(i);
+                let fill = if is_selected {
+                    palette.primary
+                } else if i % 2 == 0 {
+                    Color {
+                        a: 0.10,
+                        ..palette.text
+                    }
+                } else {
+                    Color {
+                        a: 0.17,
+                        ..palette.text
+                    }
+                };
+                frame.fill(&wedge, fill);
+                frame.stroke(
+                    &wedge,
+                    canvas::Stroke::default()
+                        .with_color(Color {
+                            a: 0.4,
+                            ..palette.text
+                        })
+                        .with_width(1.0),
+                );
+                let mid = i as f32 * width;
+                let label_pos = Point::new(
+                    center.x + radius * 0.68 * mid.sin(),
+                    center.y - radius * 0.68 * mid.cos(),
+                );
+                frame.fill_text(Text {
+                    content: label.clone(),
+                    position: label_pos,
+                    color: if is_selected {
+                        palette.background
+                    } else {
+                        palette.text
+                    },
+                    size: 13.0.into(),
+                    font: iced::Font::default(),
+                    horizontal_alignment: Horizontal::Center,
+                    vertical_alignment: Vertical::Center,
+                    line_height: iced::widget::text::LineHeight::Relative(1.0),
+                    shaping: iced::widget::text::Shaping::Basic,
+                });
+            }
+        }
+        let inner = Path::circle(center, radius * 0.34);
+        frame.fill(
+            &inner,
+            Color {
+                a: 0.92,
+                ..palette.background
+            },
+        );
+        frame.stroke(
+            &inner,
+            canvas::Stroke::default()
+                .with_color(if self.selected.is_some() {
+                    palette.primary
+                } else {
+                    Color {
+                        a: 0.4,
+                        ..palette.text
+                    }
+                })
+                .with_width(1.5),
+        );
+        let center_label = self
+            .selected
+            .and_then(|i| self.labels.get(i).cloned())
+            .unwrap_or_else(|| self.name.clone());
+        frame.fill_text(Text {
+            content: center_label,
+            position: center,
+            color: palette.text,
+            size: 12.0.into(),
+            font: iced::Font::default(),
+            horizontal_alignment: Horizontal::Center,
+            vertical_alignment: Vertical::Center,
+            line_height: iced::widget::text::LineHeight::Relative(1.0),
+            shaping: iced::widget::text::Shaping::Basic,
+        });
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Оверлей открытого меню по живому состоянию демона.
+pub fn overlay_view(live: &RadialLive) -> Element<'_, RadialMessage> {
+    column![
+        text(format!("Radial: {}", live.name)).size(14),
+        canvas::Canvas::new(RadialWheel::from_live(live))
+            .width(Length::Fixed(320.0))
+            .height(Length::Fixed(320.0)),
+    ]
+    .spacing(6)
+    .align_x(iced::Alignment::Center)
+    .into()
+}
+
+fn sector_value_picker<'a>(
+    idx: usize,
+    j: usize,
+    sector: &'a RadialSector,
+    profile: &'a Profile,
+    xinput: bool,
+) -> Element<'a, RadialMessage> {
+    let value = sector_target_value(&sector.target);
+    match sector_target_kind(&sector.target) {
+        SectorTargetKind::Key => text_input("KEY_A", value)
+            .on_input(move |s| RadialMessage::SectorTargetValueChanged(idx, j, s))
+            .width(Length::Fixed(110.0))
+            .into(),
+        SectorTargetKind::Button => pick_list(
+            options_with_current(button_names(xinput), short_button_name(value)),
+            Some(short_button_name(value).to_string()),
+            move |v| RadialMessage::SectorTargetValueChanged(idx, j, v),
+        )
+        .into(),
+        SectorTargetKind::Mouse => {
+            let choices = mouse_choices(value);
+            let current = choices.iter().find(|c| c.value == value).cloned();
+            pick_list(choices, current, move |c| {
+                RadialMessage::SectorTargetValueChanged(idx, j, c.value)
+            })
+            .into()
+        }
+        SectorTargetKind::Combo => pick_list(
+            options_with_current(
+                profile.combos.iter().map(|c| c.name.clone()).collect(),
+                value,
+            ),
+            Some(value.to_string()),
+            move |v| RadialMessage::SectorTargetValueChanged(idx, j, v),
+        )
+        .into(),
+    }
+}
+
+fn menu_editor<'a>(
+    idx: usize,
+    menu: &'a RadialMenu,
+    profile: &'a Profile,
+    xinput: bool,
+) -> Element<'a, RadialMessage> {
+    let mut col = column![
+        row![
+            text("Имя:"),
+            text_input("radial-name", &menu.name)
+                .on_input(move |s| RadialMessage::NameChanged(idx, s)),
+        ]
+        .spacing(8),
+        canvas::Canvas::new(RadialWheel::from_menu(menu))
+            .width(Length::Fixed(260.0))
+            .height(Length::Fixed(260.0)),
+    ]
+    .spacing(8);
+    let count = menu.sectors.len();
+    for (j, sector) in menu.sectors.iter().enumerate() {
+        let kind = sector_target_kind(&sector.target);
+        let r = row![
+            text(format!("{}. {}", j + 1, sector_position_label(j, count))).size(12),
+            text_input("подпись", &sector.label)
+                .on_input(move |s| RadialMessage::SectorLabelChanged(idx, j, s))
+                .width(Length::Fixed(120.0)),
+            pick_list(
+                vec![
+                    SectorTargetKind::Key,
+                    SectorTargetKind::Button,
+                    SectorTargetKind::Mouse,
+                    SectorTargetKind::Combo,
+                ],
+                Some(kind),
+                move |k| RadialMessage::SectorTargetKindChanged(idx, j, k),
+            ),
+            sector_value_picker(idx, j, sector, profile, xinput),
+            button("Вверх").on_press(RadialMessage::MoveSectorUp(idx, j)),
+            button("Вниз").on_press(RadialMessage::MoveSectorDown(idx, j)),
+            button("Удалить").on_press(RadialMessage::DeleteSector(idx, j)),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center);
+        col = col.push(r.wrap());
+    }
+    if count < MAX_RADIAL_SECTORS {
+        col = col.push(
+            button(text("Добавить сектор").size(13))
+                .style(theme::secondary_style)
+                .padding([5, 12])
+                .on_press(RadialMessage::AddSector(idx)),
+        );
+    } else {
+        col = col.push(
+            text(format!("Секторов максимум: {MAX_RADIAL_SECTORS}"))
+                .size(12)
+                .style(theme::muted_style),
+        );
+    }
+    if count <= MIN_RADIAL_SECTORS {
+        col = col.push(
+            text(format!("Секторов минимум: {MIN_RADIAL_SECTORS}"))
+                .size(12)
+                .style(theme::muted_style),
+        );
+    }
+    col.into()
+}
+
+pub fn view<'a>(
+    profile: &'a Profile,
+    selected: Option<usize>,
+    xinput: bool,
+) -> Element<'a, RadialMessage> {
+    let mut col = column![
+        text("Radial-меню").size(16),
+        text(
+            "Меню открывается, пока зажата кнопка с действием «Radial»: \
+             сектор выбирается правым стиком, при отпускании кнопки \
+             действие сектора срабатывает импульсом. Создайте меню здесь, \
+             затем на схеме выберите кнопку → действие «Radial» → \
+             «Применить». Сектор 1 — вверх, далее по часовой стрелке."
+        )
+        .size(12)
+        .style(theme::muted_style),
+        button(text("Добавить меню").size(13))
+            .style(theme::secondary_style)
+            .padding([5, 12])
+            .on_press(RadialMessage::AddMenu),
+    ]
+    .spacing(8);
+    if profile.radial_menus.is_empty() {
+        col = col.push(
+            text("В профиле пока нет radial-меню")
+                .size(13)
+                .style(theme::muted_style),
+        );
+    }
+    for (i, menu) in profile.radial_menus.iter().enumerate() {
+        let title = if menu.name.trim().is_empty() {
+            format!("меню {}", i + 1)
+        } else {
+            menu.name.clone()
+        };
+        col = col.push(
+            row![
+                button(text(title).size(13))
+                    .style(theme::chip_style(selected == Some(i)))
+                    .padding([4, 12])
+                    .on_press(RadialMessage::Select(i)),
+                button(text("Удалить").size(12))
+                    .style(theme::danger_style_button)
+                    .padding([4, 10])
+                    .on_press(RadialMessage::Delete(i)),
+                text(format!("секторов: {}", menu.sectors.len()))
+                    .size(12)
+                    .style(theme::muted_style),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
+            .wrap(),
+        );
+        if selected == Some(i) {
+            col = col.push(menu_editor(i, menu, profile, xinput));
+            let status = match menu.validate(&profile.combos) {
+                Ok(()) => "меню валидно".to_string(),
+                Err(e) => format!("ошибка меню: {e}"),
+            };
+            col = col.push(text(status));
+        }
+    }
+    col.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use input_engine::profile::chord_target_valid;
+
+    #[test]
+    fn sector_target_kind_and_value() {
+        assert_eq!(sector_target_kind("key:KEY_A"), SectorTargetKind::Key);
+        assert_eq!(sector_target_kind("button:B"), SectorTargetKind::Button);
+        assert_eq!(
+            sector_target_kind("mouse:BTN_LEFT"),
+            SectorTargetKind::Mouse
+        );
+        assert_eq!(sector_target_kind("combo:heal"), SectorTargetKind::Combo);
+        assert_eq!(sector_target_value("key:KEY_A"), "KEY_A");
+        assert_eq!(sector_target_value("combo:heal"), "heal");
+    }
+
+    #[test]
+    fn default_targets_are_valid() {
+        let mut profile = Profile::default();
+        for kind in [
+            SectorTargetKind::Key,
+            SectorTargetKind::Button,
+            SectorTargetKind::Mouse,
+        ] {
+            assert!(chord_target_valid(&default_sector_target(kind, &profile)));
+        }
+        profile.combos.push(input_engine::combos::Combo {
+            name: "heal".into(),
+            steps: vec![],
+            repeat: 1,
+        });
+        assert_eq!(
+            default_sector_target(SectorTargetKind::Combo, &profile),
+            "combo:heal"
+        );
+        assert!(chord_target_valid(&default_sector(1).target));
+    }
+
+    #[test]
+    fn position_labels_follow_clockwise_order() {
+        assert_eq!(sector_position_label(0, 8), "вверх");
+        assert_eq!(sector_position_label(2, 8), "вправо");
+        assert_eq!(sector_position_label(2, 4), "вниз");
+        assert_eq!(sector_position_label(1, 3), "120°");
+    }
+}

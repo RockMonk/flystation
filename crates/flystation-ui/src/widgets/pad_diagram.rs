@@ -839,6 +839,7 @@ mod tests {
             battery: None,
             active_layer: "base".into(),
             timestamp_ms: 0,
+            radial_menu: None,
         };
         let pl = PadLive::from_live(&live);
         assert!((pl.lx - 1.0).abs() < 0.001);
