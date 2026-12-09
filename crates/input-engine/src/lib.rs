@@ -5,6 +5,7 @@
 pub mod clock;
 pub mod engine;
 pub mod profile;
+pub mod radial;
 
 // Реализуются в Фазах 3–4:
 pub mod activators;

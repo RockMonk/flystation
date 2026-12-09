@@ -24,6 +24,7 @@ use crate::pages::layout::{self, ActionKindChoice, LayoutMessage};
 use crate::pages::motion::{self, MotionMessage};
 use crate::pages::overview;
 use crate::pages::profiles::{self, ProfilesMessage};
+use crate::pages::radial::{self, RadialMessage};
 use crate::pages::rumble::{self, RumbleMessage};
 use crate::pages::settings::{self as settings_page, AppSettings, SettingsMessage};
 use crate::service;
@@ -65,6 +66,7 @@ pub enum MappingPanel {
     Analog,
     Gyro,
     Combos,
+    Radial,
     Rumble,
     Bindings,
 }
@@ -115,6 +117,7 @@ pub struct FlyStation {
     led_speed: f32,
     device_busy: bool,
     combo_selected: Option<usize>,
+    radial_selected: Option<usize>,
     app_settings: AppSettings,
     app_settings_loaded: bool,
     app_log: Option<String>,
@@ -186,6 +189,7 @@ impl Default for FlyStation {
             led_speed: 0.0,
             device_busy: false,
             combo_selected: None,
+            radial_selected: None,
             app_settings: AppSettings::default(),
             app_settings_loaded: false,
             app_log: None,
@@ -217,7 +221,7 @@ pub enum Message {
     Navigate(Page),
     SetPanel(MappingPanel),
     ToggleGyroAdvanced,
-    SnapshotLoaded(DaemonSnapshot),
+    SnapshotLoaded(Box<DaemonSnapshot>),
     MotionLoaded(Result<MotionSettings, String>),
     ProfileLoaded(Result<(String, String), String>),
     Motion(MotionMessage),
@@ -257,6 +261,7 @@ pub enum Message {
     Analog(AnalogMessage),
     Device(DeviceMessage),
     Combos(CombosMessage),
+    Radial(RadialMessage),
     Rumble(RumbleMessage),
     Settings(SettingsMessage),
     AppSettingsLoaded(AppSettings),
@@ -385,7 +390,9 @@ fn hotkey_event(
 }
 
 fn snapshot_task() -> Task<Message> {
-    Task::perform(ipc_client::load_snapshot(), Message::SnapshotLoaded)
+    Task::perform(ipc_client::load_snapshot(), |snap| {
+        Message::SnapshotLoaded(Box::new(snap))
+    })
 }
 
 fn daemon_task() -> Task<Message> {
@@ -1462,6 +1469,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         Message::Analog(msg) => update_analog(state, msg),
         Message::Device(msg) => update_device(state, msg),
         Message::Combos(msg) => update_combos(state, msg),
+        Message::Radial(msg) => update_radial(state, msg),
         Message::Rumble(msg) => update_rumble(state, msg),
         Message::Settings(msg) => update_settings(state, msg),
         Message::AppSettingsLoaded(settings) => {
@@ -1804,6 +1812,19 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
                 push_toast(state, "в профиле нет комбо — сначала создайте комбо".into());
                 return Task::none();
             }
+            if kind == ActionKindChoice::Radial
+                && state
+                    .draft
+                    .as_ref()
+                    .map(|d| d.current().radial_menus.is_empty())
+                    .unwrap_or(true)
+            {
+                push_toast(
+                    state,
+                    "в профиле нет radial-меню — сначала создайте radial-меню".into(),
+                );
+                return Task::none();
+            }
             let shift_target = state
                 .draft
                 .as_ref()
@@ -1819,6 +1840,10 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
                 .draft
                 .as_ref()
                 .and_then(|d| d.current().combos.first().map(|c| c.name.clone()));
+            let radial_name = state
+                .draft
+                .as_ref()
+                .and_then(|d| d.current().radial_menus.first().map(|m| m.name.clone()));
             let Some(draft) = &mut state.draft else {
                 return Task::none();
             };
@@ -1882,6 +1907,12 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
                             _ => vec!["key:KEY_LEFTCTRL".into(), "key:KEY_C".into()],
                         },
                     },
+                    ActionKindChoice::Radial => Action::Radial {
+                        menu: match &existing {
+                            Some(Action::Radial { menu }) => menu.clone(),
+                            _ => radial_name.clone().unwrap_or_default(),
+                        },
+                    },
                 };
                 layer.map.insert(selected.clone(), action);
             });
@@ -1917,6 +1948,7 @@ fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<Message> {
                         Action::MouseButton { button } => *button = target.clone(),
                         Action::Shift { layer } => *layer = target.clone(),
                         Action::Combo { name } => *name = target.clone(),
+                        Action::Radial { menu } => *menu = target.clone(),
                         // Цели комбо правятся отдельными сообщениями.
                         Action::Chord { .. } => {}
                     }
@@ -2999,6 +3031,248 @@ fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<Message> {
     }
 }
 
+fn update_radial(state: &mut FlyStation, msg: RadialMessage) -> Task<Message> {
+    match msg {
+        RadialMessage::Select(idx) => {
+            state.radial_selected = Some(idx);
+            Task::none()
+        }
+        RadialMessage::AddMenu => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            let mut new_idx = 0usize;
+            draft.edit(|p| {
+                let mut n = p.radial_menus.len() + 1;
+                let mut name = format!("radial{n}");
+                while p.radial_menus.iter().any(|m| m.name == name) {
+                    n += 1;
+                    name = format!("radial{n}");
+                }
+                new_idx = p.radial_menus.len();
+                p.radial_menus.push(input_engine::profile::RadialMenu {
+                    name,
+                    sectors: vec![
+                        input_engine::profile::RadialSector {
+                            label: "Вверх".into(),
+                            target: "key:KEY_W".into(),
+                        },
+                        input_engine::profile::RadialSector {
+                            label: "Вправо".into(),
+                            target: "key:KEY_D".into(),
+                        },
+                        input_engine::profile::RadialSector {
+                            label: "Вниз".into(),
+                            target: "key:KEY_S".into(),
+                        },
+                        input_engine::profile::RadialSector {
+                            label: "Влево".into(),
+                            target: "key:KEY_A".into(),
+                        },
+                    ],
+                });
+            });
+            state.radial_selected = Some(new_idx);
+            Task::none()
+        }
+        RadialMessage::Delete(idx) => {
+            let Some((name, used)) = state.draft.as_ref().and_then(|d| {
+                let p = d.current();
+                let m = p.radial_menus.get(idx)?;
+                let used = p
+                    .layers
+                    .iter()
+                    .flat_map(|l| l.map.values())
+                    .any(|a| matches!(a, Action::Radial { menu } if menu == &m.name));
+                Some((m.name.clone(), used))
+            }) else {
+                return Task::none();
+            };
+            if used {
+                push_toast(
+                    state,
+                    format!(
+                        "radial-меню {name} используется в раскладке — сначала уберите действие Radial"
+                    ),
+                );
+                return Task::none();
+            }
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| {
+                    if idx < p.radial_menus.len() {
+                        p.radial_menus.remove(idx);
+                    }
+                });
+            }
+            if state.radial_selected == Some(idx) {
+                state.radial_selected = None;
+            }
+            Task::none()
+        }
+        RadialMessage::NameChanged(idx, s) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|p| {
+                if let Some(menu) = p.radial_menus.get_mut(idx) {
+                    let old = menu.name.clone();
+                    menu.name = s.clone();
+                    for layer in &mut p.layers {
+                        for action in layer.map.values_mut() {
+                            if let Action::Radial { menu: m } = action {
+                                if *m == old {
+                                    *m = s.clone();
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            Task::none()
+        }
+        RadialMessage::AddSector(idx) => {
+            let full = state
+                .draft
+                .as_ref()
+                .and_then(|d| d.current().radial_menus.get(idx))
+                .map(|m| m.sectors.len() >= input_engine::profile::MAX_RADIAL_SECTORS)
+                .unwrap_or(true);
+            if full {
+                push_toast(
+                    state,
+                    format!(
+                        "секторов не больше {}",
+                        input_engine::profile::MAX_RADIAL_SECTORS
+                    ),
+                );
+                return Task::none();
+            }
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| {
+                    if let Some(m) = p.radial_menus.get_mut(idx) {
+                        let n = m.sectors.len() + 1;
+                        m.sectors.push(radial::default_sector(n));
+                    }
+                });
+            }
+            Task::none()
+        }
+        RadialMessage::DeleteSector(idx, j) => {
+            let minimal = state
+                .draft
+                .as_ref()
+                .and_then(|d| d.current().radial_menus.get(idx))
+                .map(|m| m.sectors.len() <= input_engine::profile::MIN_RADIAL_SECTORS)
+                .unwrap_or(true);
+            if minimal {
+                push_toast(
+                    state,
+                    format!(
+                        "секторов не меньше {}",
+                        input_engine::profile::MIN_RADIAL_SECTORS
+                    ),
+                );
+                return Task::none();
+            }
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| {
+                    if let Some(m) = p.radial_menus.get_mut(idx) {
+                        if j < m.sectors.len() {
+                            m.sectors.remove(j);
+                        }
+                    }
+                });
+            }
+            Task::none()
+        }
+        RadialMessage::MoveSectorUp(idx, j) => {
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| {
+                    if let Some(m) = p.radial_menus.get_mut(idx) {
+                        if j > 0 && j < m.sectors.len() {
+                            m.sectors.swap(j - 1, j);
+                        }
+                    }
+                });
+            }
+            Task::none()
+        }
+        RadialMessage::MoveSectorDown(idx, j) => {
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| {
+                    if let Some(m) = p.radial_menus.get_mut(idx) {
+                        if j + 1 < m.sectors.len() {
+                            m.sectors.swap(j, j + 1);
+                        }
+                    }
+                });
+            }
+            Task::none()
+        }
+        RadialMessage::SectorLabelChanged(idx, j, s) => {
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| {
+                    if let Some(sector) = p
+                        .radial_menus
+                        .get_mut(idx)
+                        .and_then(|m| m.sectors.get_mut(j))
+                    {
+                        sector.label = s;
+                    }
+                });
+            }
+            Task::none()
+        }
+        RadialMessage::SectorTargetKindChanged(idx, j, kind) => {
+            if kind == radial::SectorTargetKind::Combo
+                && state
+                    .draft
+                    .as_ref()
+                    .map(|d| d.current().combos.is_empty())
+                    .unwrap_or(true)
+            {
+                push_toast(
+                    state,
+                    "в профиле нет макросов — сначала создайте макрос".into(),
+                );
+                return Task::none();
+            }
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| {
+                    let target = radial::default_sector_target(kind, p);
+                    if let Some(sector) = p
+                        .radial_menus
+                        .get_mut(idx)
+                        .and_then(|m| m.sectors.get_mut(j))
+                    {
+                        sector.target = target;
+                    }
+                });
+            }
+            Task::none()
+        }
+        RadialMessage::SectorTargetValueChanged(idx, j, v) => {
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| {
+                    if let Some(sector) = p
+                        .radial_menus
+                        .get_mut(idx)
+                        .and_then(|m| m.sectors.get_mut(j))
+                    {
+                        sector.target = match radial::sector_target_kind(&sector.target) {
+                            radial::SectorTargetKind::Key => format!("key:{v}"),
+                            radial::SectorTargetKind::Button => format!("button:{v}"),
+                            radial::SectorTargetKind::Mouse => format!("mouse:{v}"),
+                            radial::SectorTargetKind::Combo => format!("combo:{v}"),
+                        };
+                    }
+                });
+            }
+            Task::none()
+        }
+    }
+}
+
 fn update_rumble(state: &mut FlyStation, msg: RumbleMessage) -> Task<Message> {
     match msg {
         RumbleMessage::LeftChanged(v) => {
@@ -3415,6 +3689,11 @@ fn header(state: &FlyStation) -> Element<'_, Message> {
             Message::SetPanel(MappingPanel::Combos),
         ))
         .push(app_chip(
+            format!("Radial ({})", profile.radial_menus.len()),
+            panel == MappingPanel::Radial,
+            Message::SetPanel(MappingPanel::Radial),
+        ))
+        .push(app_chip(
             "Виброотклик".to_string(),
             panel == MappingPanel::Rumble,
             Message::SetPanel(MappingPanel::Rumble),
@@ -3684,6 +3963,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         MappingPanel::Analog => MappingPanel::Analog,
         MappingPanel::Gyro => MappingPanel::Gyro,
         MappingPanel::Combos => MappingPanel::Combos,
+        MappingPanel::Radial => MappingPanel::Radial,
         MappingPanel::Rumble => MappingPanel::Rumble,
         MappingPanel::Bindings => MappingPanel::Bindings,
     };
@@ -3789,6 +4069,9 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             xinput,
         )
         .map(Message::Combos),
+        MappingPanel::Radial => {
+            radial::view(profile, state.radial_selected, xinput).map(Message::Radial)
+        }
         MappingPanel::Rumble => rumble::view(rumble::RumbleViewState {
             left: state.rumble_left,
             right: state.rumble_right,
@@ -4046,9 +4329,27 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
             .height(Length::Fill)
             .into()
     };
-    let main_col = column![header(state), content, status_bar(state)]
-        .spacing(10)
-        .padding([12, 16]);
+    // Radial-оверлей (4b): пока меню открыто, показываем колесо с
+    // выбранным сектором в карточке под шапкой, чтобы выбор правым
+    // стиком был виден без перехода в редактор. Выбор и срабатывание
+    // идут через движок/демон, ввод в игре оверлей не перехватывает.
+    let main_col = if let Some(live) = state
+        .live_state
+        .as_ref()
+        .and_then(|s| s.radial_menu.as_ref())
+    {
+        let overlay: Element<'_, Message> =
+            container(radial::overlay_view(live).map(Message::Radial))
+                .style(theme::card_style)
+                .padding(12)
+                .width(Length::Fill)
+                .into();
+        column![header(state), overlay, content, status_bar(state)]
+    } else {
+        column![header(state), content, status_bar(state)]
+    }
+    .spacing(10)
+    .padding([12, 16]);
     row![
         sidebar(state),
         main_col.width(Length::Fill).height(Length::Fill),

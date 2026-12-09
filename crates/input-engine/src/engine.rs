@@ -17,6 +17,7 @@ use crate::combos::{ComboEvent, ComboPlayer};
 use crate::gyro::{virtual_gyro, GyroActivationMode, GyroProcessor};
 use crate::layers::{LayerStack, ShortcutDetector, SlotHotkeyDetector};
 use crate::profile::{Action, Profile};
+use crate::radial::{sector_from_stick, RadialSnapshot, RADIAL_PULSE_MS};
 use crate::stick_mouse::{MouseToStickProcessor, StickSide, StickToMouseProcessor};
 use flydigi_proto::{Buttons, DeviceState, Hat};
 use std::collections::HashMap;
@@ -118,6 +119,8 @@ pub struct EngineOutput {
     pub active_layer: String,
     pub slot_request: Option<usize>,
     pub shortcut_action: Option<String>,
+    /// Открытое radial-меню для оверлея; None — меню закрыто.
+    pub radial_menu: Option<RadialSnapshot>,
 }
 
 /// Владелец зажатой клавиши/кнопки мыши. Код отпускается, когда его
@@ -128,6 +131,7 @@ enum Owner {
     Layer,
     Zone(usize),
     Combo(usize),
+    Radial,
 }
 
 type HeldMap = HashMap<String, Vec<Owner>>;
@@ -185,6 +189,23 @@ fn drain_held(owners: &mut HeldMap, released: &mut Vec<String>) {
     }
 }
 
+/// Открытое radial-меню: имя, индекс кнопки-источника в ALL_BUTTONS,
+/// выбранный сектор (None — стик в мёртвой зоне).
+#[derive(Debug, Clone)]
+struct RadialOpen {
+    menu: String,
+    source: usize,
+    selected: Option<usize>,
+}
+
+/// Импульс действия выбранного сектора: цель (`key:`/`button:`/`mouse:`)
+/// удерживается до `until`, затем отпускается.
+#[derive(Debug, Clone)]
+struct RadialPulse {
+    target: String,
+    until: u64,
+}
+
 #[derive(Debug)]
 pub struct Engine {
     profile: Profile,
@@ -210,6 +231,9 @@ pub struct Engine {
     /// Turbo-состояние маппингов зон: (zone_idx, map_idx) -> (вкл, время последнего переключения).
     /// Повтор по времени — только через назначение Turbo, прямого таймера в зоне нет.
     zone_turbo: HashMap<(usize, usize), (bool, u64)>,
+    /// Открытое radial-меню и импульс выбранного сектора (Фаза 4b).
+    radial: Option<RadialOpen>,
+    radial_pulse: Option<RadialPulse>,
     gyro_processor: GyroProcessor,
     /// Состояние переключения gyro (режим Toggle): вкл/выкл.
     gyro_toggle_on: bool,
@@ -242,6 +266,8 @@ impl Engine {
             combo_stick: [None; 2],
             combo_trigger: [None; 2],
             zone_turbo: HashMap::new(),
+            radial: None,
+            radial_pulse: None,
             gyro_processor: GyroProcessor::new(),
             gyro_toggle_on: false,
             prev_gyro_activation_held: false,
@@ -268,6 +294,8 @@ impl Engine {
     /// ввод; физически зажатые кнопки после unmute не нажимаются повторно
     /// до нового нажатия (краевая логика prev_effective).
     pub fn release_held(&mut self) -> ReleaseBatch {
+        self.radial = None;
+        self.radial_pulse = None;
         let mut keys = Vec::new();
         let mut mouse = Vec::new();
         drain_held(&mut self.key_owners, &mut keys);
@@ -307,6 +335,8 @@ impl Engine {
         self.combo_stick = [None; 2];
         self.combo_trigger = [None; 2];
         self.zone_turbo.clear();
+        self.radial = None;
+        self.radial_pulse = None;
         self.gyro_processor.reset();
         self.gyro_toggle_on = false;
         self.prev_gyro_activation_held = false;
@@ -331,6 +361,45 @@ impl Engine {
 
     pub fn profile(&self) -> &Profile {
         &self.profile
+    }
+
+    /// Закрыть radial-меню и запустить действие выбранного сектора:
+    /// макрос — стартом плеера, остальные цели — импульсом на
+    /// RADIAL_PULSE_MS (см. обработку radial_pulse в process_with_dt).
+    fn fire_radial(&mut self, now_ms: u64) {
+        let Some(open) = self.radial.take() else {
+            return;
+        };
+        let Some(sector_idx) = open.selected else {
+            return;
+        };
+        let Some(sector) = self
+            .profile
+            .radial_menus
+            .iter()
+            .find(|m| m.name == open.menu)
+            .and_then(|m| m.sectors.get(sector_idx))
+        else {
+            return;
+        };
+        if let Some(name) = sector.target.strip_prefix("combo:") {
+            if let Some(idx) = self.profile.combos.iter().position(|c| c.name == name) {
+                let slot = &mut self.combo_players[idx];
+                if slot.is_none() {
+                    *slot = Some(ComboPlayer::new(self.profile.combos[idx].clone()));
+                }
+                if let Some(player) = slot.as_mut() {
+                    if !player.is_running() {
+                        player.start(now_ms);
+                    }
+                }
+            }
+            return;
+        }
+        self.radial_pulse = Some(RadialPulse {
+            target: sector.target.clone(),
+            until: now_ms + RADIAL_PULSE_MS,
+        });
     }
 
     /// Дельты физической мыши для mouse→stick (p4-6): демон копит их
@@ -405,6 +474,10 @@ impl Engine {
         if active_name != self.prev_layer {
             release_owner(&mut self.key_owners, Owner::Layer, &mut released_keys);
             release_owner(&mut self.mouse_owners, Owner::Layer, &mut released_mouse);
+            release_owner(&mut self.key_owners, Owner::Radial, &mut released_keys);
+            release_owner(&mut self.mouse_owners, Owner::Radial, &mut released_mouse);
+            self.radial = None;
+            self.radial_pulse = None;
             self.toggle_latched = [false; N];
             self.turbo_on = [false; N];
             self.turbo_last_flip = [0; N];
@@ -420,6 +493,9 @@ impl Engine {
             .or_else(|| self.profile.layers.first());
 
         let mut out_buttons = input.buttons;
+        // Отложенное срабатывание radial: метод требует &mut self,
+        // а внутри цикла слой заимствован из self.profile.
+        let mut radial_fire = false;
         if let Some(layer) = layer_opt {
             // Двухфазный ремап: сначала убираем все замапленные источники,
             // иначе swap A<->B сломается — цель первой записи будет удалена
@@ -617,6 +693,40 @@ impl Engine {
                             }
                         }
                     }
+                    Action::Radial { menu } => {
+                        // Radial-меню (4b): открыто, пока зажата кнопка-
+                        // источник; сектор — отклонение правого стика;
+                        // при отпускании действие сектора — импульс.
+                        if eff_pressed
+                            && !eff_was
+                            && self.profile.radial_menus.iter().any(|m| &m.name == menu)
+                        {
+                            self.radial = Some(RadialOpen {
+                                menu: menu.clone(),
+                                source: i,
+                                selected: None,
+                            });
+                        }
+                        if eff_pressed {
+                            if let Some(open) = self.radial.as_mut() {
+                                let count = self
+                                    .profile
+                                    .radial_menus
+                                    .iter()
+                                    .find(|m| m.name == *menu)
+                                    .map(|m| m.sectors.len())
+                                    .unwrap_or(0);
+                                open.selected = sector_from_stick(
+                                    input.rx as f32 / 32768.0,
+                                    input.ry as f32 / 32768.0,
+                                    count,
+                                );
+                            }
+                        } else if eff_was && self.radial.as_ref().map(|open| open.source) == Some(i)
+                        {
+                            radial_fire = true;
+                        }
+                    }
                     Action::Combo { name } => {
                         if eff_pressed && !eff_was {
                             if let Some(idx) =
@@ -636,6 +746,39 @@ impl Engine {
                         }
                     }
                 }
+            }
+        }
+
+        // Radial (4b): отпускание кнопки-источника запускает действие
+        // выбранного сектора импульсом RADIAL_PULSE_MS. Импульс держит
+        // цель (клавиша/мышь — через владельца Radial, кнопка пада —
+        // покадрово в out_buttons) и отпускает её по дедлайну.
+        if radial_fire {
+            self.fire_radial(now_ms);
+        }
+        if let Some(pulse) = self.radial_pulse.take() {
+            if now_ms < pulse.until {
+                match crate::profile::parse_target(&pulse.target) {
+                    Some(("key", code)) => {
+                        press_held(&mut self.key_owners, code, Owner::Radial, &mut pressed_keys)
+                    }
+                    Some(("mouse", button)) => press_held(
+                        &mut self.mouse_owners,
+                        button,
+                        Owner::Radial,
+                        &mut pressed_mouse,
+                    ),
+                    Some(("button", name)) => {
+                        if let Some(flag) = parse_button(name) {
+                            out_buttons.insert(flag);
+                        }
+                    }
+                    _ => {}
+                }
+                self.radial_pulse = Some(pulse);
+            } else {
+                release_owner(&mut self.key_owners, Owner::Radial, &mut released_keys);
+                release_owner(&mut self.mouse_owners, Owner::Radial, &mut released_mouse);
             }
         }
 
@@ -995,6 +1138,19 @@ impl Engine {
         // больше не даёт hat в игру, а кнопка, замапленная в DPAD, даёт.
         pad.hat = Hat::from_buttons(out_buttons);
         self.prev_buttons = input.buttons;
+        // Снимок открытого меню для оверлея: имя, подписи секторов и
+        // текущий выбор (None — стик в мёртвой зоне).
+        let radial_menu = self.radial.as_ref().map(|open| RadialSnapshot {
+            name: open.menu.clone(),
+            labels: self
+                .profile
+                .radial_menus
+                .iter()
+                .find(|m| m.name == open.menu)
+                .map(|m| m.sectors.iter().map(|s| s.label.clone()).collect())
+                .unwrap_or_default(),
+            selected: open.selected,
+        });
         EngineOutput {
             pad,
             key_events,
@@ -1004,6 +1160,7 @@ impl Engine {
             active_layer: self.layer_stack.current().to_string(),
             slot_request,
             shortcut_action,
+            radial_menu,
         }
     }
 }
@@ -1022,6 +1179,7 @@ impl Default for Profile {
             shortcuts: Default::default(),
             slot_hotkeys: Default::default(),
             combos: Default::default(),
+            radial_menus: Default::default(),
             gyro: Default::default(),
             stick_to_mouse: Default::default(),
             mouse_to_stick: Default::default(),
@@ -1049,6 +1207,7 @@ mod tests {
             shortcuts: Default::default(),
             slot_hotkeys: Default::default(),
             combos: Default::default(),
+            radial_menus: Default::default(),
             gyro: Default::default(),
             stick_to_mouse: Default::default(),
             mouse_to_stick: Default::default(),
@@ -1415,6 +1574,7 @@ mod tests {
             shortcuts: Default::default(),
             slot_hotkeys: Default::default(),
             combos: Default::default(),
+            radial_menus: Default::default(),
             gyro: Default::default(),
             stick_to_mouse: Default::default(),
             mouse_to_stick: Default::default(),
@@ -1968,5 +2128,95 @@ mod tests {
             },
         );
         assert!(profile_with(map).validate().is_err());
+    }
+
+    fn radial_profile() -> Profile {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::Radial {
+                menu: "quick".into(),
+            },
+        );
+        let mut p = profile_with(map);
+        p.radial_menus = vec![crate::profile::RadialMenu {
+            name: "quick".into(),
+            sectors: vec![
+                crate::profile::RadialSector {
+                    label: "Вверх".into(),
+                    target: "key:KEY_1".into(),
+                },
+                crate::profile::RadialSector {
+                    label: "Вправо".into(),
+                    target: "key:KEY_2".into(),
+                },
+                crate::profile::RadialSector {
+                    label: "Вниз".into(),
+                    target: "key:KEY_3".into(),
+                },
+                crate::profile::RadialSector {
+                    label: "Влево".into(),
+                    target: "key:KEY_4".into(),
+                },
+            ],
+        }];
+        assert!(p.validate().is_ok());
+        p
+    }
+
+    #[test]
+    fn radial_opens_while_source_held() {
+        let mut e = Engine::new(radial_profile());
+        let out = e.process(&state(Buttons::M1), 0);
+        let menu = out.radial_menu.expect("меню должно открыться");
+        assert_eq!(menu.name, "quick");
+        assert_eq!(menu.labels.len(), 4);
+        assert_eq!(menu.selected, None);
+        assert!(out.key_events.is_empty());
+    }
+
+    #[test]
+    fn radial_selects_sector_by_right_stick() {
+        let mut e = Engine::new(radial_profile());
+        let _ = e.process(&state(Buttons::M1), 0);
+        let mut s = state(Buttons::M1);
+        s.ry = -32767;
+        let out = e.process(&s, 16);
+        let menu = out.radial_menu.expect("меню должно быть открыто");
+        assert_eq!(menu.selected, Some(0));
+        let mut s = state(Buttons::M1);
+        s.rx = 32767;
+        let out = e.process(&s, 32);
+        assert_eq!(out.radial_menu.as_ref().and_then(|m| m.selected), Some(1));
+    }
+
+    #[test]
+    fn radial_fires_selected_sector_as_pulse_on_release() {
+        let mut e = Engine::new(radial_profile());
+        let _ = e.process(&state(Buttons::M1), 0);
+        let mut s = state(Buttons::M1);
+        s.ry = -32767;
+        let _ = e.process(&s, 16);
+        let out = e.process(&state(Buttons::empty()), 32);
+        assert!(out.radial_menu.is_none());
+        assert_eq!(out.key_events.len(), 1);
+        assert_eq!(out.key_events[0].code, "KEY_1");
+        assert!(out.key_events[0].pressed);
+        let out = e.process(
+            &state(Buttons::empty()),
+            32 + crate::radial::RADIAL_PULSE_MS,
+        );
+        assert_eq!(out.key_events.len(), 1);
+        assert_eq!(out.key_events[0].code, "KEY_1");
+        assert!(!out.key_events[0].pressed);
+    }
+
+    #[test]
+    fn radial_release_without_selection_fires_nothing() {
+        let mut e = Engine::new(radial_profile());
+        let _ = e.process(&state(Buttons::M1), 0);
+        let out = e.process(&state(Buttons::empty()), 16);
+        assert!(out.radial_menu.is_none());
+        assert!(out.key_events.is_empty());
     }
 }

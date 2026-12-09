@@ -195,6 +195,16 @@ pub struct DaemonStatus {
 /// Живое состояние пада для монитора ввода в UI. Кнопки — именами из
 /// input_engine::engine::ALL_BUTTONS (A, B, M1, LT и т.д.), без зависимости
 /// IPC-крейта от bitflags flydigi-proto.
+/// Открытое radial-меню (Фаза 4b) для оверлея в UI: имя меню,
+/// подписи секторов по порядку и выбранный сектор (None — стик
+/// в мёртвой зоне). Пустой None в LiveState — меню закрыто.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadialLive {
+    pub name: String,
+    pub labels: Vec<String>,
+    pub selected: Option<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveState {
     pub buttons: Vec<String>,
@@ -210,6 +220,9 @@ pub struct LiveState {
     pub battery: Option<u8>,
     pub active_layer: String,
     pub timestamp_ms: u64,
+    /// Открытое radial-меню; отсутствует у старых демонов.
+    #[serde(default)]
+    pub radial_menu: Option<RadialLive>,
 }
 
 /// Снимок аналоговых осей для записи макросов (стики/триггеры).
@@ -747,6 +760,7 @@ mod tests {
             battery: Some(4),
             active_layer: "base".into(),
             timestamp_ms: 42,
+            radial_menu: None,
         };
         let response = Response::live_state(live);
         let line = encode_response(&response).unwrap();

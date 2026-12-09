@@ -92,6 +92,9 @@ pub struct Profile {
     /// Комбо/макросы по имени (Фаза 4); Action::Combo ссылается на них.
     #[serde(default)]
     pub combos: Vec<Combo>,
+    /// Radial-меню по имени (Фаза 4b); Action::Radial ссылается на них.
+    #[serde(default)]
+    pub radial_menus: Vec<RadialMenu>,
     /// Gyro→mouse/stick, flick stick и виртуальный gyro (Фаза 4).
     #[serde(default)]
     pub gyro: GyroSettings,
@@ -109,6 +112,62 @@ pub struct Profile {
 
 fn default_rumble_level() -> u8 {
     100
+}
+
+/// Минимум и максимум секторов radial-меню.
+pub const MIN_RADIAL_SECTORS: usize = 2;
+pub const MAX_RADIAL_SECTORS: usize = 8;
+
+/// Один сектор radial-меню: подпись для оверлея и цель в формате
+/// маппингов зон — `key:KEY_…`, `button:A`, `mouse:BTN_…`,
+/// плюс `combo:<имя макроса>`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RadialSector {
+    pub label: String,
+    pub target: String,
+}
+
+/// Radial-меню (Фаза 4b): открывается удержанием кнопки с
+/// Action::Radial, сектор выбирается правым стиком, действие
+/// срабатывает импульсом при отпускании кнопки.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RadialMenu {
+    pub name: String,
+    #[serde(default)]
+    pub sectors: Vec<RadialSector>,
+}
+
+impl RadialMenu {
+    pub fn validate(&self, combos: &[Combo]) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("пустое имя radial-меню".into());
+        }
+        if !(MIN_RADIAL_SECTORS..=MAX_RADIAL_SECTORS).contains(&self.sectors.len()) {
+            return Err(format!(
+                "radial-меню {}: секторов должно быть {MIN_RADIAL_SECTORS}..={MAX_RADIAL_SECTORS}",
+                self.name
+            ));
+        }
+        for sector in &self.sectors {
+            if sector.label.trim().is_empty() {
+                return Err(format!("radial-меню {}: пустая подпись сектора", self.name));
+            }
+            if let Some(name) = sector.target.strip_prefix("combo:") {
+                if !combos.iter().any(|c| c.name == name) {
+                    return Err(format!(
+                        "radial-меню {}: сектор на несуществующий макрос: {name}",
+                        self.name
+                    ));
+                }
+            } else if !chord_target_valid(&sector.target) {
+                return Err(format!(
+                    "radial-меню {}: неверная цель сектора: {}",
+                    self.name, sector.target
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -136,6 +195,11 @@ pub enum Action {
     },
     Combo {
         name: String,
+    },
+    /// Radial-меню: пока кнопка зажата — меню открыто, сектор —
+    /// правым стиком; при отпускании действие сектора — импульсом.
+    Radial {
+        menu: String,
     },
     Turbo {
         code: String,
@@ -248,6 +312,15 @@ impl Profile {
                 }
             }
         }
+        {
+            let mut menu_names = std::collections::HashSet::new();
+            for menu in &self.radial_menus {
+                menu.validate(&self.combos)?;
+                if !menu_names.insert(menu.name.as_str()) {
+                    return Err(format!("radial-меню повторяется: {}", menu.name));
+                }
+            }
+        }
         if !self.gyro.is_valid() {
             return Err("невалидные настройки gyro".into());
         }
@@ -341,6 +414,11 @@ impl Profile {
                             return Err(format!("Combo на несуществующее комбо: {name}"));
                         }
                     }
+                    Action::Radial { menu } => {
+                        if !self.radial_menus.iter().any(|m| &m.name == menu) {
+                            return Err(format!("Radial на несуществующее меню: {menu}"));
+                        }
+                    }
                     Action::Chord { targets } => {
                         if targets.len() < 2 || targets.len() > MAX_CHORD_TARGETS {
                             return Err(format!(
@@ -392,6 +470,7 @@ mod tests {
             shortcuts: Default::default(),
             slot_hotkeys: Default::default(),
             combos: Default::default(),
+            radial_menus: Default::default(),
             gyro: Default::default(),
             stick_to_mouse: Default::default(),
             mouse_to_stick: Default::default(),

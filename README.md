@@ -4,13 +4,13 @@
 спроектированная под будущий порт на **Windows**. Первый геймпад — **Flydigi Vader 4 Pro**,
 архитектура расширяема на другие устройства. UI — **iced**.
 
-> Статус: **фазы 0–6 выполнены и проверены на Vader 4 Pro**; 2026-12-06 добавлена поддержка XInput-режима и закрыты этапы 1–2 аудита (P0/P1), этап 3 (P2 и документация) выполняется. Фаза 7 (2026-12-07): фаззинг парсера на proptest, фикс границ ConfigReader, ExecStart сервиса по реальному пути демона; PKGBUILD отложен — нет адреса апстрима и файла лицензии.
+> Статус: **фазы 0–6 выполнены и проверены на Vader 4 Pro**; 2026-12-06 добавлена поддержка XInput-режима и закрыты этапы 1–2 аудита (P0/P1), этап 3 (P2 и документация) выполняется. Фаза 7 (2026-12-07): фаззинг парсера на proptest, фикс границ ConfigReader, ExecStart сервиса по реальному пути демона; PKGBUILD отложен — нет адреса апстрима и файла лицензии. Фаза 4b (2026-12-09): radial-меню в профиле с выбором сектора правым стиком.
 > Работают passthrough, виртуальный пад, ремап, профили с горячей заменой, активаторы,
 > Shift-слои, слоты, комбо, зоны, gyro→mouse/stick, flick stick, stick→mouse и
 > mouse→stick, конфигурация устройства (LED, кривые стиков, backup/restore) и GUI на iced.
-> Автоматическая проверка: `cargo test --workspace` — 234 теста, `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
+> Автоматическая проверка: `cargo test --workspace` — 243 теста, `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
 > Дальше: фаза 7 — упаковка и релиз **v0.1 Linux**; опционально 6b (per-app/tray),
-> 4b (radial menu), 8 (другие геймпады), 9 (Windows).
+> 8 (другие геймпады), 9 (Windows).
 > См. [`RESEARCH.md`](./RESEARCH.md), [`PLAN.md`](./PLAN.md), [`FIXES.txt`](./FIXES.txt), [`docs/PROFILES.md`](./docs/PROFILES.md) и [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md).
 
 ## Что уже работает
@@ -21,6 +21,7 @@
 - Общий уровень вибрации профиля (`rumble_level`, 0–100%) для игровой FF и комбо, с тестом в панели «Виброотклик».
 - Активаторы single/double/triple/long/start/release, turbo, toggle.
 - Комбо/макросы с паузами, вибрацией и циклами.
+- Radial-меню: 2–8 секторов в профиле, открытие удержанием кнопки, выбор правым стиком, действие сектора при отпускании (клавиша/кнопка/мышь/макрос); открытое меню показывается колесом в окне приложения.
 - Deadzones, кривые, зоны стиков/триггеров.
 - Gyro→mouse/stick, flick stick, virtual gyro, stick→mouse, mouse→stick.
 - Конфигурация устройства: LED steady/streamlined, stick-curve, device-config
@@ -32,7 +33,7 @@
 ## В планах
 - Фаза 7: упаковка и релиз Linux v0.1 (PKGBUILD/AUR, systemd, udev, документация, fuzz).
 - 6b: per-app автопрофили и tray-иконка.
-- 4b: radial menu; 8: другие геймпады; 9: порт на Windows.
+- 8: другие геймпады; 9: порт на Windows.
 
 ## Цель проекта
 Полный паритет с Flydigi Space Station + reWASD: чтение пада, виртуальные геймпады

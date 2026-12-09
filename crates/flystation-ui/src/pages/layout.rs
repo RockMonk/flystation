@@ -30,6 +30,8 @@ pub enum ActionKindChoice {
     Combo,
     /// Комбо — одновременное нажатие 2–4 целей (Action::Chord).
     Chord,
+    /// Radial-меню — открывается, пока зажата кнопка (Action::Radial).
+    Radial,
 }
 
 impl ActionKindChoice {
@@ -44,6 +46,7 @@ impl ActionKindChoice {
             Self::Shift => "Shift",
             Self::Combo => "Макрос",
             Self::Chord => "Комбо",
+            Self::Radial => "Radial",
         }
     }
 
@@ -58,6 +61,7 @@ impl ActionKindChoice {
             Some(Action::Shift { .. }) => Self::Shift,
             Some(Action::Combo { .. }) => Self::Combo,
             Some(Action::Chord { .. }) => Self::Chord,
+            Some(Action::Radial { .. }) => Self::Radial,
         }
     }
 }
@@ -326,6 +330,7 @@ pub fn action_label(action: &Action) -> String {
                 .collect::<Vec<_>>()
                 .join(" + ")
         ),
+        Action::Radial { menu } => format!("radial-меню {menu}"),
     }
 }
 
@@ -349,6 +354,7 @@ pub fn action_target(action: &Action) -> String {
         Action::Shift { layer } => layer.clone(),
         Action::Combo { name } => name.clone(),
         Action::Chord { targets } => targets.join("+"),
+        Action::Radial { menu } => menu.clone(),
     }
 }
 
@@ -377,6 +383,7 @@ pub fn action_badge(action: &Action) -> String {
         Action::Shift { layer } => format!("Sh:{}", layer.chars().take(4).collect::<String>()),
         Action::Combo { name } => format!("Co:{}", name.chars().take(4).collect::<String>()),
         Action::Chord { targets } => format!("Ch{}", targets.len()),
+        Action::Radial { menu } => format!("Rd:{}", menu.chars().take(4).collect::<String>()),
     }
 }
 
@@ -603,6 +610,7 @@ pub fn button_inspector<'a>(
         ActionKindChoice::Toggle,
         ActionKindChoice::Shift,
         ActionKindChoice::Combo,
+        ActionKindChoice::Radial,
     ] {
         kind_row = kind_row.push(chip(
             k.label().to_string(),
@@ -695,6 +703,24 @@ pub fn button_inspector<'a>(
                 col = col.push(
                     row![
                         text("Макрос").size(13),
+                        pick_list(options, Some(target.clone()), LayoutMessage::TargetChanged),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+                );
+            }
+            Action::Radial { .. } => {
+                let options = options_with_current(
+                    profile
+                        .radial_menus
+                        .iter()
+                        .map(|m| m.name.clone())
+                        .collect(),
+                    &target,
+                );
+                col = col.push(
+                    row![
+                        text("Radial-меню").size(13),
                         pick_list(options, Some(target.clone()), LayoutMessage::TargetChanged),
                     ]
                     .spacing(8)
