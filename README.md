@@ -4,11 +4,11 @@
 спроектированная под будущий порт на **Windows**. Первый геймпад — **Flydigi Vader 4 Pro**,
 архитектура расширяема на другие устройства. UI — **iced**.
 
-> Статус: **фазы 0–6 выполнены и проверены на Vader 4 Pro**; 2026-12-06 добавлена поддержка XInput-режима и закрыты этапы 1–2 аудита (P0/P1), этап 3 (P2 и документация) выполняется. Фаза 7 (2026-12-07): фаззинг парсера на proptest, фикс границ ConfigReader, ExecStart сервиса по реальному пути демона; PKGBUILD отложен — нет адреса апстрима и файла лицензии. Фаза 4b (2026-12-09): radial-меню в профиле с выбором сектора правым стиком. Поддержка Switch Pro Controller (2026-12-09): протокол 0x30 по hidraw, калибровки SPI, IMU, HD-вибрация, профили `switch-pro`.
+> Статус: **фазы 0–6 выполнены и проверены на Vader 4 Pro**; 2026-12-06 добавлена поддержка XInput-режима и закрыты этапы 1–2 аудита (P0/P1), этап 3 (P2 и документация) выполняется. Фаза 7 (2026-12-07): фаззинг парсера на proptest, фикс границ ConfigReader, ExecStart сервиса по реальному пути демона; PKGBUILD отложен — нет адреса апстрима и файла лицензии. Фаза 4b (2026-12-09): radial-меню в профиле с выбором сектора правым стиком. Поддержка Switch Pro Controller (2026-12-09): протокол 0x30 по hidraw, калибровки SPI, IMU, HD-вибрация, профили `switch-pro`. Кросс-стандартный вывод: `output_device` профиля (`xinput` / `switch-pro`) пересоздаёт виртуальный пад — uinput Xbox 360 или uhid Switch Pro; добавлены действия GyroToggle/GyroOn/GyroOff.
 > Работают passthrough, виртуальный пад, ремап, профили с горячей заменой, активаторы,
 > Shift-слои, слоты, комбо, зоны, gyro→mouse/stick, flick stick, stick→mouse и
 > mouse→stick, конфигурация устройства (LED, кривые стиков, backup/restore) и GUI на iced.
-> Автоматическая проверка: `cargo test --workspace` — 255 тестов, `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
+> Автоматическая проверка: `cargo test --workspace` — 259 тестов, `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
 > Дальше: фаза 7 — упаковка и релиз **v0.1 Linux**; опционально 6b (per-app/tray),
 > 8 (другие геймпады), 9 (Windows).
 > См. [`RESEARCH.md`](./RESEARCH.md), [`PLAN.md`](./PLAN.md), [`FIXES.txt`](./FIXES.txt), [`docs/PROFILES.md`](./docs/PROFILES.md) и [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md).
