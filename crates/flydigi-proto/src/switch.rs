@@ -178,6 +178,20 @@ pub fn parse_imu_samples(report: &[u8]) -> Option<[ImuSample; 3]> {
     Some(samples)
 }
 
+/// Перевод IMU Switch в конвенцию DeviceState. Сырые оси репорта:
+/// X — назад, Y — влево, Z — вниз (подтверждено живым тестом
+/// 2026-12-09 на Vader 4 Pro в режиме Switch Pro: pitch уходил в
+/// горизонтальный канал мыши, roll — в вертикальный, yaw не попадал
+/// в мышь). DeviceState: gyro — [pitch, yaw, roll] (pitch вниз +,
+/// yaw вправо +, roll вправо +), accel — [вправо, вперёд, вверх].
+/// Итог: pitch=Y, yaw=-Z, roll=-X; знак yaw уточнён повторным живым
+/// тестом 2026-12-09 — поворот влево/вправо был перепутан.
+fn remap_imu(sample: ImuSample) -> ([f32; 3], [f32; 3]) {
+    let [ax, ay, az] = sample.accel;
+    let [gx, gy, gz] = sample.gyro;
+    ([-ay, -ax, -az], [gy, -gz, -gx])
+}
+
 fn battery_level(report: &[u8]) -> Option<u8> {
     let level = report[2] >> 4;
     if level % 2 == 1 {
@@ -247,7 +261,7 @@ pub fn parse_input_calibrated(
     let (lx, ly) = normalize_stick(stick_raw(&report[6..9]), left_cal);
     let (rx, ry) = normalize_stick(stick_raw(&report[9..12]), right_cal);
     let (accel, gyro) = parse_imu_samples(report)
-        .map(|samples| (samples[2].accel, samples[2].gyro))
+        .map(|samples| remap_imu(samples[2]))
         .unwrap_or(([0.0; 3], [0.0; 3]));
     Some(DeviceState {
         buttons,
@@ -472,14 +486,20 @@ mod tests {
     }
 
     #[test]
-    fn imu_latest_sample_scales_accel_and_gyro() {
+    fn imu_latest_sample_scales_and_remaps_axes() {
         let mut report = idle_report();
-        // Третий сэмпл с байта 37: accel Z = 4096, gyro X = 16384.
-        report[41..43].copy_from_slice(&4096i16.to_le_bytes());
-        report[43..45].copy_from_slice(&16384i16.to_le_bytes());
+        // Третий сэмпл с байта 37: accel Y = 4096, gyro X = 4096,
+        // gyro Y = 16384, gyro Z = 8192. Сырые оси X/Y/Z — назад/
+        // влево/вниз; DeviceState gyro — [pitch, yaw, roll].
+        report[39..41].copy_from_slice(&4096i16.to_le_bytes());
+        report[43..45].copy_from_slice(&4096i16.to_le_bytes());
+        report[45..47].copy_from_slice(&16384i16.to_le_bytes());
+        report[47..49].copy_from_slice(&8192i16.to_le_bytes());
         let state = parse_input(&report).unwrap();
-        assert!((state.accel[2] - 1.0).abs() < 1e-6);
+        assert!((state.accel[0] + 1.0).abs() < 1e-6);
         assert!((state.gyro[0] - 1000.0).abs() < 1e-3);
+        assert!((state.gyro[1] + 500.0).abs() < 1e-3);
+        assert!((state.gyro[2] + 250.0).abs() < 1e-3);
     }
 
     #[test]

@@ -1091,6 +1091,9 @@ impl Engine {
         if gyro_settings.virtual_gyro.enabled {
             pad.gyro = virtual_gyro(&gyro_settings.virtual_gyro, pad.lx, pad.ly, pad.rx, pad.ry);
         }
+        if gyro_settings.invert_z {
+            pad.gyro[2] = -pad.gyro[2];
+        }
 
         // Собираем события из списков кодов (аллокации только здесь,
         // в моменты реальных нажатий/отпусканий).
@@ -2036,6 +2039,17 @@ mod tests {
         let out = e.process(&s, 0);
         assert!((out.pad.gyro[1] - 400.0).abs() < 1.0);
         assert_eq!(out.pad.gyro[0], 0.0);
+    }
+
+    #[test]
+    fn gyro_invert_z_flips_roll_in_output() {
+        let mut p = profile_with(BTreeMap::new());
+        p.gyro.invert_z = true;
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::empty());
+        s.gyro = [10.0, 20.0, 30.0];
+        assert_eq!(e.process(&s, 0).pad.gyro, [10.0, 20.0, -30.0]);
     }
 
     #[test]

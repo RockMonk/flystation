@@ -109,7 +109,7 @@ menu = "quick"
 
 ## Gyro и мышь
 
-Блоки `[gyro]`, `[gyro.flick]`, `[gyro.virtual_gyro]`, `[stick_to_mouse]` и `[mouse_to_stick]` описывают gyro-aim, flick stick, виртуальный gyro и преобразования стик↔мышь. Полный пример — `profiles/advanced.toml`. В XInput-режиме gyro и LED недоступны аппаратно, поэтому соответствующие настройки не применяются к XInput-профилям. У Switch Pro gyro доступен через IMU стандартного репорта 0x30 и работает с теми же настройками `[gyro]`; LED-конфига Flydigi у него нет.
+Блоки `[gyro]`, `[gyro.flick]`, `[gyro.virtual_gyro]`, `[stick_to_mouse]` и `[mouse_to_stick]` описывают gyro-aim, flick stick, виртуальный gyro и преобразования стик↔мышь. Полный пример — `profiles/advanced.toml`. В XInput-режиме gyro и LED недоступны аппаратно, поэтому соответствующие настройки не применяются к XInput-профилям. У Switch Pro gyro доступен через IMU стандартного репорта 0x30 и работает с теми же настройками `[gyro]`; LED-конфига Flydigi у него нет. В `[gyro]` поля `invert_x` и `invert_y` инвертируют горизонтальный и вертикальный каналы gyro-aim, а `invert_z` инвертирует крен (roll, третью ось) в выходном gyro.
 
 ## Проверка профиля
 
