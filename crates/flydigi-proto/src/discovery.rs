@@ -60,13 +60,21 @@ pub fn vendor_path(devices: &[FoundDevice]) -> Option<String> {
     vendor_device(devices).map(|d| d.path.clone())
 }
 
-/// Перечисляет подключённые устройства Flydigi.
+/// Путь к hidraw Nintendo Switch Pro Controller, если он подключён.
+pub fn switch_path(devices: &[FoundDevice]) -> Option<String> {
+    devices
+        .iter()
+        .find(|d| crate::switch::is_switch_pro(d.vid, d.pid))
+        .map(|d| d.path.clone())
+}
+
+/// Перечисляет подключённые устройства Flydigi и Switch Pro Controller.
 pub fn list() -> Result<Vec<FoundDevice>, Error> {
     let api = hidapi::HidApi::new()?;
     let mut out = Vec::new();
     for d in api.device_list() {
         let (vid, pid) = (d.vendor_id(), d.product_id());
-        if is_flydigi(vid, pid) {
+        if is_flydigi(vid, pid) || crate::switch::is_switch_pro(vid, pid) {
             out.push(FoundDevice {
                 vid,
                 pid,

@@ -5,9 +5,10 @@
 #   sudo cp contrib/udev/70-flystation.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload && sudo udevadm trigger
 #
-# Доступ к hidraw для Flydigi (VID 04b4 и 37d7) — залогиненному пользователю (uaccess).
+# Доступ к hidraw для Flydigi (VID 04b4 и 37d7) и Switch Pro (057e) — залогиненному пользователю (uaccess).
 KERNEL=="hidraw*", ATTRS{idVendor}=="04b4", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="37d7", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="2009", TAG+="uaccess"
 #
 # Скрытие физического пада на ядре 7.x (HIDIOCGRAB удалён):
 # udev от root отвязывает от hid-generic только игровой HID-интерфейс

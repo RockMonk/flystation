@@ -4,7 +4,9 @@
 //! импульсом при отпускании кнопки (движок input-engine).
 //! Правки применяет app.rs через черновик профиля.
 
-use crate::pages::layout::{button_names, mouse_choices, options_with_current, short_button_name};
+use crate::pages::layout::{
+    button_names_for_kind, mouse_choices, options_with_current, short_button_name,
+};
 use crate::theme;
 use flystation_ipc::RadialLive;
 use iced::alignment::{Horizontal, Vertical};
@@ -305,7 +307,7 @@ fn sector_value_picker<'a>(
     j: usize,
     sector: &'a RadialSector,
     profile: &'a Profile,
-    xinput: bool,
+    device_kind: &str,
 ) -> Element<'a, RadialMessage> {
     let value = sector_target_value(&sector.target);
     match sector_target_kind(&sector.target) {
@@ -314,7 +316,7 @@ fn sector_value_picker<'a>(
             .width(Length::Fixed(110.0))
             .into(),
         SectorTargetKind::Button => pick_list(
-            options_with_current(button_names(xinput), short_button_name(value)),
+            options_with_current(button_names_for_kind(device_kind), short_button_name(value)),
             Some(short_button_name(value).to_string()),
             move |v| RadialMessage::SectorTargetValueChanged(idx, j, v),
         )
@@ -343,7 +345,7 @@ fn menu_editor<'a>(
     idx: usize,
     menu: &'a RadialMenu,
     profile: &'a Profile,
-    xinput: bool,
+    device_kind: &str,
 ) -> Element<'a, RadialMessage> {
     let mut col = column![
         row![
@@ -375,7 +377,7 @@ fn menu_editor<'a>(
                 Some(kind),
                 move |k| RadialMessage::SectorTargetKindChanged(idx, j, k),
             ),
-            sector_value_picker(idx, j, sector, profile, xinput),
+            sector_value_picker(idx, j, sector, profile, device_kind),
             button("Вверх").on_press(RadialMessage::MoveSectorUp(idx, j)),
             button("Вниз").on_press(RadialMessage::MoveSectorDown(idx, j)),
             button("Удалить").on_press(RadialMessage::DeleteSector(idx, j)),
@@ -411,7 +413,7 @@ fn menu_editor<'a>(
 pub fn view<'a>(
     profile: &'a Profile,
     selected: Option<usize>,
-    xinput: bool,
+    device_kind: &str,
 ) -> Element<'a, RadialMessage> {
     let mut col = column![
         text("Radial-меню").size(16),
@@ -462,7 +464,7 @@ pub fn view<'a>(
             .wrap(),
         );
         if selected == Some(i) {
-            col = col.push(menu_editor(i, menu, profile, xinput));
+            col = col.push(menu_editor(i, menu, profile, device_kind));
             let status = match menu.validate(&profile.combos) {
                 Ok(()) => "меню валидно".to_string(),
                 Err(e) => format!("ошибка меню: {e}"),

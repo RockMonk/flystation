@@ -322,7 +322,7 @@ fn zone_mapping_row<'a>(
     zone_idx: usize,
     map_idx: usize,
     mapping: &'a str,
-    xinput: bool,
+    device_kind: &str,
 ) -> Element<'a, AnalogMessage> {
     let (kind, code) = parse_zone_mapping(mapping);
     let kind_picker = pick_list(
@@ -344,7 +344,10 @@ fn zone_mapping_row<'a>(
             .into()
         }
         ZoneMappingKind::Button => {
-            let options = options_with_current(crate::pages::layout::button_names(xinput), code);
+            let options = options_with_current(
+                crate::pages::layout::button_names_for_kind(device_kind),
+                code,
+            );
             pick_list(options, Some(code.to_string()), move |v| {
                 AnalogMessage::ZoneMappingTargetChanged(zone_idx, map_idx, v)
             })
@@ -386,7 +389,7 @@ pub fn control_editor<'a>(
     live: Option<&'a LiveState>,
     zones_open: bool,
     number_edit: Option<&'a NumberEdit>,
-    xinput: bool,
+    device_kind: &str,
 ) -> Element<'a, AnalogMessage> {
     let mut col = column![text(control.label()).size(16)].spacing(10);
 
@@ -647,7 +650,7 @@ pub fn control_editor<'a>(
             );
             zones_col = zones_col.push(text("Маппинги").size(13));
             for (mi, mapping) in zone.mappings.iter().enumerate() {
-                zones_col = zones_col.push(zone_mapping_row(idx, mi, mapping, xinput));
+                zones_col = zones_col.push(zone_mapping_row(idx, mi, mapping, device_kind));
             }
             let mut add_mapping = button(text("Добавить маппинг").size(12))
                 .style(theme::secondary_style)

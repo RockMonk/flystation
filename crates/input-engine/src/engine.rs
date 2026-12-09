@@ -22,7 +22,7 @@ use crate::stick_mouse::{MouseToStickProcessor, StickSide, StickToMouseProcessor
 use flydigi_proto::{Buttons, DeviceState, Hat};
 use std::collections::HashMap;
 
-pub const ALL_BUTTONS: [(&str, Buttons); 23] = [
+pub const ALL_BUTTONS: [(&str, Buttons); 24] = [
     ("A", Buttons::A),
     ("B", Buttons::B),
     ("X", Buttons::X),
@@ -46,6 +46,7 @@ pub const ALL_BUTTONS: [(&str, Buttons); 23] = [
     ("DPAD_DOWN", Buttons::DPAD_DOWN),
     ("DPAD_LEFT", Buttons::DPAD_LEFT),
     ("DPAD_RIGHT", Buttons::DPAD_RIGHT),
+    ("CAPTURE", Buttons::CAPTURE),
 ];
 
 const N: usize = ALL_BUTTONS.len();
@@ -75,6 +76,7 @@ pub fn parse_button(name: &str) -> Option<Buttons> {
         "DPAD_DOWN" => Some(Buttons::DPAD_DOWN),
         "DPAD_LEFT" => Some(Buttons::DPAD_LEFT),
         "DPAD_RIGHT" => Some(Buttons::DPAD_RIGHT),
+        "CAPTURE" | "BTN_TRIGGER_HAPPY7" => Some(Buttons::CAPTURE),
         _ => None,
     }
 }

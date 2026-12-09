@@ -6,6 +6,10 @@
 use flydigi_proto::config::{
     parse_config, parse_led_config, serialize_config, serialize_led_config, ConfigReader,
 };
+use flydigi_proto::switch::{
+    parse_input as switch_parse_input, parse_left_stick_calibration, parse_right_stick_calibration,
+    parse_spi_read_reply, parse_subcommand_reply, subcommand as switch_subcommand,
+};
 use flydigi_proto::v1::{
     is_info_response, parse_buttons, parse_device_info, parse_hat, parse_input, INPUT_MARKER,
     REPORT_ID_INPUT,
@@ -100,6 +104,46 @@ proptest! {
             let _ = reader.feed(report, led);
             if reader.is_finished() {
                 assert!(reader.data().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn switch_input_never_panics(data in prop::collection::vec(any::<u8>(), 0..=64)) {
+        let result = switch_parse_input(&data);
+        let expected = data.len() >= 12 && data[0] == flydigi_proto::switch::REPORT_STANDARD;
+        assert_eq!(result.is_some(), expected);
+        if let Some(s) = result {
+            assert!(s.gyro.iter().all(|v| v.is_finite()));
+            assert!(s.accel.iter().all(|v| v.is_finite()));
+            assert!(s.buttons.contains(s.hat.buttons()));
+            assert_eq!(s.lt == 255, s.buttons.contains(Buttons::LT_DIGITAL));
+            assert_eq!(s.rt == 255, s.buttons.contains(Buttons::RT_DIGITAL));
+            assert!(s.battery.is_some_and(|b| b <= 6));
+        }
+    }
+
+    #[test]
+    fn switch_calibration_never_panics(data in prop::collection::vec(any::<u8>(), 0..=32)) {
+        for cal in [
+            parse_left_stick_calibration(&data),
+            parse_right_stick_calibration(&data),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            assert!(!cal.below.contains(&0));
+            assert!(!cal.above.contains(&0));
+        }
+    }
+
+    #[test]
+    fn switch_subcommand_reply_never_panics(data in prop::collection::vec(any::<u8>(), 0..=64)) {
+        if let Some(reply) = parse_subcommand_reply(&data) {
+            assert_eq!(reply.ack, data[13]);
+            assert_eq!(reply.subcommand, data[14]);
+            if reply.subcommand == switch_subcommand::SPI_READ {
+                let _ = parse_spi_read_reply(&reply);
             }
         }
     }

@@ -388,11 +388,7 @@ impl IpcServer {
                             "профиль '{}' создан для {} и не подходит для подключённого геймпада ({})",
                             profile.name,
                             input_engine::profile::device_label(&profile.device),
-                            if kind == "xinput" {
-                                "XInput Controller"
-                            } else {
-                                "Vader 4 Pro"
-                            }
+                            input_engine::profile::device_label(&kind)
                         ));
                     }
                 }
@@ -595,11 +591,7 @@ impl IpcServer {
                             "профиль '{}' создан для {} и не подходит для подключённого геймпада ({})",
                             profile.name,
                             input_engine::profile::device_label(&profile.device),
-                            if kind == "xinput" {
-                                "XInput Controller"
-                            } else {
-                                "Vader 4 Pro"
-                            }
+                            input_engine::profile::device_label(&kind)
                         ));
                     }
                 }

@@ -54,12 +54,21 @@ pub enum PadView {
 }
 
 /// Кнопки Vader 4 Pro, отсутствующие в XInput-режиме (Xbox-раскладка):
-/// задние M1–M4 и дополнительные C/Z.
-pub const XINPUT_HIDDEN_BUTTONS: [&str; 6] = ["M1", "M2", "M3", "M4", "C", "Z"];
+/// задние M1–M4, дополнительные C/Z и Capture.
+pub const XINPUT_HIDDEN_BUTTONS: [&str; 7] = ["M1", "M2", "M3", "M4", "C", "Z", "CAPTURE"];
 
 /// true, если кнопка отсутствует в XInput-режиме.
 pub fn is_xinput_hidden(name: &str) -> bool {
     XINPUT_HIDDEN_BUTTONS.contains(&name)
+}
+
+/// Кнопки Vader 4 Pro, отсутствующие у Switch Pro Controller:
+/// задние M1–M4 и дополнительные C/Z. Capture у Switch Pro есть.
+pub const SWITCH_HIDDEN_BUTTONS: [&str; 6] = ["M1", "M2", "M3", "M4", "C", "Z"];
+
+/// true, если кнопка отсутствует у Switch Pro Controller.
+pub fn is_switch_hidden(name: &str) -> bool {
+    SWITCH_HIDDEN_BUTTONS.contains(&name)
 }
 
 /// Живое состояние для схемы: нормализованные оси (-1..1) и
@@ -101,6 +110,7 @@ pub fn button_pos(name: &str, view: PadView) -> Option<(f32, f32, f32)> {
         (PadView::Top, "BACK") => (289.0, 112.0, 10.0),
         (PadView::Top, "START") => (359.0, 112.0, 10.0),
         (PadView::Top, "GUIDE") => (324.0, 156.0, 13.0),
+        (PadView::Top, "CAPTURE") => (289.0, 156.0, 10.0),
         (PadView::Top, "Y") => (432.0, 112.0, 17.0),
         (PadView::Top, "X") => (396.0, 148.0, 17.0),
         (PadView::Top, "B") => (468.0, 148.0, 17.0),
@@ -134,6 +144,8 @@ pub struct PadDiagram {
     pub live: Option<PadLive>,
     /// true — режим XInput: M1–M4 и C/Z не рисуются и не кликабельны.
     pub xinput: bool,
+    /// true — Switch Pro: M1–M4 и C/Z отсутствуют, есть CAPTURE.
+    pub switch_pro: bool,
     /// false — только просмотр (Обзор): клики и hover игнорируются.
     pub interactive: bool,
 }
@@ -156,7 +168,9 @@ impl PadDiagram {
 
     fn hit(&self, p: Point) -> Option<String> {
         for (name, _) in input_engine::engine::ALL_BUTTONS {
-            if self.xinput && is_xinput_hidden(name) {
+            if (self.xinput && is_xinput_hidden(name))
+                || (self.switch_pro && is_switch_hidden(name))
+            {
                 continue;
             }
             if let Some((x, y, r)) = button_pos(name, self.view) {
@@ -399,7 +413,9 @@ impl canvas::Program<String> for PadDiagram {
 
         // Бейджи назначений поверх кнопок.
         for (name, badge) in &self.mapped {
-            if self.xinput && is_xinput_hidden(name) {
+            if (self.xinput && is_xinput_hidden(name))
+                || (self.switch_pro && is_switch_hidden(name))
+            {
                 continue;
             }
             let Some((x, y, r)) = button_pos(name, self.view) else {
@@ -633,10 +649,32 @@ impl PadDiagram {
             );
         }
 
+        // Capture — только Switch Pro, слева от Home.
+        if self.switch_pro {
+            let (x, y, r) =
+                button_pos("CAPTURE", PadView::Top).expect("CAPTURE есть на виде сверху");
+            self.draw_round_button(
+                frame,
+                hovered,
+                &RoundButton {
+                    name: "CAPTURE",
+                    x,
+                    y,
+                    r,
+                    glyph: None,
+                },
+                c,
+            );
+            frame.fill_text(label("CAPTURE", x, y + r + 11.0, 8.0, c.muted));
+        }
+
         // C/Z — у правого грипа, на линии, параллельной A–B
         // (подтверждено пользователем 2026-12-05, сдвинуты левее 06-го).
         // В XInput-режиме C/Z нет — не рисуем.
-        for name in ["C", "Z"].into_iter().filter(|_| !self.xinput) {
+        for name in ["C", "Z"]
+            .into_iter()
+            .filter(|_| !self.xinput && !self.switch_pro)
+        {
             let (x, y, _) = button_pos(name, PadView::Top).expect("C/Z есть на виде сверху");
             self.draw_round_button(
                 frame,
@@ -654,8 +692,8 @@ impl PadDiagram {
     }
 
     fn draw_back(&self, frame: &mut Frame, hovered: &Option<String>, c: &PadColors) {
-        // В XInput-режиме вида сзади нет: M1–M4 отсутствуют.
-        if self.xinput {
+        // В XInput и Switch Pro вида сзади нет: M1–M4 отсутствуют.
+        if self.xinput || self.switch_pro {
             return;
         }
         // Вид сзади зеркалит стороны: физические правые M1/M3 —
