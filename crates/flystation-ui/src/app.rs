@@ -2236,7 +2236,8 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                         .map(|d| d.current().output_device == "native")
                         .unwrap_or(false)
                         && !is_xinput(state)
-                        && !is_switch_pro(state);
+                        && !is_switch_pro(state)
+                        && !is_sony(state);
                     if native_v1 {
                         push_toast(state, "родной режим: игровой интерфейс возвращён системе; если игра уже запущена, перезапустите её".into());
                     }
@@ -4301,6 +4302,19 @@ fn is_switch_pro(state: &FlyStation) -> bool {
         .is_some_and(|s| s.device_kind == "switch-pro")
 }
 
+/// Подключён ли Sony-контроллер (DS4/DualSense/DualSense Edge).
+fn is_sony(state: &FlyStation) -> bool {
+    matches!(
+        connected_kind(state),
+        "dualshock4" | "dualsense" | "dualsense-edge"
+    )
+}
+
+/// Подключён ли именно DualSense Edge (лепестки M1–M4).
+fn is_sony_edge(state: &FlyStation) -> bool {
+    connected_kind(state) == "dualsense-edge"
+}
+
 /// Тип подключённого геймпада из статуса сервиса ("" — нет устройства).
 fn connected_kind(state: &FlyStation) -> &str {
     state
@@ -5935,6 +5949,8 @@ fn device_chip_text(state: &FlyStation) -> String {
         "XInput Controller"
     } else if is_switch_pro(state) {
         "Switch Pro Controller"
+    } else if is_sony(state) {
+        input_engine::profile::device_label(connected_kind(state))
     } else if connected_v1_model(state).is_some() {
         connected_model_label(state)
     } else {
@@ -6105,7 +6121,9 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
     // Switch Pro нет. Источники (схема пада) по-прежнему фильтруются
     // по входу через xinput/switch_pro выше.
     let kind = profile.output_device.as_str();
-    let pad_view = if xinput || switch_pro {
+    let sony = is_sony(state);
+    let sony_edge = is_sony_edge(state);
+    let pad_view = if xinput || switch_pro || (sony && !sony_edge) {
         PadView::Top
     } else {
         state.layout_view
@@ -6113,16 +6131,12 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
     let has_cz = connected_v1_model(state)
         .map(|m| m.has_cz())
         .unwrap_or(true);
-    let selected = if ((xinput || switch_pro)
-        && matches!(
-            state.layout_selected.as_deref(),
-            Some("M1" | "M2" | "M3" | "M4" | "C" | "Z")
-        ))
-        || (!has_cz && matches!(state.layout_selected.as_deref(), Some("C" | "Z")))
-    {
-        None
-    } else {
-        state.layout_selected.clone()
+    // Выбранный источник, отсутствующий на входном устройстве
+    // (M1–M4/C/Z у XInput/DS4, C/Z у Apex 4 и т.п.), сбрасываем.
+    let caps = capabilities(state);
+    let selected = match state.layout_selected.as_deref() {
+        Some(name) if caps.hidden_buttons.contains(&name) => None,
+        _ => state.layout_selected.clone(),
     };
     let diagram = PadDiagram {
         pressed,
@@ -6132,6 +6146,8 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         live: state.live_state.as_ref().map(PadLive::from_live),
         xinput,
         switch_pro,
+        sony,
+        sony_edge,
         has_cz,
         badge_color: theme::layer_color(
             profile
@@ -6157,7 +6173,7 @@ fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
     )]
     .spacing(6)
     .align_y(Alignment::Center);
-    if !xinput && !switch_pro {
+    if !xinput && !switch_pro && !(sony && !sony_edge) {
         view_row = view_row.push(app_chip(
             "Сзади (M1–M4)".to_string(),
             pad_view == PadView::Back,
@@ -6501,7 +6517,9 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
         .unwrap_or_default();
     let xinput = is_xinput(state);
     let switch_pro = is_switch_pro(state);
-    let pad_view = if xinput || switch_pro {
+    let sony = is_sony(state);
+    let sony_edge = is_sony_edge(state);
+    let pad_view = if xinput || switch_pro || (sony && !sony_edge) {
         PadView::Top
     } else {
         state.layout_view
@@ -6514,6 +6532,8 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
         live: state.live_state.as_ref().map(PadLive::from_live),
         xinput,
         switch_pro,
+        sony,
+        sony_edge,
         has_cz: connected_v1_model(state)
             .map(|m| m.has_cz())
             .unwrap_or(true),
@@ -6532,7 +6552,7 @@ fn overview_view(state: &FlyStation) -> Element<'_, Message> {
     )]
     .spacing(6)
     .align_y(Alignment::Center);
-    if !xinput && !switch_pro {
+    if !xinput && !switch_pro && !(sony && !sony_edge) {
         view_row = view_row.push(app_chip(
             "Сзади (M1–M4)".to_string(),
             pad_view == PadView::Back,
@@ -6628,7 +6648,18 @@ fn profiles_view(state: &FlyStation) -> Element<'_, Message> {
         Some(p) => input_engine::profile::connected_kind_of(&p.device) == Some("switch-pro"),
         None => is_switch_pro(state),
     };
-    let pad_view = if xinput || switch_pro {
+    let sony = match preview {
+        Some(p) => matches!(
+            input_engine::profile::connected_kind_of(&p.device),
+            Some("dualshock4" | "dualsense" | "dualsense-edge")
+        ),
+        None => is_sony(state),
+    };
+    let sony_edge = match preview {
+        Some(p) => p.device == input_engine::profile::DEVICE_DUALSENSE_EDGE,
+        None => is_sony_edge(state),
+    };
+    let pad_view = if xinput || switch_pro || (sony && !sony_edge) {
         PadView::Top
     } else {
         state.layout_view
@@ -6641,6 +6672,8 @@ fn profiles_view(state: &FlyStation) -> Element<'_, Message> {
         live: state.live_state.as_ref().map(PadLive::from_live),
         xinput,
         switch_pro,
+        sony,
+        sony_edge,
         has_cz: preview
             .map(|p| p.device != input_engine::profile::DEVICE_APEX4)
             .unwrap_or_else(|| {
@@ -6674,7 +6707,7 @@ fn profiles_view(state: &FlyStation) -> Element<'_, Message> {
     )]
     .spacing(6)
     .align_y(Alignment::Center);
-    if !xinput && !switch_pro {
+    if !xinput && !switch_pro && !(sony && !sony_edge) {
         view_row = view_row.push(app_chip(
             "Сзади (M1–M4)".to_string(),
             pad_view == PadView::Back,
@@ -6763,12 +6796,14 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
         Page::Profiles => profiles_view(state),
         Page::Mapping => mapping_view(state),
         Page::Device => {
-            if is_xinput(state) || is_switch_pro(state) {
+            if is_xinput(state) || is_switch_pro(state) || is_sony(state) {
                 container(
                     column![
                         text("Подсветка").size(16),
                         text(if is_switch_pro(state) {
                             "У Switch Pro Controller нет конфига Flydigi и LED-подсветки: демон включает только светодиод игрока P1. Настройки подсветки доступны для Vader 4 Pro в DInput-режиме."
+                        } else if is_sony(state) {
+                            "У Sony-контроллеров нет Flydigi-конфига: подсветка (lightbar) пока не управляется, доступна только вибрация моторов ручек. Настройки подсветки Flydigi — для Vader в DInput-режиме."
                         } else {
                             "В XInput-режиме подсветка и конфиг устройства недоступны: геймпад работает как Xbox 360 без HID-конфига Flydigi. Переключите геймпад в DInput, чтобы управлять LED."
                         })
@@ -6981,6 +7016,8 @@ fn status_bar(state: &FlyStation) -> Element<'_, Message> {
         "XInput"
     } else if is_switch_pro(state) {
         "Switch Pro"
+    } else if is_sony(state) {
+        input_engine::profile::device_label(connected_kind(state))
     } else if connected_v1_model(state).is_some() {
         connected_model_label(state)
     } else if status.is_some() {

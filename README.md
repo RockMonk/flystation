@@ -8,7 +8,7 @@
 > Работают passthrough, виртуальный пад, ремап, профили с горячей заменой, активаторы,
 > Shift-слои, слоты, комбо, зоны, gyro→mouse/stick, flick stick, stick→mouse и
 > mouse→stick, конфигурация устройства (LED, кривые стиков, backup/restore) и GUI на iced.
-> Автоматическая проверка: `cargo test --workspace` — 368 тестов, `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
+> Автоматическая проверка: `cargo test --workspace` — 373 теста, `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
 > Дальше: фаза 7 — упаковка и релиз **v0.1 Linux**; опционально 6b (per-app/tray),
 > 8 (другие геймпады), 9 (Windows).
 > См. [`RESEARCH.md`](./RESEARCH.md), [`PLAN.md`](./PLAN.md), [`FIXES.txt`](./FIXES.txt), [`docs/PROFILES.md`](./docs/PROFILES.md), [`docs/DEVICE_SUPPORT_RESEARCH.md`](./docs/DEVICE_SUPPORT_RESEARCH.md) и [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md).
@@ -18,6 +18,7 @@
 - Flydigi Apex 4 (DeviceType 84), Vader 3 Pro (80/81), Vader 2 Pro (22) и Vader 2 (20/21/23) — тот же V1-протокол (`04b4:2412`): модель определяется по ответу `0xEC`, кнопки и сенсоры разбираются per-model (у Apex 4 нет C/Z и моторов триггеров, другие масштабы gyro/accel, цифровые биты триггеров не используются; у Vader 2/2 Pro нет триггерных моторов, а сенсоры работают только в gyro-mouse режиме самого пада). Статус **experimental**: запись config/LED для них отключена (только чтение); профили `device = "apex4"` / `"vader3pro"` / `"vader2pro"` / `"vader2"`.
 - XInput-режим через донгл (045e:028e, evdev/xpad): универсальный «XInput Controller», Xbox-раскладка UI без M1–M4, C/Z, gyro и LED; вибрация триггеров отображается на моторы грипов.
 - Switch Pro Controller (057e:2009, USB/Bluetooth HID): стандартный репорт 0x30, кнопки по позиции как в SDL, Capture, калибровки стиков из SPI, IMU для gyro, HD-вибрация, батарея и светодиод P1; профили `device = "switch-pro"`, физический evdev скрывается grab-ом и SDL ignore.
+- Sony DualShock 4 (`054c:05c4`/`09cc`/`0ba0`), DualSense (`054c:0ce6`) и DualSense Edge (`054c:0df2`) через ядро `hid-playstation`: evdev gamepad + Motion Sensors (gyro/accel), нормализация осей по AbsInfo, вибрация FF_RUMBLE, лепестки Edge → M1–M4; профили `device = "dualshock4"` / `"dualsense"` / `"dualsense-edge"`. Статус **experimental**: тачпад, lightbar, батарея и адаптивные триггеры пока не поддерживаются.
 - Виртуальный пад (uinput), клавиатура и мышь; ремап кнопка→кнопка/клавиша/мышь, mute, swap.
 - Профили TOML: hot-reload, 4 слота с хоткеями, Shift-слои, шорткаты. Профиль применяется только к своему типу геймпада; чужой профиль можно просмотреть на его схеме пада, но нельзя применить.
 - Общий уровень вибрации профиля (`rumble_level`, 0–100%) для игровой FF и комбо, с тестом в панели «Виброотклик».

@@ -150,6 +150,11 @@ pub struct PadDiagram {
     pub xinput: bool,
     /// true — Switch Pro: M1–M4 и C/Z отсутствуют, есть CAPTURE.
     pub switch_pro: bool,
+    /// true — Sony (DS4/DualSense/Edge): C/Z и FN отсутствуют;
+    /// M1–M4 только у Edge (`sony_edge`).
+    pub sony: bool,
+    /// true — DualSense Edge: задние лепестки M1–M4 рисуются на виде сзади.
+    pub sony_edge: bool,
     /// Есть ли на входной модели C/Z (у Apex 4 их нет).
     pub has_cz: bool,
     /// Цвет бейджей назначений = цвет активного слоя (Base — циан,
@@ -191,11 +196,14 @@ impl PadDiagram {
         None
     }
 
-    /// Кнопка отсутствует на устройстве: скрыта в режимах вывода и у
-    /// моделей без C/Z (Apex 4).
+    /// Кнопка отсутствует на устройстве: скрыта в режимах вывода,
+    /// у моделей без C/Z (Apex 4) и у Sony без лепестков.
     fn hidden_button(&self, name: &str) -> bool {
         (self.xinput && is_xinput_hidden(name))
             || (self.switch_pro && is_switch_hidden(name))
+            || (self.sony
+                && (matches!(name, "C" | "Z" | "CAPTURE" | "FN")
+                    || (!self.sony_edge && matches!(name, "M1" | "M2" | "M3" | "M4"))))
             || (!self.has_cz && matches!(name, "C" | "Z"))
     }
 }
@@ -696,8 +704,8 @@ impl PadDiagram {
             );
         }
 
-        // FN — только Vader 4 Pro (V1), под Home по центру.
-        if !self.xinput && !self.switch_pro {
+        // FN — только Flydigi V1 (не XInput/Switch Pro/Sony), под Home по центру.
+        if !self.xinput && !self.switch_pro && !self.sony {
             let (x, y, r) = button_pos("FN", PadView::Top).expect("FN есть на виде сверху");
             self.draw_round_button(
                 frame,
@@ -735,10 +743,10 @@ impl PadDiagram {
 
         // C/Z — у правого грипа, на линии, параллельной A–B
         // (подтверждено пользователем 2026-12-05, сдвинуты левее 06-го).
-        // В XInput-режиме и у Apex 4 C/Z нет — не рисуем.
+        // В XInput-режиме, у Sony и у Apex 4 C/Z нет — не рисуем.
         for name in ["C", "Z"]
             .into_iter()
-            .filter(|_| !self.xinput && !self.switch_pro && self.has_cz)
+            .filter(|_| !self.xinput && !self.switch_pro && !self.sony && self.has_cz)
         {
             let (x, y, _) = button_pos(name, PadView::Top).expect("C/Z есть на виде сверху");
             self.draw_round_button(
@@ -757,8 +765,8 @@ impl PadDiagram {
     }
 
     fn draw_back(&self, frame: &mut Frame, hovered: &Option<String>, c: &PadColors) {
-        // В XInput и Switch Pro вида сзади нет: M1–M4 отсутствуют.
-        if self.xinput || self.switch_pro {
+        // В XInput, Switch Pro и у Sony без лепестков вида сзади нет.
+        if self.xinput || self.switch_pro || (self.sony && !self.sony_edge) {
             return;
         }
         // Вид сзади зеркалит стороны: физические правые M1/M3 —

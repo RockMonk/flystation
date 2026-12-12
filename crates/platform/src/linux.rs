@@ -14,6 +14,7 @@ use evdev::{
     FFEffectCode, FFEffectData, FFEffectKind, FFReplay, FFTrigger, InputEvent, InputId, KeyCode,
     RelativeAxisCode, UInputCode, UinputAbsSetup,
 };
+use flydigi_proto::sony::{SonyKind, SonyRanges, SonyState};
 use flydigi_proto::switch;
 use flydigi_proto::xinput::{self, XInputState};
 #[cfg(test)]
@@ -559,8 +560,7 @@ pub struct XInputPad {
     /// См. SwitchEvdevGrab::grab_unsupported: недоступный grab
     /// не повторяем на каждый кадр сессии.
     grab_unsupported: bool,
-    ff_effect: Option<FFEffect>,
-    last_rumble: RumbleCommand,
+    ff: FfRumbleSender,
     /// Переиспользуемый буфер событий (аллокация на батч в poll_timeout).
     events_buf: Vec<InputEvent>,
 }
@@ -631,8 +631,7 @@ impl XInputPad {
             state,
             grabbed,
             grab_unsupported,
-            ff_effect: None,
-            last_rumble: RumbleCommand::STOP,
+            ff: FfRumbleSender::default(),
             events_buf: Vec::new(),
         })
     }
@@ -714,26 +713,49 @@ impl XInputPad {
         Ok(())
     }
 
-    /// Вибрация через evdev FF_RUMBLE. Отдельных моторов триггеров
-    /// у XInput нет, поэтому LT добавляется к левому мотору, а RT —
-    /// к правому: иначе проверка триггеров молчала (при left=right=0
-    /// код сразу уходил в стоп). Эффект загружается один раз и
-    /// переиспользуется через update().
+    /// Вибрация через evdev FF_RUMBLE (общий отправитель с SonyPad:
+    /// триггерные каналы складываются в основные моторы).
     pub fn set_rumble(&mut self, cmd: RumbleCommand) -> std::io::Result<()> {
+        self.ff.send(&mut self.dev, cmd)
+    }
+}
+
+impl Drop for XInputPad {
+    fn drop(&mut self) {
+        self.ff.stop();
+        if self.grabbed {
+            let _ = self.dev.ungrab();
+        }
+    }
+}
+
+/// Общий отправитель FF_RUMBLE для evdev-падов: эффект загружается
+/// один раз и переиспользуется через update(). Отдельных моторов
+/// триггеров у evdev-падов нет, поэтому LT добавляется к левому
+/// мотору, а RT — к правому: иначе проверка триггеров молчала бы
+/// (при left=right=0 код сразу уходил в стоп).
+#[derive(Default)]
+struct FfRumbleSender {
+    effect: Option<FFEffect>,
+    last: RumbleCommand,
+}
+
+impl FfRumbleSender {
+    fn send(&mut self, dev: &mut evdev::Device, cmd: RumbleCommand) -> std::io::Result<()> {
         let cmd = RumbleCommand {
             left: cmd.left.max(cmd.left_trigger),
             right: cmd.right.max(cmd.right_trigger),
             left_trigger: 0,
             right_trigger: 0,
         };
-        if cmd == self.last_rumble {
+        if cmd == self.last {
             return Ok(());
         }
         if cmd.left == 0 && cmd.right == 0 {
-            if let Some(effect) = self.ff_effect.as_mut() {
+            if let Some(effect) = self.effect.as_mut() {
                 effect.stop()?;
             }
-            self.last_rumble = cmd;
+            self.last = cmd;
             return Ok(());
         }
         let data = FFEffectData {
@@ -751,29 +773,369 @@ impl XInputPad {
                 weak_magnitude: cmd.right,
             },
         };
-        match self.ff_effect.as_mut() {
+        match self.effect.as_mut() {
             Some(effect) => effect.update(data)?,
-            None => self.ff_effect = Some(self.dev.upload_ff_effect(data)?),
+            None => self.effect = Some(dev.upload_ff_effect(data)?),
         }
-        if let Some(effect) = self.ff_effect.as_mut() {
+        if let Some(effect) = self.effect.as_mut() {
             effect.play(1)?;
         }
-        self.last_rumble = cmd;
+        self.last = cmd;
         Ok(())
     }
-}
 
-impl Drop for XInputPad {
-    fn drop(&mut self) {
-        if let Some(effect) = self.ff_effect.as_mut() {
+    fn stop(&mut self) {
+        if let Some(effect) = self.effect.as_mut() {
             let _ = effect.stop();
         }
         // FFEffect при drop сам стирает эффект (EVIOCRMFF).
-        self.ff_effect = None;
+        self.effect = None;
+    }
+}
+
+/// Физический evdev-геймпад для общей сессии демона (XInput и Sony):
+/// чтение состояния, проба живости, grab и FF-вибрация.
+pub trait EvdevGamepad {
+    fn evdev_state(&self) -> DeviceState;
+    /// Ждать события до timeout_ms и применить их. Ok(false) — таймаут.
+    fn poll_evdev(&mut self, timeout_ms: u16) -> std::io::Result<bool>;
+    /// Проба живости ioctl-запросом (ENODEV после отключения).
+    fn check_evdev_alive(&mut self) -> std::io::Result<()>;
+    fn set_evdev_grabbed(&mut self, grab: bool);
+    fn set_evdev_rumble(&mut self, cmd: RumbleCommand) -> std::io::Result<()>;
+}
+
+impl EvdevGamepad for XInputPad {
+    fn evdev_state(&self) -> DeviceState {
+        self.state()
+    }
+
+    fn poll_evdev(&mut self, timeout_ms: u16) -> std::io::Result<bool> {
+        self.poll_timeout(timeout_ms)
+    }
+
+    fn check_evdev_alive(&mut self) -> std::io::Result<()> {
+        self.check_alive()
+    }
+
+    fn set_evdev_grabbed(&mut self, grab: bool) {
+        self.set_grabbed(grab);
+    }
+
+    fn set_evdev_rumble(&mut self, cmd: RumbleCommand) -> std::io::Result<()> {
+        self.set_rumble(cmd)
+    }
+}
+
+/// Grab evdev-узла с защёлкой неподдержанности (см. XInputPad):
+/// возвращает (grabbed, grab_unsupported).
+fn grab_evdev_node(dev: &mut evdev::Device, path: &std::path::Path, label: &str) -> (bool, bool) {
+    match dev.grab() {
+        Ok(()) => (true, false),
+        Err(e) => {
+            tracing::warn!(error = %e, path = %path.display(), "{label}: evdev grab не удался; узел останется виден играм");
+            (false, true)
+        }
+    }
+}
+
+fn set_evdev_grabbed_node(
+    dev: &mut evdev::Device,
+    grabbed: &mut bool,
+    unsupported: &mut bool,
+    grab: bool,
+    label: &str,
+) {
+    if grab == *grabbed || *unsupported {
+        return;
+    }
+    let result = if grab { dev.grab() } else { dev.ungrab() };
+    match result {
+        Ok(()) => {
+            *grabbed = grab;
+            tracing::info!(grabbed = grab, "{label}: evdev grab переключён");
+        }
+        Err(e) => {
+            *unsupported = true;
+            tracing::warn!(error = %e, grab, "{label}: не удалось переключить evdev grab");
+        }
+    }
+}
+
+/// Физический Sony-контроллер (DS4/DualSense/Edge) через hid-playstation:
+/// gamepad-узел + узел Motion Sensors. Тачпад не открываем (MVP).
+/// События разбирает чистый [`SonyState`] из flydigi-proto.
+pub struct SonyPad {
+    dev: evdev::Device,
+    motion: Option<evdev::Device>,
+    state: SonyState,
+    grabbed: bool,
+    grab_unsupported: bool,
+    motion_grabbed: bool,
+    motion_grab_unsupported: bool,
+    ff: FfRumbleSender,
+    events_buf: Vec<InputEvent>,
+}
+
+impl SonyPad {
+    pub fn open(
+        path: &std::path::Path,
+        motion_path: Option<&std::path::Path>,
+    ) -> std::io::Result<Self> {
+        let mut dev = evdev::Device::open(path)?;
+        dev.set_nonblocking(true)?;
+        let (grabbed, grab_unsupported) = grab_evdev_node(&mut dev, path, "Sony gamepad");
+        // Диапазоны осей — из AbsInfo устройства, не хардкод (0..255 у DS4,
+        // у DualSense может отличаться после калибровки ядра).
+        let mut ranges = SonyRanges::default();
+        match dev.get_absinfo() {
+            Ok(infos) => {
+                for (code, info) in infos {
+                    let r = flydigi_proto::sony::AxisRange::new(info.minimum(), info.maximum());
+                    match code {
+                        AbsoluteAxisCode::ABS_X => ranges.lx = r,
+                        AbsoluteAxisCode::ABS_Y => ranges.ly = r,
+                        AbsoluteAxisCode::ABS_RX => ranges.rx = r,
+                        AbsoluteAxisCode::ABS_RY => ranges.ry = r,
+                        AbsoluteAxisCode::ABS_Z => ranges.lt = r,
+                        AbsoluteAxisCode::ABS_RZ => ranges.rt = r,
+                        _ => {}
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, path = %path.display(), "Sony: не удалось прочитать AbsInfo, беру диапазоны 0..255");
+            }
+        }
+        let mut state = SonyState::with_ranges(ranges);
+        match dev.get_key_state() {
+            Ok(keys) => {
+                for code in [
+                    KeyCode::BTN_SOUTH,
+                    KeyCode::BTN_EAST,
+                    KeyCode::BTN_NORTH,
+                    KeyCode::BTN_WEST,
+                    KeyCode::BTN_TL,
+                    KeyCode::BTN_TR,
+                    KeyCode::BTN_SELECT,
+                    KeyCode::BTN_START,
+                    KeyCode::BTN_MODE,
+                    KeyCode::BTN_THUMBL,
+                    KeyCode::BTN_THUMBR,
+                    KeyCode::BTN_TRIGGER_HAPPY1,
+                    KeyCode::BTN_TRIGGER_HAPPY2,
+                    KeyCode::BTN_TRIGGER_HAPPY3,
+                    KeyCode::BTN_TRIGGER_HAPPY4,
+                ] {
+                    if keys.contains(code) {
+                        state.apply(xinput::EV_KEY, code.0, 1);
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, path = %path.display(), "Sony: не удалось прочитать начальное состояние кнопок; удержанные при открытии кнопки появятся при следующем изменении");
+            }
+        }
+        match dev.get_abs_state() {
+            Ok(abs) => {
+                for code in [
+                    AbsoluteAxisCode::ABS_X,
+                    AbsoluteAxisCode::ABS_Y,
+                    AbsoluteAxisCode::ABS_Z,
+                    AbsoluteAxisCode::ABS_RX,
+                    AbsoluteAxisCode::ABS_RY,
+                    AbsoluteAxisCode::ABS_RZ,
+                    AbsoluteAxisCode::ABS_HAT0X,
+                    AbsoluteAxisCode::ABS_HAT0Y,
+                ] {
+                    state.apply(xinput::EV_ABS, code.0, abs[code.0 as usize].value);
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, path = %path.display(), "Sony: не удалось прочитать начальное состояние осей; удержанные при открытии оси появятся при следующем изменении");
+            }
+        }
+        let (motion, motion_grabbed, motion_grab_unsupported) = match motion_path {
+            Some(mp) => match evdev::Device::open(mp) {
+                Ok(mut mdev) => {
+                    if let Err(e) = mdev.set_nonblocking(true) {
+                        tracing::warn!(error = %e, path = %mp.display(), "Sony Motion Sensors: set_nonblocking не удался, gyro будет недоступен");
+                        (None, false, true)
+                    } else {
+                        let (g, u) = grab_evdev_node(&mut mdev, mp, "Sony Motion Sensors");
+                        (Some(mdev), g, u)
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, path = %mp.display(), "Sony Motion Sensors не открылся; gyro/accel недоступны в этой сессии");
+                    (None, false, true)
+                }
+            },
+            None => (None, false, true),
+        };
+        tracing::info!(path = %path.display(), grabbed, motion = motion.is_some(), "Sony-геймпад открыт через evdev");
+        Ok(Self {
+            dev,
+            motion,
+            state,
+            grabbed,
+            grab_unsupported,
+            motion_grabbed,
+            motion_grab_unsupported,
+            ff: FfRumbleSender::default(),
+            events_buf: Vec::new(),
+        })
+    }
+
+    /// Дренировать события узла Motion Sensors в состояние (без poll:
+    /// события уже пришли, пока ждали gamepad-узел).
+    fn drain_motion(&mut self) {
+        let Some(mdev) = self.motion.as_mut() else {
+            return;
+        };
+        loop {
+            self.events_buf.clear();
+            match mdev.fetch_events() {
+                Ok(it) => self.events_buf.extend(it),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(_) => break,
+            }
+            if self.events_buf.is_empty() {
+                break;
+            }
+            for idx in 0..self.events_buf.len() {
+                let ev = self.events_buf[idx];
+                self.state
+                    .apply_motion(ev.event_type().0, ev.code(), ev.value());
+            }
+        }
+    }
+}
+
+impl EvdevGamepad for SonyPad {
+    fn evdev_state(&self) -> DeviceState {
+        self.state.state()
+    }
+
+    fn poll_evdev(&mut self, timeout_ms: u16) -> std::io::Result<bool> {
+        use nix::poll::{poll, PollFd, PollFlags};
+        let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(self.dev.as_raw_fd()) };
+        let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];
+        let n = poll(&mut fds, timeout_ms).map_err(|e| std::io::Error::other(e.to_string()))?;
+        if n == 0 {
+            return Ok(false);
+        }
+        if let Some(re) = fds[0].revents() {
+            if re.contains(PollFlags::POLLHUP) || re.contains(PollFlags::POLLERR) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "Sony evdev отключён (POLLHUP/POLLERR)",
+                ));
+            }
+        }
+        let mut changed = false;
+        loop {
+            self.events_buf.clear();
+            match self.dev.fetch_events() {
+                Ok(it) => self.events_buf.extend(it),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e),
+            }
+            if self.events_buf.is_empty() {
+                break;
+            }
+            for idx in 0..self.events_buf.len() {
+                let ev = self.events_buf[idx];
+                changed |= self.state.apply(ev.event_type().0, ev.code(), ev.value());
+            }
+        }
+        self.drain_motion();
+        Ok(changed)
+    }
+
+    fn check_evdev_alive(&mut self) -> std::io::Result<()> {
+        let _ = self.dev.get_abs_state()?;
+        Ok(())
+    }
+
+    fn set_evdev_grabbed(&mut self, grab: bool) {
+        set_evdev_grabbed_node(
+            &mut self.dev,
+            &mut self.grabbed,
+            &mut self.grab_unsupported,
+            grab,
+            "Sony gamepad",
+        );
+        if let Some(mdev) = self.motion.as_mut() {
+            set_evdev_grabbed_node(
+                mdev,
+                &mut self.motion_grabbed,
+                &mut self.motion_grab_unsupported,
+                grab,
+                "Sony Motion Sensors",
+            );
+        }
+    }
+
+    fn set_evdev_rumble(&mut self, cmd: RumbleCommand) -> std::io::Result<()> {
+        self.ff.send(&mut self.dev, cmd)
+    }
+}
+
+impl Drop for SonyPad {
+    fn drop(&mut self) {
+        self.ff.stop();
         if self.grabbed {
             let _ = self.dev.ungrab();
         }
+        if let Some(mdev) = self.motion.as_mut() {
+            if self.motion_grabbed {
+                let _ = mdev.ungrab();
+            }
+        }
     }
+}
+
+/// Найти Sony-геймпад (DS4/DualSense/Edge) среди evdev-узлов:
+/// gamepad-узел по VID/PID и способностям (не Motion Sensors/Touchpad)
+/// и совпадающий по VID/PID узел Motion Sensors, если есть.
+pub fn find_sony_paths() -> Option<(SonyKind, std::path::PathBuf, Option<std::path::PathBuf>)> {
+    let mut gamepad: Option<(SonyKind, std::path::PathBuf)> = None;
+    let mut motions: Vec<(SonyKind, std::path::PathBuf)> = Vec::new();
+    for (path, dev) in evdev::enumerate() {
+        let id = dev.input_id();
+        let Some(kind) = SonyKind::from_vid_pid(id.vendor(), id.product()) else {
+            continue;
+        };
+        let name = dev.name().unwrap_or("").to_string();
+        if name.contains("Motion Sensors") {
+            motions.push((kind, path));
+            continue;
+        }
+        if name.contains("Touchpad") {
+            continue;
+        }
+        let caps_ok = dev
+            .supported_keys()
+            .map(|keys| keys.contains(KeyCode::BTN_SOUTH))
+            .unwrap_or(false)
+            && dev
+                .supported_absolute_axes()
+                .map(|axes| {
+                    axes.contains(AbsoluteAxisCode::ABS_X)
+                        && axes.contains(AbsoluteAxisCode::ABS_HAT0X)
+                })
+                .unwrap_or(false);
+        if caps_ok && gamepad.is_none() {
+            gamepad = Some((kind, path));
+        }
+    }
+    let (kind, gamepad_path) = gamepad?;
+    let motion_path = motions
+        .into_iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, p)| p);
+    Some((kind, gamepad_path, motion_path))
 }
 
 /// Соответствие флагов DeviceState кнопкам evdev (раскладка SDL/Xbox).
@@ -1785,9 +2147,12 @@ mod tests {
                 ..
             })
         ));
-        // Sony DS4 и прочие чужие устройства монитор игнорирует.
+        // Sony DS4/DualSense через evdev поддерживаются; DS3 — нет.
+        assert!(classify_hotplug(true, 0x054c, 0x05c4, "hidraw9".into()).is_some());
+        assert!(classify_hotplug(true, 0x054c, 0x0ce6, "hidraw9".into()).is_some());
+        assert!(classify_hotplug(true, 0x054c, 0x0df2, "hidraw9".into()).is_some());
         assert_eq!(
-            classify_hotplug(true, 0x054c, 0x05c4, "hidraw9".into()),
+            classify_hotplug(true, 0x054c, 0x0268, "hidraw9".into()),
             None
         );
         // V2-PID Flydigi: сессия открыть не умеет — Connected не даём.

@@ -1870,3 +1870,17 @@ V4P, затем Switch Pro), по выбору пользователя.
 Проверка:
   - cargo test -p flydigi-proto -p input-engine -p flystation-ui -p flystationd — OK (+модель по DeviceType, способности V2/V2P, карта кнопок V2P без цифровых битов триггеров, capabilities по device_type, гейт записи)
   - Живая проверка на реальном Vader 2 Pro владельца ещё впереди: подключение по проводу/донглу в DInput, flystation-cli info должен напечатать model=Vader 2 Pro
+
+2026-12-12 — Sony DualShock 4 / DualSense / DualSense Edge через evdev (experimental)
+Файлы:
+  - crates/flydigi-proto/src/sony.rs (новый модуль чистой логики: SonyKind по VID/PID 054c:05c4/09cc/0ba0=DS4, 0ce6=DualSense, 0df2=Edge; SonyState: стандартный evdev-маппинг ядра — SOUTH=Cross→A, EAST=Circle→B, WEST=Square→X, NORTH=Triangle→Y (не xpad-квирк), SELECT=Create→BACK, START=Options, MODE=PS→GUIDE, TRIGGER_HAPPY1..4→M1..M4 только Edge; нормализация стиков/триггеров по AbsInfo-диапазонам; цифровой LT/RT синтезируется с порога 128; apply_motion: gyro ABS_RX/RY/RZ /1024 °/с → [pitch,yaw,roll]=[RX,RZ,RY], accel ABS_X/Y/Z /8192 g; порядок/знаки осей не сверены)
+  - crates/platform/src/linux.rs (trait EvdevGamepad для XInputPad и SonyPad; FfRumbleSender вынесен из XInputPad без изменения поведения; SonyPad: gamepad-узел + grab, узел Motion Sensors + grab и дренирование в poll, начальное состояние из get_key_state/get_abs_state, диапазоны из get_absinfo; find_sony_paths: gamepad-узел по VID/PID+способностям без Motion Sensors/Touchpad-узлов и парный Motion Sensors; тест hotplug-классификации обновлён: Sony поддерживается, DS3 — нет)
+  - crates/flystationd/src/main.rs (run_xinput_session_inner обобщена в run_evdev_session_inner<P: EvdevGamepad> с kind/label параметрами; run_sony_session; диспетчеризация в главном цикле после XInput: find_sony_path → сессия с device_kind dualshock4/dualsense/dualsense-edge)
+  - crates/input-engine/src/profile.rs (device = "dualshock4"/"dualsense"/"dualsense-edge": connected_kind_of, default для нового профиля, подписи)
+  - crates/flystation-ui/src/{adapter.rs,app.rs} и widgets/pad_diagram.rs (capabilities Sony: gyro есть, LED-конфига/триггерной вибрации нет, M1–M4 только Edge, polling пейсится демоном; PadDiagram.sony/sony_edge: скрыты C/Z/FN и (без Edge) M1–M4, вид сзади только у Edge; выбор источника сбрасывается по hidden_buttons способностей; подписи модели в чипе/статус-баре; страница устройства для Sony показывает пояснение вместо LED-карточек)
+  - crates/flydigi-proto/src/{lib.rs,discovery.rs} (модуль sony зарегистрирован; is_supported_known включает Sony)
+  - README.md (Sony в списке поддерживаемых как experimental; счётчик тестов)
+Не поддерживается пока: тачпад, lightbar/LED, батарея, адаптивные триггеры DualSense, микрофон/mute. На железе не проверялось: подключение USB/BT, grab узлов, калибровки осей, знаки gyro.
+Проверка:
+  - cargo test --workspace — 373 passed, 0 failed (было 369; +sony: kind по PID, стандартная карта кнопок, нормализация по диапазонам, hat и масштабы motion; +profile/adapter: Sony-значения и capabilities; +hotplug: классификация Sony)
+  - cargo clippy --workspace --all-targets -- -D warnings — OK; cargo fmt --check — OK

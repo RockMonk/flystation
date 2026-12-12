@@ -37,6 +37,11 @@ pub const DEVICE_VADER2PRO: &str = "vader2pro";
 pub const DEVICE_VADER2: &str = "vader2";
 pub const DEVICE_XINPUT: &str = "xinput";
 pub const DEVICE_SWITCH_PRO: &str = "switch-pro";
+/// Sony-контроллеры через evdev/hid-playstation: `device_kind` демона
+/// совпадает со значением профиля (как у xinput/switch-pro).
+pub const DEVICE_DUALSHOCK4: &str = "dualshock4";
+pub const DEVICE_DUALSENSE: &str = "dualsense";
+pub const DEVICE_DUALSENSE_EDGE: &str = "dualsense-edge";
 
 /// Значение `device` профиля для модели V1. Неизвестную модель относим
 /// к `vader4pro` (поведение до появления модели).
@@ -60,6 +65,9 @@ pub fn connected_kind_of(device: &str) -> Option<&'static str> {
         }
         "xinput" => Some("xinput"),
         "switch-pro" => Some("switch-pro"),
+        "dualshock4" => Some("dualshock4"),
+        "dualsense" => Some("dualsense"),
+        "dualsense-edge" => Some("dualsense-edge"),
         _ => None,
     }
 }
@@ -89,6 +97,9 @@ pub fn default_device_for_connected_kind(connected_kind: &str) -> &'static str {
     match connected_kind {
         "xinput" => DEVICE_XINPUT,
         "switch-pro" => DEVICE_SWITCH_PRO,
+        "dualshock4" => DEVICE_DUALSHOCK4,
+        "dualsense" => DEVICE_DUALSENSE,
+        "dualsense-edge" => DEVICE_DUALSENSE_EDGE,
         _ => DEVICE_VADER4PRO,
     }
 }
@@ -133,6 +144,9 @@ pub fn device_label(device: &str) -> &'static str {
         DEVICE_VADER3PRO => "Vader 3 Pro",
         DEVICE_VADER2PRO => "Vader 2 Pro",
         DEVICE_VADER2 => "Vader 2",
+        DEVICE_DUALSHOCK4 => "DualShock 4",
+        DEVICE_DUALSENSE => "DualSense",
+        DEVICE_DUALSENSE_EDGE => "DualSense Edge",
         _ => match connected_kind_of(device) {
             Some("xinput") => "XInput Controller",
             Some("switch-pro") => "Switch Pro Controller",
@@ -1210,6 +1224,26 @@ mod tests {
         assert_eq!(device_label("vader3pro"), "Vader 3 Pro");
         assert_eq!(device_label("vader2pro"), "Vader 2 Pro");
         assert_eq!(device_label("vader2"), "Vader 2");
+        assert!(profile_matches_connected("dualsense", "dualsense"));
+        assert!(profile_matches_connected("dualshock4", "dualshock4"));
+        assert!(profile_matches_connected(
+            "dualsense-edge",
+            "dualsense-edge"
+        ));
+        assert!(!profile_matches_connected("dualsense", "dualshock4"));
+        assert!(!can_apply_to_connected("dualsense", "flydigi-v1"));
+        assert_eq!(device_label("dualsense"), "DualSense");
+        assert_eq!(device_label("dualshock4"), "DualShock 4");
+        assert_eq!(device_label("dualsense-edge"), "DualSense Edge");
+        assert_eq!(default_device_for_connected_kind("dualsense"), "dualsense");
+        assert_eq!(
+            default_device_for_connected_kind("dualshock4"),
+            "dualshock4"
+        );
+        assert_eq!(
+            default_device_for_connected_kind("dualsense-edge"),
+            "dualsense-edge"
+        );
         assert!(profile_matches_connected("vader2pro", "flydigi-v1"));
         assert!(can_apply_to_connected("vader2pro", "flydigi-v1"));
         assert_eq!(device_label("xinput"), "XInput Controller");
