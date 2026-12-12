@@ -18,6 +18,7 @@ pub fn number_field<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     match edit {
         Some(e) if e.target == target => text_input("число", &e.text)
+            .style(theme::text_input_style)
             .id(number_edit::input_id(&target))
             .on_input(change)
             .on_submit(submit)

@@ -123,9 +123,8 @@ enabled = false
 source = "right_stick"
 scale_dps = 400.0
 
-[stick_to_mouse]
+[stick_to_mouse.right]
 enabled = true
-source = "right"
 sensitivity_x = 1000.0
 sensitivity_y = 1000.0
 deadzone = 0.15

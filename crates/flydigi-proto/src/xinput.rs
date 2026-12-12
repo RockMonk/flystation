@@ -54,20 +54,6 @@ pub const ABS_RZ: u16 = 5;
 pub const ABS_HAT0X: u16 = 16;
 pub const ABS_HAT0Y: u16 = 17;
 
-fn hat_from_xy(x: i32, y: i32) -> Hat {
-    match (x, y) {
-        (0, -1) => Hat::Up,
-        (1, -1) => Hat::UpRight,
-        (1, 0) => Hat::Right,
-        (1, 1) => Hat::DownRight,
-        (0, 1) => Hat::Down,
-        (-1, 1) => Hat::DownLeft,
-        (-1, 0) => Hat::Left,
-        (-1, -1) => Hat::UpLeft,
-        _ => Hat::Center,
-    }
-}
-
 /// Накопительное состояние XInput-пада: применяет evdev-события
 /// по одному и отдаёт готовый [`DeviceState`] для движка.
 #[derive(Debug, Clone, Default)]
@@ -140,7 +126,7 @@ impl XInputState {
                     }
                     ABS_HAT0X => {
                         self.hat_x = value.clamp(-1, 1);
-                        self.state.hat = hat_from_xy(self.hat_x, self.hat_y);
+                        self.state.hat = Hat::from_xy(self.hat_x, self.hat_y);
                         self.state.buttons.remove(
                             Buttons::DPAD_UP
                                 | Buttons::DPAD_DOWN
@@ -151,7 +137,7 @@ impl XInputState {
                     }
                     ABS_HAT0Y => {
                         self.hat_y = value.clamp(-1, 1);
-                        self.state.hat = hat_from_xy(self.hat_x, self.hat_y);
+                        self.state.hat = Hat::from_xy(self.hat_x, self.hat_y);
                         self.state.buttons.remove(
                             Buttons::DPAD_UP
                                 | Buttons::DPAD_DOWN

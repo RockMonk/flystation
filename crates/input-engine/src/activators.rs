@@ -121,7 +121,7 @@ impl Activator {
                     self.single_deadline = None;
                 }
                 if release_edge {
-                    self.single_deadline = Some(now_ms + self.cfg.window_ms);
+                    self.single_deadline = Some(now_ms.saturating_add(self.cfg.window_ms));
                 }
                 if !pressed {
                     if let Some(deadline) = self.single_deadline {

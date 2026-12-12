@@ -12,6 +12,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 #[cfg(unix)]
 use std::io::{BufRead, BufReader};
@@ -25,6 +27,10 @@ pub const PROTOCOL_VERSION: u16 = 1;
 /// для демона (read_line_capped) и клиентов (проверка перед отправкой),
 /// чтобы обе стороны не расходились в цифрах.
 pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
+/// Максимальный размер одного IPC-ответа в байтах (аудит 2026-12-10):
+/// клиент читает ответ с этим капом вместо неограниченного `read_line` —
+/// поток без newline от битого/подменённого демона не растит память.
+pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const SOCKET_FILE_NAME: &str = "flystation.sock";
 pub const LOCK_FILE_NAME: &str = "flystation.lock";
 
@@ -35,7 +41,26 @@ pub fn runtime_dir() -> PathBuf {
             return PathBuf::from(dir);
         }
     }
-    dirs::runtime_dir().unwrap_or_else(std::env::temp_dir)
+    if let Some(dir) = dirs::runtime_dir() {
+        return dir;
+    }
+    // Аудит 2026-12-10: без XDG_RUNTIME_DIR раньше был предсказуемый путь
+    // прямо в общем /tmp. Теперь — per-uid подкаталог temp (демон создаёт
+    // его с режимом 0700, см. IpcServer::bind).
+    #[cfg(unix)]
+    {
+        let uid = unsafe { libc::getuid() };
+        fallback_runtime_dir(std::env::temp_dir(), uid)
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::temp_dir()
+    }
+}
+
+#[allow(dead_code)] // на не-unix используется только тестом
+fn fallback_runtime_dir(temp: PathBuf, uid: u32) -> PathBuf {
+    temp.join(format!("flystation-{uid}"))
 }
 
 pub fn socket_path() -> PathBuf {
@@ -44,6 +69,16 @@ pub fn socket_path() -> PathBuf {
 
 pub fn lock_path() -> PathBuf {
     runtime_dir().join(LOCK_FILE_NAME)
+}
+
+/// Допустимые частоты хост-опроса геймпада демоном (Гц); 0 — авто
+/// (нативная частота потока устройства). Сам Flydigi частоту своего
+/// стрима не меняет: ограничение задаёт демон прореживанием потока.
+pub const POLLING_RATES_HZ: [u16; 4] = [125, 250, 500, 1000];
+
+/// Валидна ли запрошенная частота опроса (0 = авто разрешён).
+pub fn polling_rate_valid(hz: u16) -> bool {
+    hz == 0 || POLLING_RATES_HZ.contains(&hz)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -124,6 +159,23 @@ pub enum Request {
         speed: u8,
         brightness: Option<u8>,
     },
+    /// Сырой config-блоб устройства (LED или основной) через сессию
+    /// демона: демон ставит чтение в очередь, сырой блоб возвращается
+    /// в `Response::device_blob`. force=true — перечитать с устройства
+    /// в обход кэша. Нужен CLI для прямого чтения/записи через демона
+    /// (прямая запись CLI удалена в аудите 2026-12-10, этап 2).
+    GetDeviceBlob {
+        led: bool,
+        force: bool,
+    },
+    /// Записать сырой config-блоб через сессию демона по полной
+    /// safety-модели (бэкап → запись → read-back → откат, журнал
+    /// намерения). Ответ ok — операция поставлена в очередь; итог
+    /// клиент поллит GetLedConfig/GetDeviceConfig.
+    SetDeviceBlob {
+        led: bool,
+        blob: Vec<u8>,
+    },
     /// События кнопок из кольцевого буфера сессии (запись макросов):
     /// все события с seq > since_seq, в порядке возникновения.
     /// since_seq = 0 — весь буфер (UI отсекает историю по timestamp).
@@ -135,6 +187,14 @@ pub enum Request {
     /// mute через 10 с без продления — защита от краша UI.
     SetOutputMute {
         muted: bool,
+    },
+    /// Установить частоту хост-опроса геймпада демоном (Гц):
+    /// 0 — авто (нативный поток), иначе одно из POLLING_RATES_HZ.
+    /// Применяется сессиями Flydigi V1 (hidraw) и XInput (evdev):
+    /// цикл демона пейсится на заданную частоту. Для Switch Pro
+    /// значение сохраняется, но поток не прореживается.
+    SetPollingRate {
+        hz: u16,
     },
 }
 
@@ -187,6 +247,9 @@ pub struct DaemonStatus {
     #[serde(default)]
     pub device_kind: String,
     pub frames_hz: u64,
+    /// Установленная частота хост-опроса (Гц); 0 — авто.
+    #[serde(default)]
+    pub polling_rate_hz: u16,
     pub latency_p50_us: u64,
     pub latency_p95_us: u64,
     pub latency_max_us: u64,
@@ -300,6 +363,9 @@ pub struct Response {
     /// События кнопок для записи макросов (GetInputEvents).
     #[serde(default)]
     pub input_events: Option<Vec<InputEvent>>,
+    /// Сырой config-блоб устройства (GetDeviceBlob, этап 2 аудита).
+    #[serde(default)]
+    pub device_blob: Option<Vec<u8>>,
 }
 
 impl Response {
@@ -318,6 +384,7 @@ impl Response {
             led_summary: None,
             device_summary: None,
             input_events: None,
+            device_blob: None,
         }
     }
 
@@ -336,6 +403,7 @@ impl Response {
             led_summary: None,
             device_summary: None,
             input_events: None,
+            device_blob: None,
         }
     }
 
@@ -354,6 +422,7 @@ impl Response {
             led_summary: None,
             device_summary: None,
             input_events: None,
+            device_blob: None,
         }
     }
 
@@ -372,6 +441,7 @@ impl Response {
             led_summary: None,
             device_summary: None,
             input_events: None,
+            device_blob: None,
         }
     }
 
@@ -390,6 +460,7 @@ impl Response {
             led_summary: None,
             device_summary: None,
             input_events: None,
+            device_blob: None,
         }
     }
 
@@ -408,6 +479,7 @@ impl Response {
             led_summary: None,
             device_summary: None,
             input_events: None,
+            device_blob: None,
         }
     }
 
@@ -426,6 +498,7 @@ impl Response {
             led_summary: None,
             device_summary: None,
             input_events: None,
+            device_blob: None,
         }
     }
 
@@ -444,6 +517,7 @@ impl Response {
             led_summary: None,
             device_summary: None,
             input_events: None,
+            device_blob: None,
         }
     }
 
@@ -462,6 +536,7 @@ impl Response {
             led_summary: Some(summary),
             device_summary: None,
             input_events: None,
+            device_blob: None,
         }
     }
 
@@ -480,12 +555,20 @@ impl Response {
             led_summary: None,
             device_summary: Some(summary),
             input_events: None,
+            device_blob: None,
         }
     }
 
     pub fn input_events(events: Vec<InputEvent>) -> Self {
         Self {
             input_events: Some(events),
+            ..Self::ok()
+        }
+    }
+
+    pub fn device_blob(blob: Vec<u8>) -> Self {
+        Self {
+            device_blob: Some(blob),
             ..Self::ok()
         }
     }
@@ -505,6 +588,7 @@ impl Response {
             led_summary: None,
             device_summary: None,
             input_events: None,
+            device_blob: None,
         }
     }
 
@@ -523,6 +607,7 @@ impl Response {
             led_summary: None,
             device_summary: None,
             input_events: None,
+            device_blob: None,
         }
     }
 }
@@ -624,11 +709,66 @@ pub fn request(request: &Request, timeout: Duration) -> io::Result<Response> {
     request_at(&socket_path(), request, timeout)
 }
 
+/// Чтение одной NDJSON-строки с капом размера и общим дедлайном
+/// (аудит 2026-12-10): поток без newline не растит буфер бесконечно,
+/// а `timeout` — бюджет на всё сообщение, не на каждый кусок.
+#[cfg(unix)]
+fn read_line_capped<R: BufRead>(
+    reader: &mut R,
+    cap: usize,
+    deadline: Instant,
+) -> io::Result<String> {
+    let mut out: Vec<u8> = Vec::new();
+    loop {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "IPC: общий дедлайн чтения ответа истёк",
+            ));
+        }
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            break;
+        }
+        if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+            if out.len() + pos > cap {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "IPC-ответ слишком длинный",
+                ));
+            }
+            out.extend_from_slice(&buf[..pos]);
+            reader.consume(pos + 1);
+            break;
+        }
+        if out.len() + buf.len() > cap {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "IPC-ответ слишком длинный",
+            ));
+        }
+        out.extend_from_slice(buf);
+        let n = buf.len();
+        reader.consume(n);
+    }
+    if out.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "демон закрыл IPC-соединение без ответа",
+        ));
+    }
+    String::from_utf8(out).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "IPC-ответ не является валидным UTF-8",
+        )
+    })
+}
+
 #[cfg(unix)]
 pub fn request_at(path: &Path, request: &Request, timeout: Duration) -> io::Result<Response> {
-    let mut stream = UnixStream::connect(path)?;
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
+    // Сначала кодируем и проверяем размер — не подключаемся ради заведомо
+    // слишком большого запроса (аудит 2026-12-10, P3).
     let payload = encode_request(request).map_err(io::Error::other)?;
     if payload.len() > MAX_REQUEST_BYTES {
         return Err(io::Error::new(
@@ -639,24 +779,39 @@ pub fn request_at(path: &Path, request: &Request, timeout: Duration) -> io::Resu
             ),
         ));
     }
+    let mut stream = UnixStream::connect(path)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     stream.write_all(payload.as_bytes())?;
     let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    if reader.read_line(&mut line)? == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "демон закрыл IPC-соединение без ответа",
-        ));
-    }
+    let budget = if timeout.is_zero() {
+        Duration::from_secs(2)
+    } else {
+        timeout
+    };
+    let line = read_line_capped(&mut reader, MAX_RESPONSE_BYTES, Instant::now() + budget)?;
     decode_response(&line).map_err(io::Error::other)
 }
 
 #[cfg(not(unix))]
 pub fn request(_request: &Request, _timeout: Duration) -> io::Result<Response> {
-    Err(io::Error::new(
+    Err(ipc_unsupported())
+}
+
+#[cfg(not(unix))]
+pub fn request_at(_path: &Path, _request: &Request, _timeout: Duration) -> io::Result<Response> {
+    Err(ipc_unsupported())
+}
+
+/// Честная ошибка не-unix транспорта (аудит 2026-12-10, этап 6): named
+/// pipes — Фаза 9, автономно на Windows демон пока не работает.
+#[cfg(not(unix))]
+fn ipc_unsupported() -> io::Error {
+    io::Error::new(
         io::ErrorKind::Unsupported,
-        "IPC FlyStation пока реализован через Unix-сокеты",
-    ))
+        "IPC на этой ОС не реализован (named pipes — Фаза 9): \
+         автономно на Windows FlyStation пока не поддерживается",
+    )
 }
 
 pub fn daemon_available() -> bool {
@@ -700,7 +855,7 @@ mod tests {
         assert_eq!(settings.gyro.sensitivity_x, 6.0);
         assert!(settings.gyro.invert_x);
         assert!(settings.gyro.invert_y);
-        assert!(settings.stick_to_mouse.enabled);
+        assert!(settings.stick_to_mouse.right.enabled);
         assert!(settings.mouse_to_stick.enabled);
         assert_eq!(settings.mouse_to_stick.decay_ms, 300);
         settings.validate().unwrap();
@@ -709,7 +864,7 @@ mod tests {
         bad.gyro.sensitivity_x = 1000.0;
         assert!(bad.validate().is_err());
         let mut bad = settings.clone();
-        bad.stick_to_mouse.deadzone = 1.5;
+        bad.stick_to_mouse.right.deadzone = 1.5;
         assert!(bad.validate().is_err());
         let mut bad = settings.clone();
         bad.mouse_to_stick.sensitivity = 0.0;
@@ -729,6 +884,55 @@ mod tests {
         let response = Response::motion_settings(settings);
         let line = encode_response(&response).unwrap();
         assert_eq!(decode_response(&line).unwrap(), response);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn response_read_is_capped_and_deadline_bounded() {
+        use std::io::{BufRead, Cursor};
+        // Кап размера: строка длиннее лимита — ошибка, не рост буфера.
+        let data = vec![b'x'; 2048];
+        let mut reader: Box<dyn BufRead> = Box::new(Cursor::new(data));
+        let err = read_line_capped(&mut reader, 1024, Instant::now() + Duration::from_secs(5))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        // Общий дедлайн в прошлом — TimedOut сразу, до чтения.
+        let mut reader: Box<dyn BufRead> = Box::new(Cursor::new(b"{}\n".to_vec()));
+        let err = read_line_capped(&mut reader, 1024, Instant::now()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        // Нормальная строка читается целиком до newline.
+        let mut reader: Box<dyn BufRead> = Box::new(Cursor::new(b"{\"ok\":true}\n".to_vec()));
+        let line =
+            read_line_capped(&mut reader, 1024, Instant::now() + Duration::from_secs(5)).unwrap();
+        assert_eq!(line, "{\"ok\":true}");
+    }
+
+    #[test]
+    fn device_blob_requests_roundtrip() {
+        for request in [
+            Request::GetDeviceBlob {
+                led: true,
+                force: true,
+            },
+            Request::GetDeviceBlob {
+                led: false,
+                force: false,
+            },
+            Request::SetDeviceBlob {
+                led: false,
+                blob: vec![1, 2, 3],
+            },
+        ] {
+            let line = encode_request(&request).unwrap();
+            assert_eq!(decode_request(&line).unwrap(), request);
+        }
+        let response = Response::device_blob(vec![9, 8, 7]);
+        let line = encode_response(&response).unwrap();
+        assert_eq!(decode_response(&line).unwrap(), response);
+        assert_eq!(
+            fallback_runtime_dir(PathBuf::from("/tmp"), 1000),
+            PathBuf::from("/tmp/flystation-1000")
+        );
     }
 
     #[test]
@@ -818,6 +1022,34 @@ mod tests {
         let parsed: InputEvent = serde_json::from_str(old_event).unwrap();
         assert_eq!(parsed.analog, None);
         assert_eq!(parsed.button, "B");
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn non_unix_transport_is_honest_unsupported() {
+        // Аудит 2026-12-10, этап 6: на Windows IPC — Фаза 9 (named pipes),
+        // а не молчаливый false/успех.
+        let err = request(&Request::Ping, Duration::from_millis(10)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert!(!daemon_available());
+    }
+
+    #[test]
+    fn polling_rate_validation_and_roundtrip() {
+        assert!(polling_rate_valid(0));
+        for hz in POLLING_RATES_HZ {
+            assert!(polling_rate_valid(hz));
+        }
+        assert!(!polling_rate_valid(1));
+        assert!(!polling_rate_valid(60));
+        assert!(!polling_rate_valid(2000));
+        let req = Request::SetPollingRate { hz: 500 };
+        let line = encode_request(&req).unwrap();
+        assert_eq!(decode_request(&line).unwrap(), req);
+        // Старый демон без поля polling_rate_hz: статус десериализуется с 0.
+        let old = r#"{"protocol_version":1,"daemon_version":"0.1.0","pid":1,"uptime_ms":2,"device_connected":true,"device_path":null,"device_kind":"flydigi-v1","frames_hz":1000,"latency_p50_us":1,"latency_p95_us":2,"latency_max_us":3}"#;
+        let status: DaemonStatus = serde_json::from_str(old).unwrap();
+        assert_eq!(status.polling_rate_hz, 0);
     }
 
     #[test]

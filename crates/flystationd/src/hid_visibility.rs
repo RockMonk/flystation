@@ -10,10 +10,14 @@
 //! установлен, демон предупреждает в лог и продолжает работу:
 //! клавиатура/мышь родного режима при этом всё равно работают.
 
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 const HELPER: &str = "/usr/local/bin/flystation-hid-switch";
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
+/// Потолок ожидания помощника в фоновом потоке: зависший `sudo` не должен
+/// висеть вечно, но сессию демона он больше не блокирует (аудит 2026-12-10).
+const HELPER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// HID_PHYS из uevent устройства, например
 /// "usb-0000:0a:00.3-2.1/input0".
@@ -75,23 +79,97 @@ fn game_interfaces_state() -> (bool, Option<bool>) {
     (any, bound)
 }
 
+/// Прошло ли не меньше `RETRY_INTERVAL` с прошлого скана sysfs.
+/// Чистая функция — тестируется без настоящего sysfs и помощника.
+fn retry_due(last_scan: Option<Instant>, now: Instant) -> bool {
+    last_scan
+        .and_then(|t| now.checked_duration_since(t))
+        .map(|d| d >= RETRY_INTERVAL)
+        .unwrap_or(true)
+}
+
+/// Результат фонового запуска помощника.
+struct HelperOutcome {
+    want_bound: bool,
+    result: std::io::Result<std::process::Output>,
+}
+
+/// `sudo -n HELPER action` с потолком ожидания. Выполняется в отдельном
+/// потоке; вывод помощника мал (несколько строк), поэтому polling без
+/// чтения труб до завершения не рискует дедлоком на полном pipe-буфере.
+fn run_helper(action: &'static str) -> std::io::Result<std::process::Output> {
+    use std::io;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("sudo")
+        .args(["-n", HELPER, action])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let deadline = Instant::now() + HELPER_TIMEOUT;
+    loop {
+        match child.try_wait()? {
+            Some(_) => return child.wait_with_output(),
+            None => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!(
+                            "помощник переключения интерфейса не завершился за {HELPER_TIMEOUT:?}"
+                        ),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct HidVisibility {
-    last_attempt: Option<Instant>,
+    /// Когда в последний раз сканировали sysfs (троттлинг до скана).
+    last_scan: Option<Instant>,
     /// Последнее достигнутое состояние (bound), чтобы не дёргать
     /// помощник и не спамить лог на каждом кадре.
     applied: Option<bool>,
     warned_missing_helper: bool,
+    /// Идёт фоновый запуск помощника; результат забирается следующим sync.
+    pending: Option<Receiver<HelperOutcome>>,
 }
 
 impl HidVisibility {
     /// Привести видимость игрового интерфейса к режиму выхода профиля.
-    /// Вызывается из цикла V1-сессии; при совпадении состояния — no-op.
+    /// Вызывается из горячего цикла V1-сессии и обязан быть неблокирующим:
+    /// скан sysfs — не чаще `RETRY_INTERVAL`, `sudo` — в отдельном потоке.
     pub fn sync(&mut self, output_device: &str) {
         let want_bound = desired_bound(output_device);
+
+        // Забрать результат фонового помощника, если он уже пришёл.
+        // Пока помощник работает — просто возвращаемся, сессия не ждёт.
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    self.pending = None;
+                    self.apply_outcome(outcome);
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    self.pending = None;
+                }
+            }
+        }
+
         if self.applied == Some(want_bound) {
             return;
         }
+        // Аудит 2026-12-10 (P1): троттлинг — ДО скана sysfs. Раньше скан
+        // стоял первым, и при отсутствующем помощнике `applied` никогда
+        // не выставлялся — sysfs обходился в каждом кадре (~1000 Гц).
+        let now = Instant::now();
+        if !retry_due(self.last_scan, now) {
+            return;
+        }
+        self.last_scan = Some(now);
         let (any, current) = game_interfaces_state();
         if !any {
             return; // донгл не подключён — переключать нечего
@@ -101,14 +179,6 @@ impl HidVisibility {
             return;
         }
         // current != want (или состояние смешанное) — нужен помощник.
-        if self
-            .last_attempt
-            .map(|t| t.elapsed() < RETRY_INTERVAL)
-            .unwrap_or(false)
-        {
-            return;
-        }
-        self.last_attempt = Some(Instant::now());
         if !std::path::Path::new(HELPER).exists() {
             if !self.warned_missing_helper {
                 self.warned_missing_helper = true;
@@ -119,11 +189,30 @@ impl HidVisibility {
             }
             return;
         }
+        // Запуск в отдельном потоке с таймаутом: горячий цикл не блокируется
+        // ни на время sudo, ни при его зависании.
+        let (tx, rx) = std::sync::mpsc::channel();
         let action = if want_bound { "bind" } else { "unbind" };
-        match std::process::Command::new("sudo")
-            .args(["-n", HELPER, action])
-            .output()
-        {
+        let spawned = std::thread::Builder::new()
+            .name("hid-visibility-helper".to_string())
+            .spawn(move || {
+                let result = run_helper(action);
+                let _ = tx.send(HelperOutcome { want_bound, result });
+            });
+        match spawned {
+            Ok(_) => {
+                self.pending = Some(rx);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "не удалось запустить поток помощника переключения интерфейса");
+            }
+        }
+    }
+
+    fn apply_outcome(&mut self, outcome: HelperOutcome) {
+        let want_bound = outcome.want_bound;
+        let action = if want_bound { "bind" } else { "unbind" };
+        match outcome.result {
             Ok(out) if out.status.success() => {
                 self.applied = Some(want_bound);
                 tracing::info!(
@@ -174,5 +263,60 @@ mod tests {
         assert!(desired_bound("native"));
         assert!(!desired_bound("xinput"));
         assert!(!desired_bound("switch-pro"));
+    }
+
+    #[test]
+    fn retry_due_gates_sysfs_scan() {
+        // Аудит 2026-12-10 (P1): скан sysfs не чаще раза в RETRY_INTERVAL,
+        // иначе при отсутствующем помощнике он повторяется каждый кадр.
+        let now = Instant::now();
+        assert!(retry_due(None, now));
+        assert!(!retry_due(Some(now), now));
+        assert!(!retry_due(Some(now - Duration::from_secs(1)), now));
+        assert!(retry_due(
+            Some(now - RETRY_INTERVAL - Duration::from_secs(1)),
+            now
+        ));
+    }
+
+    #[test]
+    fn sync_processes_pending_helper_outcome_without_blocking() {
+        // Готовый результат помощника применяется следующим sync без
+        // ожидания: applied выставляется из outcome, спавн не нужен.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut vis = HidVisibility {
+            pending: Some(rx),
+            ..HidVisibility::default()
+        };
+        let status = std::process::Command::new("true")
+            .status()
+            .expect("true exists on Linux");
+        tx.send(HelperOutcome {
+            want_bound: true,
+            result: Ok(std::process::Output {
+                status,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            }),
+        })
+        .expect("send outcome");
+        vis.sync("native");
+        assert_eq!(vis.applied, Some(true));
+        assert!(vis.pending.is_none());
+    }
+
+    #[test]
+    fn sync_throttles_before_scan() {
+        // Свежий last_scan: sync обязан вернуться до скана sysfs —
+        // last_scan не перезаписывается и помощник не спавнится.
+        let t = Instant::now();
+        let mut vis = HidVisibility {
+            last_scan: Some(t),
+            ..HidVisibility::default()
+        };
+        vis.sync("xinput");
+        assert_eq!(vis.last_scan, Some(t));
+        assert!(vis.pending.is_none());
+        assert!(!vis.warned_missing_helper);
     }
 }

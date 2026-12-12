@@ -10,6 +10,12 @@ use input_engine::combos::{ComboStep, Side};
 /// помещается в лимит IPC-запроса (256 КБ).
 pub const MAX_RECORDING_EVENTS: usize = 2048;
 
+/// Кап длительности записи (аудит этап 4): mute вывода в демоне сам
+/// продлевается каждые 2 с тика записи, поэтому без капа запись могла
+/// держать вывод заглушённым бессрочно. По истечении UI сам завершает
+/// запись как усечённую.
+pub const MAX_RECORDING_MS: u64 = 120_000;
+
 pub fn now_wall_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -58,6 +64,11 @@ impl MacroRecording {
     pub fn is_full(&self) -> bool {
         self.events.len() >= MAX_RECORDING_EVENTS
     }
+
+    /// Истёк ли кап длительности записи (elapsed_ms обновляет тик).
+    pub fn is_expired(&self) -> bool {
+        self.elapsed_ms >= MAX_RECORDING_MS
+    }
 }
 
 /// События → шаги комбо: паузы между событиями сохраняют тайминги
@@ -102,18 +113,30 @@ pub fn events_to_steps(events: &[InputEvent]) -> Vec<ComboStep> {
     steps
 }
 
+/// Порог первого снимка записи (совпадает с deadband демона в 256):
+/// стик в покое даёт шум ±сотни единиц, и без порога каждая запись
+/// начиналась бы с двух лишних Stick-шагов (-129, -129) — на живом
+/// железе именно такой мусорный префикс стоял в записанных макросах.
+const FIRST_SAMPLE_STICK_EPS: i32 = 256;
+
 /// Шаги аналога: только изменившиеся оси; первый снимок в нейтрали
 /// (стик в 0, 0) шага не даёт — иначе каждая запись начиналась бы
 /// с двух лишних Stick-шагов.
 fn push_analog_steps(sample: AnalogSample, prev: Option<AnalogSample>, steps: &mut Vec<ComboStep>) {
-    // Первый снимок в нейтрали (0, 0) шагов не даёт: иначе каждая
-    // запись начиналась бы с двух лишних Stick-шагов (P1).
+    // Первый снимок: только заметно отклонённые оси (шум покоя
+    // ±сотни единиц не шаг). Триггеры — выше покоя.
     let left_changed = match prev {
-        None => sample.lx != 0 || sample.ly != 0,
+        None => {
+            (sample.lx as i32).abs() > FIRST_SAMPLE_STICK_EPS
+                || (sample.ly as i32).abs() > FIRST_SAMPLE_STICK_EPS
+        }
         Some(p) => p.lx != sample.lx || p.ly != sample.ly,
     };
     let right_changed = match prev {
-        None => sample.rx != 0 || sample.ry != 0,
+        None => {
+            (sample.rx as i32).abs() > FIRST_SAMPLE_STICK_EPS
+                || (sample.ry as i32).abs() > FIRST_SAMPLE_STICK_EPS
+        }
         Some(p) => p.rx != sample.rx || p.ry != sample.ry,
     };
     let lt_changed = match prev {
@@ -281,6 +304,16 @@ mod tests {
     }
 
     #[test]
+    fn recording_expires_at_duration_cap() {
+        let mut rec = MacroRecording::new(0);
+        assert!(!rec.is_expired());
+        rec.elapsed_ms = MAX_RECORDING_MS - 1;
+        assert!(!rec.is_expired());
+        rec.elapsed_ms = MAX_RECORDING_MS;
+        assert!(rec.is_expired());
+    }
+
+    #[test]
     fn recent_lines_show_last_events_with_relative_time() {
         let events = vec![
             ev(1, 1000, "A", true),
@@ -351,6 +384,36 @@ mod tests {
                 ComboStep::Pause { ms: 50 },
                 ComboStep::ReleaseButton { code: "A".into() },
             ]
+        );
+    }
+
+    #[test]
+    fn first_sample_rest_noise_gives_no_stick_steps() {
+        // Живое железо: стик в покое даёт ±129 на первом снимке записи.
+        // Без порога каждая запись начиналась с мусорных Stick-шагов.
+        let steps = events_to_steps(&[
+            analog_ev(1, 1000, sample(-129, -129, -129, 128, 0, 0)),
+            ev(2, 1500, "A", true),
+            ev(3, 1600, "A", false),
+        ]);
+        assert_eq!(
+            steps,
+            vec![
+                ComboStep::Pause { ms: 500 },
+                ComboStep::PressButton { code: "A".into() },
+                ComboStep::Pause { ms: 100 },
+                ComboStep::ReleaseButton { code: "A".into() },
+            ]
+        );
+        // Заметно отклонённый стик в первом снимке шаг даёт.
+        let steps = events_to_steps(&[analog_ev(1, 1000, sample(5000, 0, 0, 0, 0, 0))]);
+        assert_eq!(
+            steps,
+            vec![ComboStep::Stick {
+                side: Side::Left,
+                x: 5000,
+                y: 0
+            }]
         );
     }
 

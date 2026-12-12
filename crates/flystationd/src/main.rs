@@ -3,22 +3,48 @@
 //! Захватывает физический hidraw (SDL/Steam его не видят), создаёт виртуальный пад,
 //! пересылает ввод и вибрацию. При переподключении устройства — автоматически
 //! переоткрывает. Остановка — Ctrl-C / SIGTERM (systemd).
+//!
+//! Реализация — Linux-only (evdev/uinput/udev, Unix-сокет IPC): на остальных
+//! ОС `main` завершается явной ошибкой (аудит 2026-12-10, этап 6; Windows —
+//! Фаза 9: ViGEm/HidHide/named pipes поверх тех же PAL-trait'ов).
 
+#[cfg(target_os = "linux")]
 mod device_op;
+#[cfg(target_os = "linux")]
 mod hid_visibility;
+#[cfg(target_os = "linux")]
 mod ipc;
 mod logging;
 
+#[cfg(target_os = "linux")]
 use crate::ipc::{IpcServer, SharedState};
+#[cfg(target_os = "linux")]
 use input_engine::engine::Engine;
+#[cfg(target_os = "linux")]
 use input_engine::profile::Profile;
+#[cfg(target_os = "linux")]
 use platform::{HotplugMonitor, OutputBackend, PhysicalMouse, VirtualKeyboard, VirtualMouse};
+#[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "linux")]
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 fn main() -> anyhow::Result<()> {
     let _guard = logging::init()?;
+    // Аудит 2026-12-10, этап 6: автономно на Windows не поддерживается —
+    // честная ошибка вместо притворной работы без сессий и IPC.
+    #[cfg(not(target_os = "linux"))]
+    anyhow::bail!(
+        "flystationd автономно поддерживается только на Linux (Windows — Фаза 9: ViGEm/HidHide/named pipes)"
+    );
+    #[cfg(target_os = "linux")]
+    run_daemon()
+}
+
+#[cfg(target_os = "linux")]
+fn run_daemon() -> anyhow::Result<()> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "flystationd starting");
 
     let _instance = flystation_ipc::SingleInstance::acquire()?;
@@ -78,12 +104,14 @@ fn main() -> anyhow::Result<()> {
 /// Путь к vendor-интерфейсу первого Flydigi V1: выбор по usage page
 /// 0xFFA0 (см. `flydigi_proto::discovery::vendor_device`), а не по номеру
 /// интерфейса.
+#[cfg(target_os = "linux")]
 fn find_vendor_path() -> Option<String> {
     let devices = flydigi_proto::discovery::list().ok()?;
     flydigi_proto::discovery::vendor_path(&devices)
 }
 
 /// Путь к hidraw Nintendo Switch Pro Controller (057e:2009).
+#[cfg(target_os = "linux")]
 fn find_switch_path() -> Option<String> {
     let devices = flydigi_proto::discovery::list().ok()?;
     flydigi_proto::discovery::switch_path(&devices)
@@ -94,13 +122,9 @@ fn find_xinput_path() -> Option<std::path::PathBuf> {
     platform::linux::find_xinput_path()
 }
 
-#[cfg(not(target_os = "linux"))]
-fn find_xinput_path() -> Option<std::path::PathBuf> {
-    None
-}
-
 /// Достаточно ли изменился аналог для записи нового снимка (deadband):
 /// стики > 256 i16 (~0.8% хода), триггеры > 4. Первый снимок — всегда.
+#[cfg(target_os = "linux")]
 fn analog_changed(
     prev: Option<flystation_ipc::AnalogSample>,
     cur: flystation_ipc::AnalogSample,
@@ -153,8 +177,13 @@ fn run_switch_session(
 
 /// Как бы сессия ни завершилась, IPC не должен показывать устаревшее
 /// «устройство подключено» и отдавать чужие device info / rumble.
+#[cfg(target_os = "linux")]
 fn clear_session_state(shared_state: &Arc<Mutex<SharedState>>) {
-    if let Ok(mut s) = shared_state.lock() {
+    let lock_result = shared_state.lock();
+    if let Err(e) = &lock_result {
+        tracing::error!(error = %e, "SharedState lock poisoned при завершении сессии");
+    }
+    if let Ok(mut s) = lock_result {
         s.device_connected = false;
         s.device_path = None;
         s.device_kind = String::new();
@@ -162,13 +191,26 @@ fn clear_session_state(shared_state: &Arc<Mutex<SharedState>>) {
         s.live_state = None;
         s.pending_rumble = None;
         if s.pending_device_op.is_some() || s.device_op_busy {
-            s.device_op_error =
-                Some("устройство отключено во время операции с конфигом".to_string());
+            let is_led = s
+                .pending_device_op
+                .as_ref()
+                .map(|o| o.is_led())
+                .unwrap_or(s.busy_device_op_is_led);
+            let msg = "устройство отключено во время операции с конфигом".to_string();
+            if is_led {
+                s.led_op_error = Some(msg);
+            } else {
+                s.device_cfg_error = Some(msg);
+            }
         }
         s.pending_device_op = None;
+        s.pending_device_op_queued_at = None;
         s.device_op_busy = false;
+        s.busy_device_op_is_led = true;
         s.led_summary = None;
         s.device_summary = None;
+        s.led_blob = None;
+        s.device_blob = None;
         // Отключение устройства снимает mute вывода (защита от залипания).
         s.output_mute_until_ms = None;
         s.frames_hz = 0;
@@ -244,14 +286,21 @@ fn run_session_inner(
     let mut last_live: Option<Instant> = None;
     let mut last_frame: Option<Instant> = None;
     let mut ipc_rumble_until: Option<Instant> = None;
+    // Хост-опрос (SetPollingRate): целевая частота обработки потока.
+    // 0 — авто: каждый репорт как раньше. Иначе цикл пейсится сном
+    // до периода и дренирует очередь, обрабатывая только последний
+    // входной репорт периода (промежуточные — в журнал макросов не
+    // попадают: это осознанный компромисс низкой частоты).
+    let mut poll_rate_hz: u16 = 0;
+    let mut poll_last_cfg: Option<Instant> = None;
+    let mut next_poll_at: Option<Instant> = None;
     // Запись макросов: переходы кнопок — в кольцевой буфер IPC;
     // mute вывода читается из SharedState с частотой live-монитора.
     let mut prev_buttons = flydigi_proto::state::Buttons::empty();
     let mut muted = false;
     let mut was_muted = false;
     // Запись аналога (стики/триггеры) во время mute: прореживание по
-    // времени (~50 Гц) и deadband, чтобы не flood-ить буфер на 1000 Гц.
-    const ANALOG_INTERVAL: Duration = Duration::from_millis(20);
+    // времени (~50 Гц) и deadband — см. record_macro_input.
     let mut last_analog: Option<Instant> = None;
     let mut prev_analog: Option<flystation_ipc::AnalogSample> = None;
     // Единый арбитр вибрации: FF/IPC/комбо микшируются, стоп одного
@@ -260,6 +309,23 @@ fn run_session_inner(
     // Операция с конфигом устройства — пошаговая машина состояний:
     // ввод продолжает идти между пакетами конфига (аудит P3).
     let mut device_op: Option<device_op::DeviceOpRunner> = None;
+    // Аудит 2026-12-10 (этап 2): незавершённая запись прошлой сессии
+    // (журнал намерения) — сначала аварийный откат к бэкапу, потом очередь.
+    if let Some(op) = device_op::recovery_op() {
+        tracing::warn!(
+            "обнаружена незавершённая запись конфига (журнал намерения), откат к бэкапу"
+        );
+        let is_led = op.is_led();
+        device_op = Some(device_op::DeviceOpRunner::new(op, Instant::now()));
+        if let Ok(mut s) = shared_state.lock() {
+            s.device_op_busy = true;
+            s.busy_device_op_is_led = is_led;
+        }
+    }
+    // Модель V1: до ответа 0xEC ведём себя как с Vader 4 Pro (прежнее
+    // поведение). Ответ info уточняет карту кнопок, масштабы сенсоров и
+    // доступность записи конфига.
+    let mut v1_model = flydigi_proto::v1::V1Model::Vader4Pro;
     let mut buf = [0u8; 64];
     while !shutdown.load(Ordering::SeqCst) {
         if let Some(batch) =
@@ -267,20 +333,7 @@ fn run_session_inner(
         {
             // Горячая замена обязана дослать release всего, что держал
             // старый профиль, иначе клавиши/кнопки залипнут (аудит P1).
-            if let Some(kb) = keyboard.as_mut() {
-                for ev in &batch.key_events {
-                    if let Err(e) = kb.send_key(&ev.code, ev.pressed) {
-                        tracing::warn!(error = %e, code = %ev.code, "release при смене профиля не отправлен");
-                    }
-                }
-            }
-            if let Some(mouse) = mouse.as_mut() {
-                for ev in &batch.mouse_events {
-                    if let Err(e) = mouse.send_button(&ev.button, ev.pressed) {
-                        tracing::warn!(error = %e, button = %ev.button, "release мыши при смене профиля не отправлен");
-                    }
-                }
-            }
+            send_release_batch(&batch, &mut keyboard, &mut mouse, false);
         }
         sync_output_pad(
             &backend,
@@ -300,76 +353,100 @@ fn run_session_inner(
         // сессия; второй процесс в устройство не пишет.
         if device_op.is_none() {
             let queued = shared_state.lock().ok().and_then(|mut s| {
+                // TTL: протухшую в очереди операцию не выполняем (этап 2).
+                ipc::expire_pending_device_op(&mut s, Instant::now());
                 if s.device_op_busy {
                     return None;
                 }
                 let op = s.pending_device_op.take()?;
+                s.pending_device_op_queued_at = None;
                 s.device_op_busy = true;
-                s.device_op_error = None;
+                s.busy_device_op_is_led = op.is_led();
+                if op.is_led() {
+                    s.led_op_error = None;
+                } else {
+                    s.device_cfg_error = None;
+                }
                 Some(op)
             });
             if let Some(op) = queued {
                 device_op = Some(device_op::DeviceOpRunner::new(op, Instant::now()));
             }
         }
-        let n = hid.read_timeout(&mut buf, 5)?;
-        if n > 0 {
+        // Пейсинг хост-опроса: раз в 100 мс перечитываем целевую
+        // частоту из SharedState; при заданной частоте спим до
+        // следующего периода, чтобы не крутить горячий цикл впустую.
+        if poll_last_cfg
+            .map(|t| t.elapsed() >= Duration::from_millis(100))
+            .unwrap_or(true)
+        {
+            poll_last_cfg = Some(Instant::now());
+            if let Ok(s) = shared_state.lock() {
+                if s.polling_rate_hz != poll_rate_hz {
+                    poll_rate_hz = s.polling_rate_hz;
+                    next_poll_at = None;
+                    tracing::info!(
+                        polling_rate_hz = poll_rate_hz,
+                        "частота хост-опроса изменена"
+                    );
+                }
+            }
+        }
+        let throttled = poll_rate_hz > 0 && poll_rate_hz < 1000;
+        let poll_interval = if poll_rate_hz == 0 {
+            Duration::ZERO
+        } else {
+            Duration::from_micros(1_000_000 / u64::from(poll_rate_hz))
+        };
+        let iter_start = Instant::now();
+        if throttled {
+            if let Some(next) = next_poll_at {
+                if next > iter_start {
+                    std::thread::sleep(next - iter_start);
+                }
+            }
+            next_poll_at = Some(iter_start + poll_interval);
+        }
+        // Чтение: в авто — один репорт (как раньше); при прореживании
+        // — дренируем очередь периода и берём только последний
+        // входной репорт (+ info-ответ). Пакеты конфига/ACK идут
+        // раннеру все, без пропусков.
+        let mut pending_state: Option<flydigi_proto::state::DeviceState> = None;
+        let mut info_report: Option<([u8; 64], usize)> = None;
+        let mut got_any = false;
+        loop {
+            let n = hid.read_timeout(&mut buf, if got_any || throttled { 0 } else { 5 })?;
+            if n == 0 {
+                break;
+            }
+            got_any = true;
             last_input = Instant::now();
-            // Пакеты конфига/ACK кормим раннеру; входные репорты ниже
-            // продолжают идти в виртуальный пад даже во время операции.
             if let Some(runner) = device_op.as_mut() {
                 runner.feed(&buf[..n]);
             }
-            if let Some(mut s) = flydigi_proto::v1::parse_input(&buf[..n]) {
+            if let Some(parsed) = flydigi_proto::v1::parse_input_model(&buf[..n], v1_model) {
+                pending_state = Some(parsed);
+            } else if flydigi_proto::v1::is_info_response(&buf[..n]) {
+                info_report = Some((buf, n));
+            }
+            if !throttled {
+                break;
+            }
+        }
+        if got_any {
+            if let Some(mut s) = pending_state {
                 s.timestamp_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0);
-                // Переходы кнопок — в буфер записи макросов. Замок и
-                // аллокации только на изменениях, не каждый кадр.
-                let changed = s.buttons ^ prev_buttons;
-                if !changed.is_empty() {
-                    prev_buttons = s.buttons;
-                    if let Ok(mut shared) = shared_state.lock() {
-                        for (name, flag) in input_engine::engine::ALL_BUTTONS {
-                            if changed.contains(flag) {
-                                crate::ipc::push_input_event(
-                                    &mut shared,
-                                    s.timestamp_ms,
-                                    name,
-                                    s.buttons.contains(flag),
-                                );
-                            }
-                        }
-                    }
-                }
-                // Запись аналога во время mute: ~50 Гц + deadband.
-                if muted {
-                    let now_inst = Instant::now();
-                    if last_analog
-                        .map(|t| now_inst.duration_since(t) >= ANALOG_INTERVAL)
-                        .unwrap_or(true)
-                    {
-                        last_analog = Some(now_inst);
-                        let sample = flystation_ipc::AnalogSample {
-                            lx: s.lx,
-                            ly: s.ly,
-                            rx: s.rx,
-                            ry: s.ry,
-                            lt: s.lt,
-                            rt: s.rt,
-                        };
-                        if analog_changed(prev_analog, sample) {
-                            prev_analog = Some(sample);
-                            if let Ok(mut shared) = shared_state.lock() {
-                                crate::ipc::push_analog_event(&mut shared, s.timestamp_ms, sample);
-                            }
-                        }
-                    }
-                } else {
-                    prev_analog = None;
-                    last_analog = None;
-                }
+                record_macro_input(
+                    shared_state,
+                    &s,
+                    &mut prev_buttons,
+                    muted,
+                    &mut last_analog,
+                    &mut prev_analog,
+                );
                 if let Some(pm) = physical_mouse.as_mut() {
                     match pm.poll_delta() {
                         Ok((dx, dy)) if (dx, dy) != (0, 0) => {
@@ -394,36 +471,19 @@ fn run_session_inner(
                     .unwrap_or(true)
                 {
                     last_live = Some(Instant::now());
-                    if let Ok(mut shared) = shared_state.lock() {
-                        muted =
-                            crate::ipc::mute_active(shared.output_mute_until_ms, s.timestamp_ms);
-                        shared.live_state = Some(flystation_ipc::LiveState {
-                            buttons: input_engine::engine::ALL_BUTTONS
-                                .iter()
-                                .filter(|(_, flag)| s.buttons.contains(*flag))
-                                .map(|(name, _)| name.to_string())
-                                .collect(),
-                            hat: format!("{:?}", s.hat),
-                            lx: s.lx,
-                            ly: s.ly,
-                            rx: s.rx,
-                            ry: s.ry,
-                            lt: s.lt,
-                            rt: s.rt,
-                            gyro: s.gyro,
-                            accel: s.accel,
-                            battery: s.battery,
-                            active_layer: out.active_layer.clone(),
-                            timestamp_ms: s.timestamp_ms,
-                            radial_menu: out.radial_menu.as_ref().map(|snap| {
-                                flystation_ipc::RadialLive {
-                                    name: snap.name.clone(),
-                                    labels: snap.labels.clone(),
-                                    selected: snap.selected,
-                                }
+                    muted = publish_live_state(
+                        shared_state,
+                        &s,
+                        &out.active_layer,
+                        muted,
+                        out.radial_menu
+                            .as_ref()
+                            .map(|snap| flystation_ipc::RadialLive {
+                                name: snap.name.clone(),
+                                labels: snap.labels.clone(),
+                                selected: snap.selected,
                             }),
-                        });
-                    }
+                    );
                 }
                 if muted && !was_muted {
                     // Начало mute (запись макроса): отпускаем всё зажатое
@@ -486,8 +546,17 @@ fn run_session_inner(
                     }
                 }
                 metrics.observe(last_input.elapsed());
-            } else if flydigi_proto::v1::is_info_response(&buf[..n]) {
-                let i = flydigi_proto::v1::parse_device_info(&buf[..n]);
+            } else if let Some((info_buf, info_len)) = info_report {
+                let i = flydigi_proto::v1::parse_device_info(&info_buf[..info_len]);
+                let model = flydigi_proto::v1::V1Model::from_device_type(i.device_type);
+                if model != v1_model {
+                    tracing::info!(
+                        device_type = i.device_type,
+                        model = model.name(),
+                        "модель V1 определена; кнопки/сенсоры переключены"
+                    );
+                    v1_model = model;
+                }
                 if let Ok(mut shared) = shared_state.lock() {
                     shared.device_info = Some(flystation_ipc::DeviceInfo {
                         device_type: i.device_type as u16,
@@ -500,30 +569,39 @@ fn run_session_inner(
                     });
                 }
             }
-        } else if last_input.elapsed() > STALL_TIMEOUT {
+        } else if !got_any && last_input.elapsed() > STALL_TIMEOUT {
             anyhow::bail!("поток ввода завис: нет входных репортов дольше {STALL_TIMEOUT:?}");
         }
         // Шаг операции с конфигом: отправка пакетов/проверка дедлайнов.
         if let Some(runner) = device_op.as_mut() {
             if let Some(result) = runner.tick(&mut hid, Instant::now()) {
                 let is_led = runner.is_led();
+                let read_blob = runner.read_blob().map(|b| b.to_vec());
                 device_op = None;
                 if let Ok(mut s) = shared_state.lock() {
                     s.device_op_busy = false;
+                    s.busy_device_op_is_led = true;
                     match result {
                         Ok(summary) => {
                             if is_led {
                                 s.led_summary = Some(summary);
+                                if let Some(blob) = read_blob {
+                                    s.led_blob = Some(blob);
+                                }
                             } else {
                                 s.device_summary = Some(summary);
+                                if let Some(blob) = read_blob {
+                                    s.device_blob = Some(blob);
+                                }
                             }
                         }
                         Err(e) => {
                             tracing::warn!(error = %e, "операция с конфигом устройства не удалась");
-                            s.device_op_error = Some(e);
                             if is_led {
+                                s.led_op_error = Some(e);
                                 s.led_summary = None;
                             } else {
+                                s.device_cfg_error = Some(e);
                                 s.device_summary = None;
                             }
                         }
@@ -531,39 +609,8 @@ fn run_session_inner(
                 }
             }
         }
-        // IPC-rumble от CLI/UI: ставим в микшер с дедлайном; стоп по
-        // истечении срока делает микшер, а не отдельный пакет.
-        let pending_rumble = shared_state
-            .lock()
-            .ok()
-            .and_then(|s| s.pending_rumble.clone());
-        match pending_rumble {
-            Some(req) if Instant::now() >= req.until => {
-                if let Ok(mut s) = shared_state.lock() {
-                    if s.pending_rumble.as_ref().map(|r| r.until) == Some(req.until) {
-                        s.pending_rumble = None;
-                    }
-                }
-                ipc_rumble_until = None;
-            }
-            Some(req) => {
-                if ipc_rumble_until != Some(req.until) {
-                    mixer.set_ipc(
-                        platform::RumbleCommand {
-                            left: (req.left as u16) << 8,
-                            right: (req.right as u16) << 8,
-                            left_trigger: (req.left_trigger as u16) << 8,
-                            right_trigger: (req.right_trigger as u16) << 8,
-                        },
-                        req.until,
-                    );
-                    ipc_rumble_until = Some(req.until);
-                }
-            }
-            None => {
-                ipc_rumble_until = None;
-            }
-        }
+        // IPC-rumble от CLI/UI: общий помощник для всех трёх сессий.
+        poll_ipc_rumble(shared_state, &mut mixer, &mut ipc_rumble_until);
         if let Some(cmd) = pad
             .as_mut()
             .and_then(|p| p.poll_ff().transpose())
@@ -573,29 +620,26 @@ fn run_session_inner(
         }
         mixer.set_level(engine.profile().rumble_level);
         if let Some(cmd) = mixer.poll(Instant::now()) {
+            // У Apex 4 / Vader 3 Pro моторов триггеров нет: байты LT/RT
+            // V1-команды для них не отправляем (нули вместо значений).
+            let (lt, rt) = if v1_model.has_trigger_rumble() {
+                (
+                    (cmd.left_trigger >> 8) as u8,
+                    (cmd.right_trigger >> 8) as u8,
+                )
+            } else {
+                (0, 0)
+            };
             hid.write(&flydigi_proto::v1::rumble_packet(
                 (cmd.left >> 8) as u8,
                 (cmd.right >> 8) as u8,
-                (cmd.left_trigger >> 8) as u8,
-                (cmd.right_trigger >> 8) as u8,
+                lt,
+                rt,
             ))?;
         }
         if last_metrics.elapsed() >= METRICS_INTERVAL {
             last_metrics = Instant::now();
-            let (hz, p50, p95, max) = metrics.snapshot_and_reset();
-            tracing::info!(
-                frames_hz = hz,
-                p50_us = p50,
-                p95_us = p95,
-                max_us = max,
-                "латентность: read→send"
-            );
-            if let Ok(mut s) = shared_state.lock() {
-                s.frames_hz = hz;
-                s.latency_p50_us = p50;
-                s.latency_p95_us = p95;
-                s.latency_max_us = max;
-            }
+            publish_metrics(shared_state, &mut metrics);
         }
     }
     Ok(())
@@ -801,6 +845,10 @@ fn run_switch_session_inner(
         s.device_info = None;
         s.led_summary = None;
         s.device_summary = None;
+        s.led_blob = None;
+        s.device_blob = None;
+        s.led_op_error = None;
+        s.device_cfg_error = None;
     }
     let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
     let (left_cal, right_cal, mut counter) = switch_init(&mut hid);
@@ -1026,6 +1074,10 @@ fn run_xinput_session_inner(
         s.device_info = None;
         s.led_summary = None;
         s.device_summary = None;
+        s.led_blob = None;
+        s.device_blob = None;
+        s.led_op_error = None;
+        s.device_cfg_error = None;
     }
     let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
     tracing::info!(profile = %engine.profile().name, path = %path.display(), "XInput passthrough активен (evdev grab + виртуальный пад)");
@@ -1038,6 +1090,11 @@ fn run_xinput_session_inner(
     let mut last_frame: Option<Instant> = None;
     let mut last_device_check = Instant::now();
     let mut ipc_rumble_until: Option<Instant> = None;
+    // Хост-опрос (SetPollingRate): при заданной частоте цикл пейсится
+    // сном до периода, evdev дренируется poll_timeout(0) в состояние.
+    let mut poll_rate_hz: u16 = 0;
+    let mut poll_last_cfg: Option<Instant> = None;
+    let mut next_poll_at: Option<Instant> = None;
     let mut prev_buttons = flydigi_proto::state::Buttons::empty();
     let mut muted = false;
     let mut was_muted = false;
@@ -1062,7 +1119,36 @@ fn run_xinput_session_inner(
             &engine.profile().output_device,
         ));
         reject_pending_device_op(shared_state, "XInput");
-        xpad.poll_timeout(5)
+        // Пейсинг хост-опроса (как в V1-сессии): частота из SharedState
+        // раз в 100 мс, сон до следующего периода при заданной частоте.
+        if poll_last_cfg
+            .map(|t| t.elapsed() >= Duration::from_millis(100))
+            .unwrap_or(true)
+        {
+            poll_last_cfg = Some(Instant::now());
+            if let Ok(s) = shared_state.lock() {
+                if s.polling_rate_hz != poll_rate_hz {
+                    poll_rate_hz = s.polling_rate_hz;
+                    next_poll_at = None;
+                    tracing::info!(
+                        polling_rate_hz = poll_rate_hz,
+                        "частота хост-опроса изменена"
+                    );
+                }
+            }
+        }
+        let throttled = poll_rate_hz > 0 && poll_rate_hz < 1000;
+        if throttled {
+            let interval = Duration::from_micros(1_000_000 / u64::from(poll_rate_hz));
+            let now = Instant::now();
+            if let Some(next) = next_poll_at {
+                if next > now {
+                    std::thread::sleep(next - now);
+                }
+            }
+            next_poll_at = Some(now + interval);
+        }
+        xpad.poll_timeout(if throttled { 0 } else { 5 })
             .map_err(|e| anyhow::anyhow!("чтение XInput {}: {e}", path.display()))?;
         let frame_start = Instant::now();
         if last_device_check.elapsed() >= DEVICE_CHECK_INTERVAL {
@@ -1193,6 +1279,7 @@ fn run_xinput_session_inner(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn now_wall_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1200,6 +1287,7 @@ fn now_wall_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(target_os = "linux")]
 fn send_release_batch(
     batch: &input_engine::engine::ReleaseBatch,
     keyboard: &mut Option<Box<dyn VirtualKeyboard>>,
@@ -1224,15 +1312,23 @@ fn send_release_batch(
     }
 }
 
+#[cfg(target_os = "linux")]
 fn reject_pending_device_op(shared_state: &Arc<Mutex<SharedState>>, mode: &str) {
     if let Ok(mut s) = shared_state.lock() {
-        if s.pending_device_op.take().is_some() {
+        if let Some(op) = s.pending_device_op.take() {
+            s.pending_device_op_queued_at = None;
             s.device_op_busy = false;
-            s.device_op_error = Some(format!("операции с конфигом и LED недоступны для {mode}"));
+            let msg = format!("операции с конфигом и LED недоступны для {mode}");
+            if op.is_led() {
+                s.led_op_error = Some(msg);
+            } else {
+                s.device_cfg_error = Some(msg);
+            }
         }
     }
 }
 
+#[cfg(target_os = "linux")]
 fn record_macro_input(
     shared_state: &Arc<Mutex<SharedState>>,
     s: &flydigi_proto::state::DeviceState,
@@ -1286,6 +1382,7 @@ fn record_macro_input(
     }
 }
 
+#[cfg(target_os = "linux")]
 fn publish_live_state(
     shared_state: &Arc<Mutex<SharedState>>,
     s: &flydigi_proto::state::DeviceState,
@@ -1301,7 +1398,7 @@ fn publish_live_state(
                 .filter(|(_, flag)| s.buttons.contains(*flag))
                 .map(|(name, _)| name.to_string())
                 .collect(),
-            hat: format!("{:?}", s.hat),
+            hat: s.hat.to_string(),
             lx: s.lx,
             ly: s.ly,
             rx: s.rx,
@@ -1321,6 +1418,7 @@ fn publish_live_state(
     }
 }
 
+#[cfg(target_os = "linux")]
 fn handle_slot_request(shared_state: &Arc<Mutex<SharedState>>, slot: usize) {
     match crate::ipc::load_slot_profile(slot) {
         Some(p) => {
@@ -1354,6 +1452,7 @@ fn handle_slot_request(shared_state: &Arc<Mutex<SharedState>>, slot: usize) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn poll_ipc_rumble(
     shared_state: &Arc<Mutex<SharedState>>,
     mixer: &mut platform::RumbleMixer,
@@ -1392,6 +1491,7 @@ fn poll_ipc_rumble(
     }
 }
 
+#[cfg(target_os = "linux")]
 fn publish_metrics(
     shared_state: &Arc<Mutex<SharedState>>,
     metrics: &mut platform::linux::LatencyMetrics,
@@ -1539,31 +1639,4 @@ fn apply_pending_profile(
             None
         }
     }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn run_session(
-    _path: &str,
-    _shutdown: &AtomicBool,
-    _shared_state: &Arc<Mutex<SharedState>>,
-) -> anyhow::Result<()> {
-    anyhow::bail!("демон пока реализован только для Linux")
-}
-
-#[cfg(not(target_os = "linux"))]
-fn run_switch_session(
-    _path: &str,
-    _shutdown: &AtomicBool,
-    _shared_state: &Arc<Mutex<SharedState>>,
-) -> anyhow::Result<()> {
-    anyhow::bail!("демон пока реализован только для Linux")
-}
-
-#[cfg(not(target_os = "linux"))]
-fn run_xinput_session(
-    _path: &std::path::Path,
-    _shutdown: &AtomicBool,
-    _shared_state: &Arc<Mutex<SharedState>>,
-) -> anyhow::Result<()> {
-    anyhow::bail!("демон пока реализован только для Linux")
 }

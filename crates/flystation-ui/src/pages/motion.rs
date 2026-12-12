@@ -1,5 +1,6 @@
 //! Панель «Gyro и мышь» в маппинге (UI 2.0): essentials движения —
-//! gyro, stick→mouse, mouse→stick. Логика и диапазоны прежние;
+//! gyro и mouse→stick. Stick→мышь живёт в редакторе стика
+//! (панель «Аналог»), для каждого стика отдельно. Логика прежняя;
 //! применение идёт через глобальную кнопку «Применить» (черновик).
 //! Числа у слайдеров можно вбить вручную (клик по числу → Enter).
 
@@ -20,18 +21,14 @@ pub enum MotionMessage {
     GyroSensitivityY(f32),
     GyroDeadzone(f32),
     GyroSmoothing(f32),
-    StickMouseEnabled(bool),
-    StickMouseInvertX(bool),
-    StickMouseInvertY(bool),
-    StickMouseSensitivityX(f32),
-    StickMouseSensitivityY(f32),
-    StickMouseDeadzone(f32),
     MouseStickEnabled(bool),
     MouseStickInvertX(bool),
     MouseStickInvertY(bool),
     MouseStickSensitivity(String),
     MouseStickDecay(String),
     ResetVader4Pro,
+    /// Отпускание слайдера: коммит transient-серии одним шагом undo.
+    SliderReleased,
     /// Ручной ввод числа (слайдеры): клик по числу открывает поле,
     /// Enter применяет.
     NumberEditStarted(NumberTarget),
@@ -74,7 +71,9 @@ pub fn view<'a>(
                 m.gyro.sensitivity_x,
                 MotionMessage::GyroSensitivityX
             )
-            .step(0.1_f32),
+            .style(theme::slider_style)
+            .step(0.1_f32)
+            .on_release(MotionMessage::SliderReleased),
             nf(
                 NumberTarget::GyroSensX,
                 format!("{:.1}", m.gyro.sensitivity_x),
@@ -89,7 +88,9 @@ pub fn view<'a>(
                 m.gyro.sensitivity_y,
                 MotionMessage::GyroSensitivityY
             )
-            .step(0.1_f32),
+            .style(theme::slider_style)
+            .step(0.1_f32)
+            .on_release(MotionMessage::SliderReleased),
             nf(
                 NumberTarget::GyroSensY,
                 format!("{:.1}", m.gyro.sensitivity_y),
@@ -100,7 +101,9 @@ pub fn view<'a>(
         row![
             text(format!("Мёртвая зона: {:.1} °/с", m.gyro.deadzone_dps)),
             iced::widget::slider(0.0..=20.0, m.gyro.deadzone_dps, MotionMessage::GyroDeadzone)
-                .step(0.5_f32),
+                .style(theme::slider_style)
+                .step(0.5_f32)
+                .on_release(MotionMessage::SliderReleased),
             nf(
                 NumberTarget::GyroDeadzone,
                 format!("{:.1}", m.gyro.deadzone_dps),
@@ -111,68 +114,12 @@ pub fn view<'a>(
         row![
             text(format!("Сглаживание: {:.2}", m.gyro.smoothing)),
             iced::widget::slider(0.0..=0.95, m.gyro.smoothing, MotionMessage::GyroSmoothing)
-                .step(0.05_f32),
+                .style(theme::slider_style)
+                .step(0.05_f32)
+                .on_release(MotionMessage::SliderReleased),
             nf(
                 NumberTarget::GyroSmoothing,
                 format!("{:.2}", m.gyro.smoothing),
-                number_edit,
-            ),
-        ]
-        .spacing(8),
-        text("Stick в мышь").size(14),
-        checkbox("Stick в мышь включён", m.stick_to_mouse.enabled)
-            .on_toggle(MotionMessage::StickMouseEnabled),
-        checkbox("Инверсия X", m.stick_to_mouse.invert_x)
-            .on_toggle(MotionMessage::StickMouseInvertX),
-        checkbox("Инверсия Y", m.stick_to_mouse.invert_y)
-            .on_toggle(MotionMessage::StickMouseInvertY),
-        row![
-            text(format!(
-                "Чувствительность X: {:.0}",
-                m.stick_to_mouse.sensitivity_x
-            )),
-            iced::widget::slider(
-                0.0..=5000.0,
-                m.stick_to_mouse.sensitivity_x,
-                MotionMessage::StickMouseSensitivityX
-            )
-            .step(50.0_f32),
-            nf(
-                NumberTarget::StickMouseSensX,
-                format!("{:.0}", m.stick_to_mouse.sensitivity_x),
-                number_edit,
-            ),
-        ]
-        .spacing(8),
-        row![
-            text(format!(
-                "Чувствительность Y: {:.0}",
-                m.stick_to_mouse.sensitivity_y
-            )),
-            iced::widget::slider(
-                0.0..=5000.0,
-                m.stick_to_mouse.sensitivity_y,
-                MotionMessage::StickMouseSensitivityY
-            )
-            .step(50.0_f32),
-            nf(
-                NumberTarget::StickMouseSensY,
-                format!("{:.0}", m.stick_to_mouse.sensitivity_y),
-                number_edit,
-            ),
-        ]
-        .spacing(8),
-        row![
-            text(format!("Мёртвая зона: {:.2}", m.stick_to_mouse.deadzone)),
-            iced::widget::slider(
-                0.0..=0.9,
-                m.stick_to_mouse.deadzone,
-                MotionMessage::StickMouseDeadzone
-            )
-            .step(0.05_f32),
-            nf(
-                NumberTarget::StickMouseDeadzone,
-                format!("{:.2}", m.stick_to_mouse.deadzone),
                 number_edit,
             ),
         ]
@@ -187,12 +134,15 @@ pub fn view<'a>(
         row![
             text("Чувствительность:"),
             text_input("0.005", mouse_sensitivity_text)
+                .style(theme::text_input_style)
                 .on_input(MotionMessage::MouseStickSensitivity),
         ]
         .spacing(8),
         row![
             text("Возврат к центру, мс:"),
-            text_input("300", decay_text).on_input(MotionMessage::MouseStickDecay),
+            text_input("300", decay_text)
+                .style(theme::text_input_style)
+                .on_input(MotionMessage::MouseStickDecay),
         ]
         .spacing(8),
         row![

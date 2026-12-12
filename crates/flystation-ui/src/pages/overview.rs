@@ -30,7 +30,9 @@ pub fn view<'a>(pad: Element<'a, Message>, profiles: Element<'a, Message>) -> El
     let profiles_card = container(
         column![
             text("Профили").size(15),
-            scrollable(profiles).height(Length::Fill),
+            scrollable(profiles)
+                .style(theme::scrollable_style)
+                .height(Length::Fill),
         ]
         .spacing(10)
         .height(Length::Fill),

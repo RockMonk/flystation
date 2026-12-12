@@ -56,6 +56,8 @@ pub enum CombosMessage {
     CancelButtonCapture,
     /// Ручной ввод числа (повторы/пауза/вибрация): клик по числу
     /// открывает поле, Enter применяет.
+    /// Отпускание слайдера: коммит transient-серии одним шагом undo.
+    SliderReleased,
     NumberEditStarted(NumberTarget),
     NumberTextChanged(String),
     NumberSubmitted,
@@ -388,6 +390,7 @@ fn step_target_picker<'a>(
             Some(
                 row![
                     text_input("KEY_A", target)
+                        .style(theme::text_input_style)
                         .on_input(move |s| CombosMessage::StepTargetChanged(idx, j, s))
                         .width(iced::Length::Fixed(110.0)),
                     button(
@@ -450,6 +453,7 @@ fn combo_editor<'a>(
         row![
             text("Имя:"),
             text_input("combo-name", &combo.name)
+                .style(theme::text_input_style)
                 .on_input(move |s| CombosMessage::NameChanged(idx, s)),
         ]
         .spacing(8),
@@ -458,7 +462,9 @@ fn combo_editor<'a>(
             slider(0.0..=100.0, (combo.repeat as f32).min(100.0), move |v| {
                 CombosMessage::RepeatChanged(idx, v as u32)
             })
-            .step(1.0_f32),
+            .style(theme::slider_style)
+            .step(1.0_f32)
+            .on_release(CombosMessage::SliderReleased),
             nf(
                 NumberTarget::ComboRepeat(idx),
                 combo.repeat.to_string(),
@@ -479,7 +485,9 @@ fn combo_editor<'a>(
                 slider(0.0..=10000.0, (num as f32).min(10000.0), move |v| {
                     CombosMessage::StepNumberChanged(idx, j, v as u64)
                 })
-                .step(50.0_f32),
+                .style(theme::slider_style)
+                .step(50.0_f32)
+                .on_release(CombosMessage::SliderReleased),
             );
             r = r.push(nf(
                 NumberTarget::ComboStep(idx, j),

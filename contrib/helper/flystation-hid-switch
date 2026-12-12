@@ -1,9 +1,14 @@
 #!/bin/sh
 # FlyStation: вернуть/скрыть игровой HID-интерфейс Flydigi (iface 0).
-# Использование: flystation-hid-switch bind|unbind
+# Использование:
+#   flystation-hid-switch bind
+#   flystation-hid-switch unbind
+#   flystation-hid-switch unbind-one <0003:VID:PID.XXXX>
 # bind   — привязать игровой интерфейс к hid-generic (родной режим:
 #          игры снова видят физический геймпад как DirectInput).
 # unbind — отвязать его обратно (виртуальные режимы: без двойного ввода).
+# unbind-one — только указанный udev-событием интерфейс (вызывается из
+#          contrib/udev/70-flystation.rules, без shell-обёртки).
 # Трогает только устройства Flydigi 04b4:2412 и 37d7:* с HID_PHYS
 # .../input0. Vendor-интерфейс (.../input2, hidraw демона) не трогает.
 # Идемпотентно: если интерфейс уже в нужном состоянии — ничего не делает.
@@ -11,19 +16,55 @@
 # sudo -n по правилу из contrib/sudoers.d/flystation-hid.
 set -eu
 
+usage() {
+    echo "usage: $0 bind|unbind|unbind-one <hid-device>" >&2
+    exit 2
+}
+
 action="${1:-}"
 case "$action" in
     bind|unbind) ;;
-    *) echo "usage: $0 bind|unbind" >&2; exit 2 ;;
+    unbind-one) [ "$#" -eq 2 ] || usage ;;
+    *) usage ;;
 esac
+
+# Игровой интерфейс: HID_PHYS заканчивается на /input0 (js/event),
+# а не vendor-интерфейс демона (/input2) и не мышь (/input1).
+is_game_interface() {
+    dev="$1"
+    [ -e "$dev/uevent" ] || return 1
+    phys="$(sed -n 's/^HID_PHYS=//p' "$dev/uevent" | head -n 1)"
+    case "$phys" in
+        */input0) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+unbind_one() {
+    dev="$1"
+    is_game_interface "$dev" || return 0
+    [ -e "$dev/driver" ] || return 0
+    driver="$(basename "$(readlink "$dev/driver")")"
+    [ "$driver" = "hid-generic" ] || return 0
+    name="$(basename "$dev")"
+    echo "$name" > /sys/bus/hid/drivers/hid-generic/unbind
+    echo "$name: игровой интерфейс отвязан от hid-generic"
+}
+
+if [ "$action" = "unbind-one" ]; then
+    name="$2"
+    # Только устройства, которые демон реально умеет открыть.
+    case "$name" in
+        0003:04B4:2412.*|0003:37D7:*) ;;
+        *) echo "unsupported hid device: $name" >&2; exit 2 ;;
+    esac
+    unbind_one "/sys/bus/hid/devices/$name"
+    exit 0
+fi
 
 for dev in /sys/bus/hid/devices/0003:04B4:2412.* /sys/bus/hid/devices/0003:37D7:*; do
     [ -e "$dev/uevent" ] || continue
-    phys="$(sed -n 's/^HID_PHYS=//p' "$dev/uevent" | head -n 1)"
-    case "$phys" in
-        */input0) ;;
-        *) continue ;;
-    esac
+    is_game_interface "$dev" || continue
     name="$(basename "$dev")"
     if [ -e "$dev/driver" ]; then
         driver="$(basename "$(readlink "$dev/driver")")"

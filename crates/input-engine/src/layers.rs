@@ -83,6 +83,7 @@ fn validate_button_chord(buttons: &[String]) -> Result<Buttons, String> {
 /// Шорткат: одновременное нажатие 2–4 кнопок вызывает именованное действие.
 /// В движке действием может быть, например, переключение слота профиля.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Shortcut {
     pub buttons: Vec<String>,
     pub action: String,
@@ -93,6 +94,19 @@ impl Shortcut {
         validate_button_chord(&self.buttons)?;
         if self.action.trim().is_empty() {
             return Err("пустое действие шортката".into());
+        }
+        // Аудит 2026-12-10: `slot:N` вне 1..=4 раньше проходил валидацию
+        // и движок выдавал slot_request=Some(99) в никуда.
+        if let Some(n) = self.action.strip_prefix("slot:") {
+            let slot: usize = n.parse().map_err(|_| {
+                format!("неверный номер слота в действии шортката: {}", self.action)
+            })?;
+            if !(1..=MAX_SLOTS).contains(&slot) {
+                return Err(format!(
+                    "слот в действии шортката должен быть 1..={MAX_SLOTS}: {}",
+                    self.action
+                ));
+            }
         }
         Ok(())
     }
@@ -148,10 +162,17 @@ impl ShortcutDetector {
     pub fn reset(&mut self) {
         self.prev = Buttons::empty();
     }
+
+    /// Посеять детектор текущим физическим состоянием: уже зажатая хорда
+    /// не сработает повторно (смена профиля при удержанных кнопках).
+    pub fn seed(&mut self, pressed: Buttons) {
+        self.prev = pressed;
+    }
 }
 
 /// Хоткей одного из четырёх слотов профилей.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SlotHotkey {
     /// Номер слота: 1..=4.
     pub slot: usize,
@@ -221,6 +242,11 @@ impl SlotHotkeyDetector {
     pub fn reset(&mut self) {
         self.prev = Buttons::empty();
     }
+
+    /// Посеять детектор текущим физическим состоянием (см. ShortcutDetector::seed).
+    pub fn seed(&mut self, pressed: Buttons) {
+        self.prev = pressed;
+    }
 }
 
 #[cfg(test)]
@@ -279,6 +305,39 @@ mod tests {
         assert!(shortcut(&["LB", "RB", "A", "B", "X"], "x")
             .validate()
             .is_err());
+    }
+
+    #[test]
+    fn shortcut_validation_rejects_bad_slot_actions() {
+        // Аудит 2026-12-10: slot:99 / slot:abc раньше проходили.
+        for bad in ["slot:0", "slot:5", "slot:99", "slot:abc", "slot:"] {
+            assert!(
+                shortcut(&["LB", "RB"], bad).validate().is_err(),
+                "{bad} должно отклоняться"
+            );
+        }
+        for ok in ["slot:1", "slot:4", "some_other_action"] {
+            assert!(
+                shortcut(&["LB", "RB"], ok).validate().is_ok(),
+                "{ok} должно приниматься"
+            );
+        }
+    }
+
+    #[test]
+    fn seeded_detectors_do_not_fire_on_held_chord() {
+        // Аудит 2026-12-10: смена профиля при удержанной хорде повторно
+        // срабатывала шорткат/конечно слот каждый кадр.
+        let mut d = ShortcutDetector::new(vec![shortcut(&["LB", "RB"], "slot:2")]).unwrap();
+        d.seed(Buttons::LB | Buttons::RB);
+        assert_eq!(d.update(Buttons::LB | Buttons::RB), None);
+        let mut s = SlotHotkeyDetector::new(vec![SlotHotkey {
+            slot: 2,
+            buttons: vec!["LB".into(), "RB".into()],
+        }])
+        .unwrap();
+        s.seed(Buttons::LB | Buttons::RB);
+        assert_eq!(s.update(Buttons::LB | Buttons::RB), None);
     }
 
     #[test]

@@ -56,8 +56,29 @@ pub fn write_ack(report: &[u8], led: bool) -> Option<u8> {
     }
 }
 
+/// Итог скармливания одного репорта `ConfigReader::feed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedOutcome {
+    /// Валидный следующий пакет принят.
+    Accepted,
+    /// Повтор уже принятого пакета — игнорируется без сброса состояния.
+    Duplicate,
+    /// Пакет не из этой передачи (эхо/маркер), состояние не тронуто.
+    Invalid,
+    /// Пропуск пакетов (idx > expected): аккумулятор сброшен для resync —
+    /// следующее полное чтение (повтор запроса вызывающего) начнётся с нуля.
+    OutOfOrder {
+        /// Номер ожидавшегося пакета.
+        expected: usize,
+        /// Номер фактически пришедшего.
+        got: usize,
+    },
+}
+
 /// Аккумулятор пакетов чтения: пакеты принимаются строго по порядку,
-/// как в `internal.ConfigReader` flydigictl.
+/// как в `internal.ConfigReader` flydigictl. Потеря пакета раньше
+/// стопорила чтение навсегда до внешнего reset — теперь feed сам
+/// сбрасывается на пропуске (resync), а вызывающий повторяет запрос.
 #[derive(Debug, Clone)]
 pub struct ConfigReader {
     total: usize,
@@ -78,19 +99,28 @@ impl ConfigReader {
         self.received = 0;
         self.buf.iter_mut().for_each(|b| *b = 0);
     }
-    /// Скормить репорт; `true`, если это валидный следующий пакет.
-    pub fn feed(&mut self, report: &[u8], led: bool) -> bool {
+    /// Скормить репорт; итог — [`FeedOutcome`]. При пропуске пакетов
+    /// аккумулятор сбрасывается (resync повторным запросом вызывающего).
+    pub fn feed(&mut self, report: &[u8], led: bool) -> FeedOutcome {
         if !is_config_packet(report, led) {
-            return false;
+            return FeedOutcome::Invalid;
         }
         let idx = report[3] as usize;
-        if idx >= self.total || idx != self.received {
-            return false;
+        if idx >= self.total {
+            return FeedOutcome::Invalid;
+        }
+        if idx < self.received {
+            return FeedOutcome::Duplicate;
+        }
+        if idx > self.received {
+            let expected = self.received;
+            self.reset();
+            return FeedOutcome::OutOfOrder { expected, got: idx };
         }
         let start = idx * PARCEL_LEN;
         self.buf[start..start + PARCEL_LEN].copy_from_slice(&report[5..15]);
         self.received += 1;
-        true
+        FeedOutcome::Accepted
     }
     pub fn is_finished(&self) -> bool {
         self.received == self.total
@@ -103,8 +133,19 @@ impl ConfigReader {
 /// Пакеты записи по `parcels.go`: заголовок `[05, 234, nPkts, 160, cfgId]`
 /// (LED: `[05, 231, cfgId, nPkts]`), далее пакеты
 /// `[05, inner, data×10, 160, idx]`, inner = 34 (конфиг) / 51 (LED).
-pub fn build_write_parcels(data: &[u8], config_id: u8, led: bool) -> Vec<[u8; PACKET_LEN]> {
+pub fn build_write_parcels(
+    data: &[u8],
+    config_id: u8,
+    led: bool,
+) -> Result<Vec<[u8; PACKET_LEN]>, String> {
     let parcel_count = data.len().div_ceil(PARCEL_LEN);
+    // Аудит 2026-12-10: счётчик пакетов в заголовке и индексы — u8;
+    // раньше >255 пакетов молча truncat'ились в заголовке.
+    if parcel_count > u8::MAX as usize {
+        return Err(format!(
+            "данные слишком большие для протокола записи: {parcel_count} пакетов > 255"
+        ));
+    }
     let mut out = Vec::with_capacity(parcel_count + 1);
     let mut header = [0u8; PACKET_LEN];
     header[0] = 0x05;
@@ -134,7 +175,7 @@ pub fn build_write_parcels(data: &[u8], config_id: u8, led: bool) -> Vec<[u8; PA
         p[13] = i as u8;
         out.push(p);
     }
-    out
+    Ok(out)
 }
 
 /// Максимум отправок одного пакета записи (1 первая + 2 повтора),
@@ -143,26 +184,39 @@ pub const WRITE_MAX_RETRIES: u8 = 3;
 
 /// Сессия записи конфига: чистая логика без I/O (Фаза 5 p5-2).
 ///
-/// Транспорт (CLI) шлёт `next_packet()`, ждёт ACK до 3 с и вызывает
+/// Транспорт шлёт `next_packet()`, ждёт ACK и вызывает
 /// `on_ack()` при репорте с `write_ack()`, `on_timeout()` при таймауте.
-/// ACK принимается по двум схемам нумерации, потому что flydigictl
-/// ждёт `ack >= i` по номеру чанка, а устройство может слать номер
-/// пакета данных (`ack == i - 1` для пакета данных): допустимы оба.
+/// Устройство использует одну из двух схем нумерации ACK (flydigictl
+/// ждёт `ack >= i` по номеру чанка; устройство может слать номер пакета
+/// данных). Схема фиксируется по первому data-ACK сессии: смешанные
+/// схемы в одной сессии не принимаются — дублирующийся ACK предыдущего
+/// пакета раньше преждевременно подтверждал текущий (аудит 2026-12-10).
 /// Устаревшие ACK игнорируются, повторы ограничены WRITE_MAX_RETRIES.
 #[derive(Debug, Clone)]
 pub struct ConfigWriteSession {
     parcels: Vec<[u8; PACKET_LEN]>,
     index: usize,
     attempts: u8,
+    ack_scheme: Option<AckScheme>,
+}
+
+/// Схема нумерации data-ACK, зафиксированная сессией.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AckScheme {
+    /// `ack == index` (номер пакета записи, заголовок — 0).
+    Index,
+    /// `ack + 1 == index` (номер чанка данных, первый чанк — 0).
+    Chunk,
 }
 
 impl ConfigWriteSession {
-    pub fn new(data: &[u8], config_id: u8, led: bool) -> Self {
-        Self {
-            parcels: build_write_parcels(data, config_id, led),
+    pub fn try_new(data: &[u8], config_id: u8, led: bool) -> Result<Self, String> {
+        Ok(Self {
+            parcels: build_write_parcels(data, config_id, led)?,
             index: 0,
             attempts: 0,
-        }
+            ack_scheme: None,
+        })
     }
 
     pub fn parcel_count(&self) -> usize {
@@ -187,19 +241,38 @@ impl ConfigWriteSession {
 
     /// Принять ACK; `true` — пакет подтверждён, сессия перешла к следующему.
     /// Заголовок подтверждается ACK 255 (проверено на железе: после
-    /// заголовка 231 устройство шлёт `04 FF F0 FF … E7`); пакеты данных —
-    /// номером чанка (`ack == index`) или номером пакета данных
-    /// (`ack + 1 == index`). Устаревшие ACK игнорируются.
+    /// заголовка 231 устройство шлёт `04 FF F0 FF … E7`) или ACK 0.
+    /// Пакеты данных — по зафиксированной схеме (см. struct): первый
+    /// data-ACK выбирает схему, дальше только она.
     pub fn on_ack(&mut self, ack: u8) -> bool {
         if self.is_finished() {
             return false;
         }
         let ack = ack as usize;
-        let ok = ack == self.index
-            || (self.index == 0 && ack == 255)
-            || (self.index > 0 && ack + 1 == self.index);
+        if self.index == 0 {
+            if ack == 0 || ack == 255 {
+                self.index += 1;
+                self.attempts = 0;
+                return true;
+            }
+            return false;
+        }
+        let by_index = ack == self.index;
+        let by_chunk = ack + 1 == self.index;
+        let ok = match self.ack_scheme {
+            Some(AckScheme::Index) => by_index,
+            Some(AckScheme::Chunk) => by_chunk,
+            None => by_index || by_chunk,
+        };
         if !ok {
             return false;
+        }
+        if self.ack_scheme.is_none() {
+            self.ack_scheme = Some(if by_index {
+                AckScheme::Index
+            } else {
+                AckScheme::Chunk
+            });
         }
         self.index += 1;
         self.attempts = 0;
@@ -209,7 +282,7 @@ impl ConfigWriteSession {
     /// Таймаут ожидания ACK; `true` — повторить текущий пакет,
     /// `false` — ретраи исчерпаны, запись прервана.
     pub fn on_timeout(&mut self) -> bool {
-        self.attempts += 1;
+        self.attempts = self.attempts.saturating_add(1);
         self.attempts < WRITE_MAX_RETRIES
     }
 
@@ -786,7 +859,7 @@ mod tests {
             r[3] = i as u8;
             r[5..15].copy_from_slice(&blob[i * 10..i * 10 + 10]);
             r[15] = CMD_READ_CONFIG;
-            assert!(reader.feed(&r, false), "packet {i}");
+            assert_eq!(reader.feed(&r, false), FeedOutcome::Accepted, "packet {i}");
         }
         assert!(reader.is_finished());
         assert_eq!(reader.data().unwrap(), &blob[..]);
@@ -795,13 +868,62 @@ mod tests {
         r[0] = 0x04;
         r[3] = 1;
         r[15] = CMD_READ_CONFIG;
-        assert!(!reader.feed(&r, false));
+        assert_eq!(
+            reader.feed(&r, false),
+            FeedOutcome::OutOfOrder {
+                expected: 0,
+                got: 1
+            }
+        );
+    }
+
+    #[test]
+    fn reader_resyncs_after_gap_and_ignores_duplicates() {
+        // Аудит 2026-12-10: потерянный пакет раньше стопорил чтение
+        // навсегда до внешнего reset.
+        let blob = sample_blob();
+        let packet = |i: usize| {
+            let mut r = [0u8; 32];
+            r[0] = 0x04;
+            r[3] = i as u8;
+            r[5..15].copy_from_slice(&blob[i * 10..i * 10 + 10]);
+            r[15] = CMD_READ_CONFIG;
+            r
+        };
+        let mut reader = ConfigReader::new(false);
+        assert_eq!(reader.feed(&packet(0), false), FeedOutcome::Accepted);
+        assert_eq!(reader.feed(&packet(0), false), FeedOutcome::Duplicate);
+        assert_eq!(
+            reader.feed(&packet(2), false),
+            FeedOutcome::OutOfOrder {
+                expected: 1,
+                got: 2
+            }
+        );
+        // После сброса полная передача собирается заново.
+        for i in 0..CONFIG_PACKETS {
+            assert_eq!(reader.feed(&packet(i), false), FeedOutcome::Accepted);
+        }
+        assert!(reader.is_finished());
+        assert_eq!(reader.data().unwrap(), &blob[..]);
+    }
+
+    #[test]
+    fn write_parcels_reject_oversized_data() {
+        // Аудит 2026-12-10: >255 пакетов раньше молча truncat'ились (u8).
+        let big = vec![0u8; 256 * PARCEL_LEN];
+        assert!(build_write_parcels(&big, 0, false).is_err());
+        assert!(build_write_parcels(&big, 0, true).is_err());
+        assert!(ConfigWriteSession::try_new(&big, 0, false).is_err());
+        // Ровно 255 пакетов — ещё помещается.
+        let max_ok = vec![0u8; 255 * PARCEL_LEN];
+        assert_eq!(build_write_parcels(&max_ok, 0, false).unwrap().len(), 256);
     }
 
     #[test]
     fn write_parcels_match_flydigictl_layout() {
         let data: Vec<u8> = (0..25u8).collect();
-        let parcels = build_write_parcels(&data, 3, false);
+        let parcels = build_write_parcels(&data, 3, false).unwrap();
         assert_eq!(parcels.len(), 4);
         assert_eq!(&parcels[0][..5], &[5, 234, 3, 160, 3]);
         assert_eq!(parcels[1][0], 5);
@@ -810,7 +932,7 @@ mod tests {
         assert_eq!(parcels[1][12], 160);
         assert_eq!(parcels[1][13], 0);
         assert_eq!(&parcels[3][2..7], &data[20..25]);
-        let led = build_write_parcels(&data, 3, true);
+        let led = build_write_parcels(&data, 3, true).unwrap();
         assert_eq!(&led[0][..4], &[5, 231, 3, 3]);
         assert_eq!(led[1][1], 51);
     }
@@ -818,7 +940,7 @@ mod tests {
     #[test]
     fn write_session_accepts_chunk_index_acks() {
         let data: Vec<u8> = (0..25u8).collect();
-        let mut s = ConfigWriteSession::new(&data, 3, false);
+        let mut s = ConfigWriteSession::try_new(&data, 3, false).unwrap();
         assert_eq!(s.parcel_count(), 4);
         for i in 0..4 {
             assert!(s.next_packet().is_some());
@@ -831,7 +953,7 @@ mod tests {
     #[test]
     fn write_session_accepts_parcel_index_acks() {
         let data: Vec<u8> = (0..25u8).collect();
-        let mut s = ConfigWriteSession::new(&data, 3, false);
+        let mut s = ConfigWriteSession::try_new(&data, 3, false).unwrap();
         assert!(s.on_ack(0));
         assert!(s.on_ack(0));
         assert!(s.on_ack(1));
@@ -842,7 +964,7 @@ mod tests {
     #[test]
     fn write_session_accepts_header_ack_255() {
         let data: Vec<u8> = (0..25u8).collect();
-        let mut s = ConfigWriteSession::new(&data, 3, false);
+        let mut s = ConfigWriteSession::try_new(&data, 3, false).unwrap();
         assert!(s.on_ack(255));
         assert_eq!(s.index(), 1);
         assert!(s.on_ack(0));
@@ -852,11 +974,12 @@ mod tests {
     #[test]
     fn write_session_ignores_stale_ack_and_retries() {
         let data: Vec<u8> = (0..25u8).collect();
-        let mut s = ConfigWriteSession::new(&data, 3, false);
+        let mut s = ConfigWriteSession::try_new(&data, 3, false).unwrap();
         assert!(s.on_ack(0));
-        assert!(s.on_ack(0));
-        assert!(!s.on_ack(0));
-        assert!(s.on_ack(2));
+        assert!(s.on_ack(0), "первый data-ACK фиксирует chunk-схему");
+        assert!(!s.on_ack(0), "устаревший ACK");
+        assert!(!s.on_ack(2), "номер_index-схемы при зафиксированной chunk");
+        assert!(s.on_ack(1), "chunk-ACK следующего пакета");
         assert!(s.on_timeout());
         assert!(s.on_timeout());
         assert!(!s.on_timeout());
@@ -890,7 +1013,7 @@ mod tests {
     #[test]
     fn write_session_can_skip_unacked_packet() {
         let data: Vec<u8> = (0..25u8).collect();
-        let mut s = ConfigWriteSession::new(&data, 3, false);
+        let mut s = ConfigWriteSession::try_new(&data, 3, false).unwrap();
         assert!(s.on_ack(0));
         assert!(s.on_timeout());
         assert!(s.on_timeout());
@@ -981,9 +1104,9 @@ mod tests {
             r[0] = 0x04;
             r[3] = total as u8;
             r[15] = cmd;
-            assert!(!reader.feed(&r, led));
+            assert_eq!(reader.feed(&r, led), FeedOutcome::Invalid);
             assert!(!reader.is_finished());
-            assert!(!reader.feed(&[0x04; 15], led));
+            assert_eq!(reader.feed(&[0x04; 15], led), FeedOutcome::Invalid);
         }
     }
 }

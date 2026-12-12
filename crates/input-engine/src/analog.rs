@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// Кривая отклика. Применяется к величине после deadzone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Curve {
     /// Линейная: выход равен входу.
     #[default]
@@ -107,8 +107,11 @@ pub fn apply_deadzone(value: f32, deadzone: f32) -> f32 {
 pub const MAX_ZONE_MAPPINGS: usize = 3;
 
 /// Зона стика/триггера: диапазон величины 0.0..=1.0 и её маппинги.
-/// Маппинг — строка вида `key:KEY_W`, `button:A` или `mouse:BTN_LEFT`;
-/// движок разбирает её при применении зоны.
+/// Маппинг — строка движка (см. `parse_zone_action`): удержание цели
+/// (`key:`/`button:`/`mouse:`), все действия кнопок в строковой форме
+/// (`turbo:…`, `toggle:…`, `chord:…`, `combo:…`, `shift:…`, `radial:…`,
+/// `gyro_toggle`/`gyro_on`/`gyro_off`) — как на кнопках, только
+/// источник — отклонение стика/давление триггера вместо нажатия.
 /// Направление отклонения стика для зоны: Any — любая (как раньше, только по величине).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -121,7 +124,111 @@ pub enum ZoneDirection {
     Right,
 }
 
+/// Цель маппинга зоны: вид (`key`/`button`/`mouse`) и её код.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZoneTarget<'a> {
+    pub kind: &'a str,
+    pub code: &'a str,
+}
+
+/// Разобрать цель с префиксом `key:`/`button:`/`mouse:`; None —
+/// незнакомый префикс.
+pub fn parse_zone_target(m: &str) -> Option<ZoneTarget<'_>> {
+    m.strip_prefix("key:")
+        .map(|code| ZoneTarget { kind: "key", code })
+        .or_else(|| {
+            m.strip_prefix("button:").map(|code| ZoneTarget {
+                kind: "button",
+                code,
+            })
+        })
+        .or_else(|| {
+            m.strip_prefix("mouse:").map(|code| ZoneTarget {
+                kind: "mouse",
+                code,
+            })
+        })
+}
+
+/// Валидна ли цель зоны (известный код выбранного вида).
+pub fn zone_target_valid(t: ZoneTarget<'_>) -> bool {
+    match t.kind {
+        "key" => vdev::is_supported_key(t.code),
+        "button" => crate::engine::parse_button(t.code).is_some(),
+        "mouse" => vdev::is_supported_mouse_button(t.code),
+        _ => false,
+    }
+}
+
+/// Разобранный маппинг зоны: все действия `profile::Action` кнопок в
+/// строковой форме зон. Форматы:
+/// - удержание: `key:KEY_W`, `button:A`, `mouse:BTN_LEFT`;
+/// - `turbo:<rate_hz 1..=50>:<цель>` — повтор цели с частотой;
+/// - `toggle:<цель>` — защёлка цели по входу в зону;
+/// - `chord:<цель>+<цель>+…` — одновременное удержание 2–4 целей;
+/// - `combo:<имя>` — макрос по входу в зону;
+/// - `shift:<слой>` — слой активен, пока вход в зоне;
+/// - `radial:<меню>` — меню открыто в зоне, действие — при выходе;
+/// - `gyro_toggle` / `gyro_on` / `gyro_off` — главный выключатель gyro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneAction<'a> {
+    Hold(ZoneTarget<'a>),
+    Turbo {
+        rate_hz: u32,
+        target: ZoneTarget<'a>,
+    },
+    Toggle {
+        target: ZoneTarget<'a>,
+    },
+    /// Сырая часть после `chord:`: цели через `+` (коды целей `+` не содержат).
+    Chord(&'a str),
+    Combo(&'a str),
+    Shift(&'a str),
+    Radial(&'a str),
+    GyroToggle,
+    GyroOn,
+    GyroOff,
+}
+
+/// Разобрать строку маппинга зоны; незнакомый формат — None
+/// (движок такой маппинг молча пропускает, валидация отклоняет).
+pub fn parse_zone_action(m: &str) -> Option<ZoneAction<'_>> {
+    match m {
+        "gyro_toggle" => return Some(ZoneAction::GyroToggle),
+        "gyro_on" => return Some(ZoneAction::GyroOn),
+        "gyro_off" => return Some(ZoneAction::GyroOff),
+        _ => {}
+    }
+    if let Some(rest) = m.strip_prefix("turbo:") {
+        let (rate_s, inner) = rest.split_once(':')?;
+        let rate_hz: u32 = rate_s.parse().ok()?;
+        return Some(ZoneAction::Turbo {
+            rate_hz,
+            target: parse_zone_target(inner)?,
+        });
+    }
+    if let Some(rest) = m.strip_prefix("toggle:") {
+        return Some(ZoneAction::Toggle {
+            target: parse_zone_target(rest)?,
+        });
+    }
+    if let Some(rest) = m.strip_prefix("chord:") {
+        return Some(ZoneAction::Chord(rest));
+    }
+    if let Some(rest) = m.strip_prefix("combo:") {
+        return Some(ZoneAction::Combo(rest));
+    }
+    if let Some(rest) = m.strip_prefix("shift:") {
+        return Some(ZoneAction::Shift(rest));
+    }
+    if let Some(rest) = m.strip_prefix("radial:") {
+        return Some(ZoneAction::Radial(rest));
+    }
+    parse_zone_target(m).map(ZoneAction::Hold)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AnalogZone {
     pub name: String,
     pub min: f32,
@@ -175,43 +282,27 @@ impl AnalogZone {
             ));
         }
         for m in &self.mappings {
-            if let Some(code) = m.strip_prefix("key:") {
-                if !vdev::is_supported_key(code) {
-                    return Err(format!("неверный маппинг зоны {}: {m}", self.name));
+            let valid = match parse_zone_action(m) {
+                Some(ZoneAction::Hold(t)) | Some(ZoneAction::Toggle { target: t }) => {
+                    zone_target_valid(t)
                 }
-            } else if let Some(code) = m.strip_prefix("button:") {
-                if crate::engine::parse_button(code).is_none() {
-                    return Err(format!("неверный маппинг зоны {}: {m}", self.name));
+                Some(ZoneAction::Turbo { rate_hz, target }) => {
+                    (1..=50).contains(&rate_hz) && zone_target_valid(target)
                 }
-            } else if let Some(btn) = m.strip_prefix("mouse:") {
-                if !vdev::is_supported_mouse_button(btn) {
-                    return Err(format!("неверный маппинг зоны {}: {m}", self.name));
+                Some(ZoneAction::Chord(payload)) => {
+                    let targets: Vec<&str> = payload.split('+').collect();
+                    (2..=crate::profile::MAX_CHORD_TARGETS).contains(&targets.len())
+                        && targets
+                            .iter()
+                            .all(|t| parse_zone_target(t).is_some_and(zone_target_valid))
                 }
-            } else if let Some(rest) = m.strip_prefix("turbo:") {
-                // Повтор по времени — только через Turbo-назначение:
-                // `turbo:<rate_hz 1..=50>:<key|button|mouse>:<код>`.
-                let Some((rate_s, inner)) = rest.split_once(':') else {
-                    return Err(format!("неверный маппинг зоны {}: {m}", self.name));
-                };
-                let Ok(rate) = rate_s.parse::<u32>() else {
-                    return Err(format!("неверный маппинг зоны {}: {m}", self.name));
-                };
-                if rate == 0 || rate > 50 {
-                    return Err(format!("неверный маппинг зоны {}: {m}", self.name));
-                }
-                let valid_inner = if let Some(code) = inner.strip_prefix("key:") {
-                    vdev::is_supported_key(code)
-                } else if let Some(code) = inner.strip_prefix("button:") {
-                    crate::engine::parse_button(code).is_some()
-                } else if let Some(btn) = inner.strip_prefix("mouse:") {
-                    vdev::is_supported_mouse_button(btn)
-                } else {
-                    false
-                };
-                if !valid_inner {
-                    return Err(format!("неверный маппинг зоны {}: {m}", self.name));
-                }
-            } else {
+                Some(ZoneAction::Combo(name))
+                | Some(ZoneAction::Shift(name))
+                | Some(ZoneAction::Radial(name)) => !name.trim().is_empty(),
+                Some(ZoneAction::GyroToggle | ZoneAction::GyroOn | ZoneAction::GyroOff) => true,
+                None => false,
+            };
+            if !valid {
                 return Err(format!("неверный маппинг зоны {}: {m}", self.name));
             }
         }
@@ -232,6 +323,7 @@ pub fn validate_zones(zones: &[AnalogZone]) -> Result<(), String> {
 
 /// Настройки одного стика.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StickSettings {
     /// Радиальная мёртвая зона, 0.0..=0.9. По умолчанию 0.08.
     #[serde(default = "default_stick_deadzone")]
@@ -280,6 +372,7 @@ impl StickSettings {
 
 /// Настройки одного триггера.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TriggerSettings {
     #[serde(default = "default_trigger_deadzone")]
     pub deadzone: f32,
@@ -410,6 +503,83 @@ mod tests {
         let mut bad3 = z.clone();
         bad3.min = 0.9;
         assert!(bad3.validate().is_err());
+    }
+
+    #[test]
+    fn zone_actions_parse_and_validate_all_button_modes() {
+        // Все действия кнопок доступны зонам в строковой форме.
+        for good in [
+            "key:KEY_W",
+            "button:A",
+            "mouse:BTN_WHEEL_UP",
+            "turbo:10:mouse:BTN_WHEEL_UP",
+            "turbo:50:key:KEY_R",
+            "toggle:button:A",
+            "toggle:key:KEY_R",
+            "toggle:mouse:BTN_LEFT",
+            "chord:key:KEY_LEFTCTRL+key:KEY_C",
+            "chord:key:KEY_A+button:B+mouse:BTN_LEFT+button:X",
+            "combo:reload",
+            "shift:aim",
+            "radial:menu1",
+            "gyro_toggle",
+            "gyro_on",
+            "gyro_off",
+        ] {
+            let z = AnalogZone {
+                name: "z".into(),
+                min: 0.2,
+                max: 0.8,
+                mappings: vec![good.into()],
+                direction: ZoneDirection::Any,
+            };
+            assert!(z.validate().is_ok(), "{good} должно быть валидно");
+            assert!(parse_zone_action(good).is_some(), "{good} не разобрался");
+        }
+        for bad in [
+            "toggle:nope",
+            "toggle:key:KEY_NOPE",
+            "turbo:0:key:KEY_A",
+            "turbo:51:key:KEY_A",
+            "turbo:10:nope:KEY_A",
+            "chord:key:KEY_A",
+            "chord:key:KEY_A+key:KEY_B+key:KEY_C+key:KEY_D+key:KEY_E",
+            "chord:key:KEY_A+nope",
+            "combo:",
+            "shift:  ",
+            "radial:",
+            "gyro_togle",
+            "nope",
+        ] {
+            let z = AnalogZone {
+                name: "z".into(),
+                min: 0.2,
+                max: 0.8,
+                mappings: vec![bad.into()],
+                direction: ZoneDirection::Any,
+            };
+            assert!(z.validate().is_err(), "{bad} должно отклоняться");
+        }
+        // Разбор Turbo сохраняет частоту и цель с префиксом внутри.
+        assert_eq!(
+            parse_zone_action("turbo:10:mouse:BTN_WHEEL_UP"),
+            Some(ZoneAction::Turbo {
+                rate_hz: 10,
+                target: ZoneTarget {
+                    kind: "mouse",
+                    code: "BTN_WHEEL_UP"
+                }
+            })
+        );
+        assert_eq!(
+            parse_zone_action("toggle:button:LT"),
+            Some(ZoneAction::Toggle {
+                target: ZoneTarget {
+                    kind: "button",
+                    code: "LT"
+                }
+            })
+        );
     }
 
     #[test]

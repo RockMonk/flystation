@@ -12,7 +12,8 @@
 //! профиля обязательно досылают release — иначе клавиши залипали бы в
 //! виртуальной клавиатуре (аудит 2026-12-04, P1).
 
-use crate::activators::{Activator, ActivatorKind};
+use crate::activators::{Activator, ActivatorConfig, ActivatorKind};
+use crate::analog::{parse_zone_action, parse_zone_target, ZoneAction};
 use crate::combos::{ComboEvent, ComboPlayer};
 use crate::gyro::{virtual_gyro, GyroActivationMode, GyroProcessor};
 use crate::layers::{LayerStack, ShortcutDetector, SlotHotkeyDetector};
@@ -22,64 +23,12 @@ use crate::stick_mouse::{MouseToStickProcessor, StickSide, StickToMouseProcessor
 use flydigi_proto::{Buttons, DeviceState, Hat};
 use std::collections::HashMap;
 
-pub const ALL_BUTTONS: [(&str, Buttons); 24] = [
-    ("A", Buttons::A),
-    ("B", Buttons::B),
-    ("X", Buttons::X),
-    ("Y", Buttons::Y),
-    ("LB", Buttons::LB),
-    ("RB", Buttons::RB),
-    ("LS", Buttons::LS),
-    ("RS", Buttons::RS),
-    ("START", Buttons::START),
-    ("BACK", Buttons::BACK),
-    ("GUIDE", Buttons::GUIDE),
-    ("M1", Buttons::M1),
-    ("M2", Buttons::M2),
-    ("M3", Buttons::M3),
-    ("M4", Buttons::M4),
-    ("C", Buttons::C),
-    ("Z", Buttons::Z),
-    ("LT", Buttons::LT_DIGITAL),
-    ("RT", Buttons::RT_DIGITAL),
-    ("DPAD_UP", Buttons::DPAD_UP),
-    ("DPAD_DOWN", Buttons::DPAD_DOWN),
-    ("DPAD_LEFT", Buttons::DPAD_LEFT),
-    ("DPAD_RIGHT", Buttons::DPAD_RIGHT),
-    ("CAPTURE", Buttons::CAPTURE),
-];
+// Канонический список кнопок и разбор имён живут в протокольном крейте:
+// это часть нормализованного состояния устройства, а не логики маппинга.
+// Реэкспорт сохраняет прежний путь `input_engine::engine::*`.
+pub use flydigi_proto::state::{canonical_button_name, parse_button, ALL_BUTTONS};
 
 const N: usize = ALL_BUTTONS.len();
-
-pub fn parse_button(name: &str) -> Option<Buttons> {
-    match name {
-        "A" | "BTN_SOUTH" => Some(Buttons::A),
-        "B" | "BTN_EAST" => Some(Buttons::B),
-        "X" | "BTN_WEST" => Some(Buttons::X),
-        "Y" | "BTN_NORTH" => Some(Buttons::Y),
-        "LB" | "BTN_TL" | "L" => Some(Buttons::LB),
-        "RB" | "BTN_TR" | "R" => Some(Buttons::RB),
-        "LS" | "BTN_THUMBL" => Some(Buttons::LS),
-        "RS" | "BTN_THUMBR" => Some(Buttons::RS),
-        "START" | "BTN_START" | "PLUS" => Some(Buttons::START),
-        "BACK" | "BTN_SELECT" | "MINUS" => Some(Buttons::BACK),
-        "GUIDE" | "BTN_MODE" | "HOME" => Some(Buttons::GUIDE),
-        "M1" | "BTN_TRIGGER_HAPPY1" => Some(Buttons::M1),
-        "M2" | "BTN_TRIGGER_HAPPY2" => Some(Buttons::M2),
-        "M3" | "BTN_TRIGGER_HAPPY3" => Some(Buttons::M3),
-        "M4" | "BTN_TRIGGER_HAPPY4" => Some(Buttons::M4),
-        "C" | "BTN_TRIGGER_HAPPY5" => Some(Buttons::C),
-        "Z" | "BTN_TRIGGER_HAPPY6" => Some(Buttons::Z),
-        "LT" | "LT_DIGITAL" | "BTN_TL2" | "ZL" => Some(Buttons::LT_DIGITAL),
-        "RT" | "RT_DIGITAL" | "BTN_TR2" | "ZR" => Some(Buttons::RT_DIGITAL),
-        "DPAD_UP" => Some(Buttons::DPAD_UP),
-        "DPAD_DOWN" => Some(Buttons::DPAD_DOWN),
-        "DPAD_LEFT" => Some(Buttons::DPAD_LEFT),
-        "DPAD_RIGHT" => Some(Buttons::DPAD_RIGHT),
-        "CAPTURE" | "BTN_TRIGGER_HAPPY7" => Some(Buttons::CAPTURE),
-        _ => None,
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyEvent {
@@ -130,53 +79,96 @@ pub struct EngineOutput {
 /// Владелец зажатой клавиши/кнопки мыши. Код отпускается, когда его
 /// отпустили все владельцы (например, KEY_W могут держать и зона стика,
 /// и ремап кнопки — отпускание одного не должно гасить другой).
+/// `Layer(idx)` — индекс источника в `ALL_BUTTONS`: два источника слоя
+/// на один код (`M1->KEY_W`, `M2->KEY_W`) — разные владельцы, отпускание
+/// одного не отпускает код, пока держит второй (аудит 2026-12-10, P1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Owner {
-    Layer,
+    Layer(usize),
     Zone(usize),
     Combo(usize),
     Radial,
+    Binding(usize, usize),
 }
 
 type HeldMap = HashMap<String, Vec<Owner>>;
 
+/// Приёмник упорядоченных событий кадра: владельцы пишут press/release
+/// прямо в выходной список в момент генерации (аудит 2026-12-10, P1:
+/// раздельные pressed/released списки теряли взаимный порядок —
+/// `[press, release]` при живом владельце убивал код до повторного входа).
+trait HeldEvent {
+    fn push_press(&mut self, code: &str);
+    fn push_release(&mut self, code: &str);
+}
+
+impl HeldEvent for Vec<KeyEvent> {
+    fn push_press(&mut self, code: &str) {
+        self.push(KeyEvent {
+            code: code.to_string(),
+            pressed: true,
+        });
+    }
+    fn push_release(&mut self, code: &str) {
+        self.push(KeyEvent {
+            code: code.to_string(),
+            pressed: false,
+        });
+    }
+}
+
+impl HeldEvent for Vec<MouseEvent> {
+    fn push_press(&mut self, code: &str) {
+        self.push(MouseEvent {
+            button: code.to_string(),
+            pressed: true,
+        });
+    }
+    fn push_release(&mut self, code: &str) {
+        self.push(MouseEvent {
+            button: code.to_string(),
+            pressed: false,
+        });
+    }
+}
+
 /// Нажать код от имени владельца; событие press — только если код
 /// до этого никто не держал. Lookup без аллокаций в установившемся режиме.
-fn press_held(owners: &mut HeldMap, code: &str, owner: Owner, pressed: &mut Vec<String>) {
+fn press_held(owners: &mut HeldMap, code: &str, owner: Owner, events: &mut impl HeldEvent) {
     if let Some(set) = owners.get_mut(code) {
         if !set.contains(&owner) {
             set.push(owner);
             if set.len() == 1 {
-                pressed.push(code.to_string());
+                events.push_press(code);
             }
         }
     } else {
         owners.insert(code.to_string(), vec![owner]);
-        pressed.push(code.to_string());
+        events.push_press(code);
     }
 }
 
 /// Отпустить код от имени владельца; событие release — только когда
 /// не осталось ни одного владельца.
-fn release_held(owners: &mut HeldMap, code: &str, owner: Owner, released: &mut Vec<String>) {
+fn release_held(owners: &mut HeldMap, code: &str, owner: Owner, events: &mut impl HeldEvent) {
     if let Some(set) = owners.get_mut(code) {
         if let Some(pos) = set.iter().position(|o| *o == owner) {
             set.swap_remove(pos);
             if set.is_empty() {
                 owners.remove(code);
-                released.push(code.to_string());
+                events.push_release(code);
             }
         }
     }
 }
 
-/// Отпустить все коды конкретного владельца (смена слоя, конец комбо).
-fn release_owner(owners: &mut HeldMap, owner: Owner, released: &mut Vec<String>) {
+/// Отпустить все коды конкретного владельца (конец комбо, импульс radial).
+fn release_owner(owners: &mut HeldMap, owner: Owner, events: &mut impl HeldEvent) {
     owners.retain(|code, set| {
         if let Some(pos) = set.iter().position(|o| *o == owner) {
             set.swap_remove(pos);
             if set.is_empty() {
-                released.push(code.clone());
+                events.push_release(code);
                 return false;
             }
         }
@@ -184,21 +176,83 @@ fn release_owner(owners: &mut HeldMap, owner: Owner, released: &mut Vec<String>)
     });
 }
 
+/// Отпустить все коды слоя любого источника (смена слоя).
+fn release_layer_owners(owners: &mut HeldMap, events: &mut impl HeldEvent) {
+    owners.retain(|code, set| {
+        set.retain(|o| !matches!(o, Owner::Layer(_)));
+        if set.is_empty() {
+            events.push_release(code);
+            return false;
+        }
+        true
+    });
+}
+
 /// Отпустить всё (смена профиля): вызывающий досылает эти release в PAL.
-fn drain_held(owners: &mut HeldMap, released: &mut Vec<String>) {
+fn drain_held(owners: &mut HeldMap, events: &mut impl HeldEvent) {
     for (code, set) in owners.drain() {
         if !set.is_empty() {
-            released.push(code);
+            events.push_release(&code);
         }
+    }
+}
+
+/// Применить цель удержания зоны (Hold или одну цель Chord): клавиши и
+/// мышь — по фронту зоны, кнопки пада — покадрово в out_buttons, пока
+/// зона активна.
+#[allow(clippy::too_many_arguments)] // все параметры кадра зоны одним хелпером
+fn apply_zone_hold_target(
+    kind: &str,
+    code: &str,
+    active: bool,
+    entered: bool,
+    exited: bool,
+    owner: Owner,
+    out_buttons: &mut Buttons,
+    key_owners: &mut HeldMap,
+    mouse_owners: &mut HeldMap,
+    key_events: &mut Vec<KeyEvent>,
+    mouse_events: &mut Vec<MouseEvent>,
+) {
+    match kind {
+        "key" => {
+            if entered {
+                press_held(key_owners, code, owner, key_events);
+            } else if exited {
+                release_held(key_owners, code, owner, key_events);
+            }
+        }
+        "button" => {
+            if active {
+                if let Some(flag) = parse_button(code) {
+                    out_buttons.insert(flag);
+                }
+            }
+        }
+        "mouse" => {
+            if entered {
+                press_held(mouse_owners, code, owner, mouse_events);
+            } else if exited {
+                release_held(mouse_owners, code, owner, mouse_events);
+            }
+        }
+        _ => {}
     }
 }
 
 /// Открытое radial-меню: имя, индекс кнопки-источника в ALL_BUTTONS,
 /// выбранный сектор (None — стик в мёртвой зоне).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RadialSource {
+    Button(usize),
+    Zone(usize, usize),
+    Binding(usize, usize),
+}
+
 #[derive(Debug, Clone)]
 struct RadialOpen {
     menu: String,
-    source: usize,
+    source: RadialSource,
     selected: Option<usize>,
 }
 
@@ -210,6 +264,42 @@ struct RadialPulse {
     until: u64,
 }
 
+/// Исполнительное состояние одного источника действия (основного
+/// действия кнопки или привязки активатора): Turbo/Toggle у каждого
+/// источника своё, чтобы несколько действий одной кнопки не делили защёлки.
+#[derive(Debug, Clone, Copy, Default)]
+struct ActionExecState {
+    toggle_latched: bool,
+    turbo_on: bool,
+    turbo_last_flip: u64,
+    turbo_blocked: bool,
+}
+
+/// Состояние одной дополнительной привязки активатора.
+#[derive(Debug, Default)]
+struct BindingState {
+    detector: Option<Activator>,
+    pulse_until: u64,
+    prev_effective: bool,
+    exec: ActionExecState,
+}
+
+/// Контекст исполнения действия: все изменяемые поля движка пучком,
+/// чтобы исполнитель был свободной функцией (цикл кнопок держит
+/// заимствование слоя из профиля).
+struct ActionExecCtx<'a> {
+    profile: &'a Profile,
+    out_buttons: &'a mut Buttons,
+    key_owners: &'a mut HeldMap,
+    mouse_owners: &'a mut HeldMap,
+    key_events: &'a mut Vec<KeyEvent>,
+    mouse_events: &'a mut Vec<MouseEvent>,
+    combo_players: &'a mut Vec<Option<ComboPlayer>>,
+    radial: &'a mut Option<RadialOpen>,
+    gyro_master_on: &'a mut Option<bool>,
+    radial_fire: &'a mut bool,
+}
+
 #[derive(Debug)]
 pub struct Engine {
     profile: Profile,
@@ -219,6 +309,9 @@ pub struct Engine {
     turbo_on: [bool; N],
     turbo_last_flip: [u64; N],
     activators: [Option<Activator>; N],
+    /// Состояние дополнительных привязок активаторов:
+    /// (индекс слоя, индекс привязки в слое) -> детектор/импульс/исполнение.
+    binding_states: HashMap<(usize, usize), BindingState>,
     pulse_until: [u64; N],
     prev_effective: [bool; N],
     key_owners: HeldMap,
@@ -235,6 +328,22 @@ pub struct Engine {
     /// Turbo-состояние маппингов зон: (zone_idx, map_idx) -> (вкл, время последнего переключения).
     /// Повтор по времени — только через назначение Turbo, прямого таймера в зоне нет.
     zone_turbo: HashMap<(usize, usize), (bool, u64)>,
+    /// Защёлки Toggle-маппингов зон: (zone_idx, map_idx) -> включено.
+    /// Живут между выходами из зоны; release_held/set_profile сбрасывают.
+    zone_toggle: HashMap<(usize, usize), bool>,
+    /// Кнопки пада, удержанные шагами комбо (`PressButton` без парного
+    /// `ReleaseButton`): (комбо, флаг). Применяются каждый кадр, пока
+    /// комбо не отпустит кнопку или не завершится (аудит 2026-12-10:
+    /// раньше кнопка жила один кадр события и пропадала на Pause).
+    combo_held_buttons: Vec<(usize, Buttons)>,
+    /// Предыдущая активность маппингов зон: (zone_idx, map_idx) -> активна.
+    /// Зоны клавиш/мыши работают по фронту входа/выхода, а не по уровню:
+    /// после `release_held` активная зона не пережмёт код сама.
+    zone_prev_active: HashMap<(usize, usize), bool>,
+    /// Turbo-маппинги зон, подавленные `release_held` до выхода из зоны.
+    zone_suppressed: std::collections::HashSet<(usize, usize)>,
+    /// Источники Turbo, подавленные `release_held` до физического отпускания.
+    turbo_blocked: [bool; N],
     /// Открытое radial-меню и импульс выбранного сектора (Фаза 4b).
     radial: Option<RadialOpen>,
     radial_pulse: Option<RadialPulse>,
@@ -255,8 +364,212 @@ pub struct Engine {
     pending_mouse_delta: (i32, i32),
 }
 
+/// Исполнить одно действие источника (основной кнопки или привязки
+/// активатора) при эффективном нажатии eff_pressed (с учётом импульса
+/// активатора у вызывающего). `owner`/`radial_source` различают
+/// источники одних кодов и radial-меню разных источников.
+#[allow(clippy::too_many_arguments)]
+fn execute_action(
+    ctx: &mut ActionExecCtx,
+    action: &Action,
+    state: &mut ActionExecState,
+    owner: Owner,
+    radial_source: RadialSource,
+    eff_pressed: bool,
+    eff_was: bool,
+    now_ms: u64,
+    stick_rx: i16,
+    stick_ry: i16,
+) {
+    match action {
+        Action::Button { code } => {
+            if code.eq_ignore_ascii_case("none")
+                || code.eq_ignore_ascii_case("mute")
+                || code.is_empty()
+            {
+            } else if let Some(target) = parse_button(code) {
+                if eff_pressed {
+                    ctx.out_buttons.insert(target);
+                }
+            }
+        }
+        Action::Key { code } => {
+            if eff_pressed && !eff_was {
+                press_held(ctx.key_owners, code, owner, ctx.key_events);
+            } else if !eff_pressed && eff_was {
+                release_held(ctx.key_owners, code, owner, ctx.key_events);
+            }
+        }
+        Action::MouseButton { button } => {
+            if eff_pressed && !eff_was {
+                press_held(ctx.mouse_owners, button, owner, ctx.mouse_events);
+            } else if !eff_pressed && eff_was {
+                release_held(ctx.mouse_owners, button, owner, ctx.mouse_events);
+            }
+        }
+        Action::Turbo { code, rate_hz } => {
+            let rate = (*rate_hz).clamp(1, 50) as u64;
+            let half = (1000 / rate / 2).max(1);
+            // Аудит 2026-12-10: турбо работает от ЭФФЕКТИВНОГО
+            // нажатия (с учётом активатора), а не сырого —
+            // раньше Double+Turbo стартовал с первого клика.
+            // Блокировка после release_held — до отпускания.
+            if state.turbo_blocked {
+                if !eff_pressed {
+                    state.turbo_blocked = false;
+                    state.turbo_on = false;
+                    state.turbo_last_flip = 0;
+                    if code.starts_with("KEY_") {
+                        release_held(ctx.key_owners, code, owner, ctx.key_events);
+                    }
+                }
+            } else if eff_pressed && !eff_was {
+                state.turbo_on = true;
+                state.turbo_last_flip = now_ms;
+            }
+            if !state.turbo_blocked && eff_pressed {
+                if now_ms.saturating_sub(state.turbo_last_flip) >= half {
+                    state.turbo_on = !state.turbo_on;
+                    state.turbo_last_flip = now_ms;
+                }
+                if state.turbo_on {
+                    if let Some(target) = parse_button(code) {
+                        ctx.out_buttons.insert(target);
+                    } else if code.starts_with("KEY_") {
+                        press_held(ctx.key_owners, code, owner, ctx.key_events);
+                    }
+                } else if code.starts_with("KEY_") {
+                    release_held(ctx.key_owners, code, owner, ctx.key_events);
+                }
+            } else if !state.turbo_blocked {
+                if code.starts_with("KEY_") {
+                    release_held(ctx.key_owners, code, owner, ctx.key_events);
+                }
+                state.turbo_on = false;
+                state.turbo_last_flip = 0;
+            }
+        }
+        Action::Toggle { code } => {
+            // Как и Turbo, Toggle — от эффективного нажатия:
+            // Double+Toggle не переключается с первого клика.
+            if eff_pressed && !eff_was {
+                state.toggle_latched = !state.toggle_latched;
+                if code.starts_with("KEY_") {
+                    if state.toggle_latched {
+                        press_held(ctx.key_owners, code, owner, ctx.key_events);
+                    } else {
+                        release_held(ctx.key_owners, code, owner, ctx.key_events);
+                    }
+                }
+            }
+            if state.toggle_latched {
+                if let Some(target) = parse_button(code) {
+                    ctx.out_buttons.insert(target);
+                }
+            }
+        }
+        Action::Shift { .. } => {}
+        Action::GyroToggle => {
+            if eff_pressed && !eff_was {
+                *ctx.gyro_master_on =
+                    Some(!(*ctx.gyro_master_on).unwrap_or(ctx.profile.gyro.enabled));
+            }
+        }
+        Action::GyroOn => {
+            if eff_pressed && !eff_was {
+                *ctx.gyro_master_on = Some(true);
+            }
+        }
+        Action::GyroOff => {
+            if eff_pressed && !eff_was {
+                *ctx.gyro_master_on = Some(false);
+            }
+        }
+        Action::Chord { targets } => {
+            // Комбо: одновременное нажатие всех целей, пока
+            // источник зажат. Клавиши/мышь — по краям через
+            // владельцев, кнопки пада — покадрово в out_buttons.
+            for t in targets {
+                if let Some(code) = t.strip_prefix("key:") {
+                    if eff_pressed && !eff_was {
+                        press_held(ctx.key_owners, code, owner, ctx.key_events);
+                    } else if !eff_pressed && eff_was {
+                        release_held(ctx.key_owners, code, owner, ctx.key_events);
+                    }
+                } else if let Some(code) = t.strip_prefix("button:") {
+                    if eff_pressed {
+                        if let Some(flag) = parse_button(code) {
+                            ctx.out_buttons.insert(flag);
+                        }
+                    }
+                } else if let Some(btn) = t.strip_prefix("mouse:") {
+                    if eff_pressed && !eff_was {
+                        press_held(ctx.mouse_owners, btn, owner, ctx.mouse_events);
+                    } else if !eff_pressed && eff_was {
+                        release_held(ctx.mouse_owners, btn, owner, ctx.mouse_events);
+                    }
+                }
+            }
+        }
+        Action::Radial { menu } => {
+            // Radial-меню (4b): открыто, пока зажата кнопка-
+            // источник; сектор — отклонение правого стика;
+            // при отпускании действие сектора — импульс.
+            if eff_pressed && !eff_was && ctx.profile.radial_menus.iter().any(|m| &m.name == menu) {
+                *ctx.radial = Some(RadialOpen {
+                    menu: menu.clone(),
+                    source: radial_source,
+                    selected: None,
+                });
+            }
+            if eff_pressed {
+                if let Some(open) = (*ctx.radial).as_mut() {
+                    let count = ctx
+                        .profile
+                        .radial_menus
+                        .iter()
+                        .find(|m| m.name == *menu)
+                        .map(|m| m.sectors.len())
+                        .unwrap_or(0);
+                    open.selected = sector_from_stick(
+                        stick_rx as f32 / 32768.0,
+                        stick_ry as f32 / 32768.0,
+                        count,
+                    );
+                }
+            } else if eff_was
+                && (*ctx.radial).as_ref().map(|open| open.source) == Some(radial_source)
+            {
+                *ctx.radial_fire = true;
+            }
+        }
+        Action::Combo { name } => {
+            if eff_pressed && !eff_was {
+                if let Some(idx) = ctx.profile.combos.iter().position(|c| &c.name == name) {
+                    let slot = &mut ctx.combo_players[idx];
+                    if slot.is_none() {
+                        *slot = Some(ComboPlayer::new(ctx.profile.combos[idx].clone()));
+                    }
+                    if let Some(player) = slot.as_mut() {
+                        if !player.is_running() {
+                            player.start(now_ms);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl Engine {
     pub fn new(profile: Profile) -> Self {
+        // Best-effort нормализация алиасов источников: профиль, собранный
+        // не через from_toml (UI черновик, тесты), тоже должен работать.
+        // Конфликт алиасов при этом игнорируется — полную валидацию на
+        // границе делают IPC/CLI через Profile::validate.
+        let mut profile = profile;
+        let _ = profile.canonicalize_button_names();
+        profile.stick_to_mouse.migrate_legacy();
         let base = profile
             .layers
             .first()
@@ -276,6 +589,11 @@ impl Engine {
             combo_stick: [None; 2],
             combo_trigger: [None; 2],
             zone_turbo: HashMap::new(),
+            zone_toggle: HashMap::new(),
+            combo_held_buttons: Vec::new(),
+            zone_prev_active: HashMap::new(),
+            zone_suppressed: std::collections::HashSet::new(),
+            turbo_blocked: [false; N],
             radial: None,
             radial_pulse: None,
             gyro_processor: GyroProcessor::new(),
@@ -292,6 +610,7 @@ impl Engine {
             turbo_on: [false; N],
             turbo_last_flip: [0; N],
             activators: std::array::from_fn(|_| None),
+            binding_states: HashMap::new(),
             pulse_until: [0; N],
             prev_effective: [false; N],
             key_owners: HashMap::new(),
@@ -307,25 +626,65 @@ impl Engine {
     pub fn release_held(&mut self) -> ReleaseBatch {
         self.radial = None;
         self.radial_pulse = None;
-        let mut keys = Vec::new();
-        let mut mouse = Vec::new();
-        drain_held(&mut self.key_owners, &mut keys);
-        drain_held(&mut self.mouse_owners, &mut mouse);
+        // Полный стоп (аудит 2026-12-10, P1): раньше отпускались только
+        // владельцы кодов, а зоны/турбо/комбо следующим же кадром жали
+        // свои коды снова — mute на время записи макроса не работал.
+        // Комбо останавливаем, их аналоговые переопределения и удержанные
+        // кнопки пада сбрасываем, импульсы активаторов гасим.
+        for slot in &mut self.combo_players {
+            if let Some(player) = slot.as_mut() {
+                player.stop();
+            }
+        }
+        self.combo_held_buttons.clear();
+        self.combo_stick = [None; 2];
+        self.combo_trigger = [None; 2];
+        self.pulse_until = [0; N];
+        // Зажатые сейчас источники турбо блокируем до физического
+        // отпускания: иначе турбо пережмёт цель в следующем кадре.
+        for (i, (_, flag)) in ALL_BUTTONS.iter().enumerate() {
+            if self.prev_buttons.contains(*flag) {
+                self.turbo_blocked[i] = true;
+            }
+            self.turbo_on[i] = false;
+            self.turbo_last_flip[i] = 0;
+        }
+        // Активные сейчас зоны: обычные не пережмут (состояние фронта —
+        // в zone_prev_active), turbo-маппинги подавляем до выхода из зоны.
+        self.zone_suppressed = self
+            .zone_prev_active
+            .iter()
+            .filter(|(_, active)| **active)
+            .map(|(key, _)| *key)
+            .collect();
+        // Toggle-цели зон отпущены drain_held ниже — защёлки забываем,
+        // иначе включённая клавиша/кнопка мыши потеряла бы владельца.
+        self.zone_toggle.clear();
+        // Привязки активаторов: импульсы гасим, турбо блокируем до
+        // отпускания (как источники кнопок выше); детекторы не сбрасываем.
+        for ((layer_idx, bi), st) in &mut self.binding_states {
+            st.pulse_until = 0;
+            st.exec.turbo_on = false;
+            st.exec.turbo_last_flip = 0;
+            let held = self
+                .profile
+                .layers
+                .get(*layer_idx)
+                .and_then(|l| l.activator_bindings.get(*bi))
+                .and_then(|b| parse_button(&b.button))
+                .map(|flag| self.prev_buttons.contains(flag))
+                .unwrap_or(false);
+            if held {
+                st.exec.turbo_blocked = true;
+            }
+        }
+        let mut key_events = Vec::new();
+        let mut mouse_events = Vec::new();
+        drain_held(&mut self.key_owners, &mut key_events);
+        drain_held(&mut self.mouse_owners, &mut mouse_events);
         ReleaseBatch {
-            key_events: keys
-                .into_iter()
-                .map(|code| KeyEvent {
-                    code,
-                    pressed: false,
-                })
-                .collect(),
-            mouse_events: mouse
-                .into_iter()
-                .map(|button| MouseEvent {
-                    button,
-                    pressed: false,
-                })
-                .collect(),
+            key_events,
+            mouse_events,
         }
     }
 
@@ -334,8 +693,14 @@ impl Engine {
     /// виртуальные клавиатуру/мышь, иначе коды залипнут.
     pub fn set_profile(&mut self, profile: Profile) -> ReleaseBatch {
         let batch = self.release_held();
+        let mut profile = profile;
+        let _ = profile.canonicalize_button_names();
+        profile.stick_to_mouse.migrate_legacy();
         self.profile = profile;
-        self.prev_buttons = Buttons::empty();
+        // prev_buttons НЕ сбрасываем: это последнее физическое состояние.
+        // Сброс в empty заставлял детекторы шорткатов/слотов и краевую
+        // логику видеть удержанную хорду как новое нажатие (аудит 2026-12-10).
+        // Детекторы ниже сеются этим состоянием.
         self.toggle_latched = [false; N];
         self.turbo_on = [false; N];
         self.turbo_last_flip = [0; N];
@@ -345,7 +710,13 @@ impl Engine {
         self.combo_players = vec![None; self.profile.combos.len()];
         self.combo_stick = [None; 2];
         self.combo_trigger = [None; 2];
+        self.combo_held_buttons.clear();
         self.zone_turbo.clear();
+        self.zone_prev_active.clear();
+        self.zone_suppressed.clear();
+        self.zone_toggle.clear();
+        self.binding_states.clear();
+        self.turbo_blocked = [false; N];
         self.radial = None;
         self.radial_pulse = None;
         self.gyro_processor.reset();
@@ -368,11 +739,46 @@ impl Engine {
             .unwrap_or_else(|_| ShortcutDetector::new(Vec::new()).unwrap());
         self.slot_detector = SlotHotkeyDetector::new(self.profile.slot_hotkeys.clone())
             .unwrap_or_else(|_| SlotHotkeyDetector::new(Vec::new()).unwrap());
+        self.shortcut_detector.seed(self.prev_buttons);
+        self.slot_detector.seed(self.prev_buttons);
         batch
     }
 
     pub fn profile(&self) -> &Profile {
         &self.profile
+    }
+
+    /// Применить импульс radial-сектора кадра: цель удерживается до
+    /// дедлайна, затем отпускается владельцем Radial.
+    fn apply_radial_pulse(
+        &mut self,
+        now_ms: u64,
+        out_buttons: &mut Buttons,
+        key_events: &mut Vec<KeyEvent>,
+        mouse_events: &mut Vec<MouseEvent>,
+    ) {
+        if let Some(pulse) = self.radial_pulse.take() {
+            if now_ms < pulse.until {
+                match crate::profile::parse_target(&pulse.target) {
+                    Some(("key", code)) => {
+                        press_held(&mut self.key_owners, code, Owner::Radial, key_events)
+                    }
+                    Some(("mouse", button)) => {
+                        press_held(&mut self.mouse_owners, button, Owner::Radial, mouse_events)
+                    }
+                    Some(("button", name)) => {
+                        if let Some(flag) = parse_button(name) {
+                            out_buttons.insert(flag);
+                        }
+                    }
+                    _ => {}
+                }
+                self.radial_pulse = Some(pulse);
+            } else {
+                release_owner(&mut self.key_owners, Owner::Radial, key_events);
+                release_owner(&mut self.mouse_owners, Owner::Radial, mouse_events);
+            }
+        }
     }
 
     /// Закрыть radial-меню и запустить действие выбранного сектора:
@@ -410,7 +816,7 @@ impl Engine {
         }
         self.radial_pulse = Some(RadialPulse {
             target: sector.target.clone(),
-            until: now_ms + RADIAL_PULSE_MS,
+            until: now_ms.saturating_add(RADIAL_PULSE_MS),
         });
     }
 
@@ -439,7 +845,32 @@ impl Engine {
         now_ms: u64,
         dt_ms: f32,
     ) -> EngineOutput {
+        // Аудит 2026-12-10: время в движке монотонно. Скачок wall clock
+        // назад (или ручной now_ms меньше прошлого) клампится к последнему
+        // кадру — дедлайны не замораживаются и не «вспоминают» окно Double.
+        let now_ms = match self.prev_now_ms {
+            Some(prev) => now_ms.max(prev),
+            None => now_ms,
+        };
+        let dt_ms = if dt_ms.is_finite() {
+            dt_ms.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
         let mut pad = *input;
+        // Санитайз float-входа на границе движка (страховочный слой поверх
+        // санитайза в парсерах): NaN/Inf gyro/accel не доходят до
+        // процессоров и выходного пада.
+        for v in &mut pad.gyro {
+            if !v.is_finite() {
+                *v = 0.0;
+            }
+        }
+        for v in &mut pad.accel {
+            if !v.is_finite() {
+                *v = 0.0;
+            }
+        }
         let (lx, ly) = self.profile.analog.left_stick.process(input.lx, input.ly);
         let (rx, ry) = self.profile.analog.right_stick.process(input.rx, input.ry);
         pad.lx = lx;
@@ -452,22 +883,109 @@ impl Engine {
         let mut key_events = Vec::new();
         let mut mouse_events = Vec::new();
         let mut rumble_events = Vec::new();
-        let mut pressed_keys = Vec::new();
-        let mut released_keys = Vec::new();
-        let mut pressed_mouse = Vec::new();
-        let mut released_mouse = Vec::new();
+        // События клавиш/мыши владельцы пишут прямо в key_events/mouse_events
+        // в момент генерации — порядок press/release внутри кадра сохраняется.
 
-        // Shift (p4-2): Shift-кнопки базового слоя удерживают целевой слой.
-        if let Some(base) = self.profile.layers.first() {
-            for (name, action) in &base.map {
-                if let Action::Shift { layer: target } = action {
-                    if let Some(flag) = parse_button(name) {
-                        if input.buttons.contains(flag) {
-                            self.layer_stack.activate_shift(target);
-                        } else if self.prev_buttons.contains(flag) {
-                            self.layer_stack.release_shift(target);
+        // Shift (p4-2): Shift-кнопки базового слоя и уже активного
+        // (сдвинутого) слоя удерживают целевой слой. Аудит 2026-12-10:
+        // раньше смотрелся только базовый слой — вложенный Shift из
+        // сдвинутого слоя был мёртв при валидном профиле.
+        // Величины зон и списки зон нужны рано: Shift-маппинг зоны
+        // влияет на активный слой уже этого кадра (как Shift-кнопка).
+        // Величина — по сырому вводу, до deadzone и кривой.
+        let stick_mag = |x: i16, y: i16| -> f32 {
+            ((x as f32 / 32768.0).powi(2) + (y as f32 / 32768.0).powi(2))
+                .sqrt()
+                .clamp(0.0, 1.0)
+        };
+        let mags = [
+            stick_mag(input.lx, input.ly),
+            stick_mag(input.rx, input.ry),
+            input.lt as f32 / 255.0,
+            input.rt as f32 / 255.0,
+        ];
+        let stick_xy = [
+            (input.lx as f32 / 32768.0, input.ly as f32 / 32768.0),
+            (input.rx as f32 / 32768.0, input.ry as f32 / 32768.0),
+            (0.0, 0.0),
+            (0.0, 0.0),
+        ];
+        let zone_lists = [
+            &self.profile.analog.left_stick.zones,
+            &self.profile.analog.right_stick.zones,
+            &self.profile.analog.left_trigger.zones,
+            &self.profile.analog.right_trigger.zones,
+        ];
+        // Активный Shift зоны: последний совпавший в порядке
+        // LS -> RS -> LT -> RT побеждает (зоны глобальны, не по слоям).
+        let mut zone_shift_target: Option<String> = None;
+        for (src, zones) in zone_lists.iter().enumerate() {
+            for zone in zones.iter() {
+                let active = if src < 2 {
+                    zone.contains_directional(mags[src], stick_xy[src].0, stick_xy[src].1)
+                } else {
+                    zone.contains(mags[src])
+                };
+                if !active {
+                    continue;
+                }
+                for mapping in &zone.mappings {
+                    if let Some(ZoneAction::Shift(layer)) = parse_zone_action(mapping) {
+                        if self.profile.layers.iter().any(|l| l.name == layer) {
+                            zone_shift_target = Some(layer.to_string());
                         }
                     }
+                }
+            }
+        }
+        let shifted_at_start = self.layer_stack.shifted().map(|s| s.to_string());
+        // Активный слой вычисляется детерминированно каждый кадр проходом
+        // цепочки от базового слоя: удерживаемый Shift в текущем слое
+        // ведёт в целевой, оттуда — дальше (вложенные слои). Отпускание
+        // источника обрывает цепочку на предыдущем слое без мерцания;
+        // отпускание всех — возврат в базовый. `shift_path_names` — слои
+        // цепочки для подавления Shift-источников в паде ниже.
+        let mut shift_path_names: Vec<String> = Vec::new();
+        {
+            let base_name = self.profile.layers.first().map(|l| l.name.clone());
+            if let Some(base0) = &base_name {
+                let mut visited: Vec<String> = vec![base0.clone()];
+                shift_path_names.push(base0.clone());
+                let mut current = base0.clone();
+                while let Some(layer) = self.profile.layers.iter().find(|l| l.name == current) {
+                    let mut next: Option<String> = None;
+                    for (name, action) in &layer.map {
+                        if let Action::Shift { layer: target } = action {
+                            if let Some(flag) = parse_button(name) {
+                                if input.buttons.contains(flag) {
+                                    next = Some(target.clone());
+                                }
+                            }
+                        }
+                    }
+                    match next {
+                        Some(target) if !visited.contains(&target) => {
+                            visited.push(target.clone());
+                            shift_path_names.push(target.clone());
+                            current = target;
+                        }
+                        _ => break,
+                    }
+                }
+                // Shift зоны поверх цепочки кнопок: целевой слой активен,
+                // пока вход в зоне (цель — база = возврат в базу).
+                if let Some(target) = &zone_shift_target {
+                    if *target != current {
+                        if !shift_path_names.contains(target) {
+                            shift_path_names.push(target.clone());
+                        }
+                        current = target.clone();
+                    }
+                }
+                if Some(&current) != base_name.as_ref() {
+                    self.layer_stack.activate_shift(&current);
+                } else {
+                    self.layer_stack.clear();
                 }
             }
         }
@@ -483,11 +1001,12 @@ impl Engine {
         // отпускаем — источник может быть не замаплен в новом слое, и
         // edge-отпускание до него уже не дойдёт (аудит P1).
         let active_name = self.layer_stack.current();
-        if active_name != self.prev_layer {
-            release_owner(&mut self.key_owners, Owner::Layer, &mut released_keys);
-            release_owner(&mut self.mouse_owners, Owner::Layer, &mut released_mouse);
-            release_owner(&mut self.key_owners, Owner::Radial, &mut released_keys);
-            release_owner(&mut self.mouse_owners, Owner::Radial, &mut released_mouse);
+        let layer_changed = active_name != self.prev_layer;
+        if layer_changed {
+            release_layer_owners(&mut self.key_owners, &mut key_events);
+            release_layer_owners(&mut self.mouse_owners, &mut mouse_events);
+            release_owner(&mut self.key_owners, Owner::Radial, &mut key_events);
+            release_owner(&mut self.mouse_owners, Owner::Radial, &mut mouse_events);
             self.radial = None;
             self.radial_pulse = None;
             self.toggle_latched = [false; N];
@@ -495,6 +1014,7 @@ impl Engine {
             self.turbo_last_flip = [0; N];
             self.pulse_until = [0; N];
             self.prev_effective = [false; N];
+            self.binding_states.clear();
             self.prev_layer = active_name.to_string();
         }
         let layer_opt = self
@@ -503,6 +1023,12 @@ impl Engine {
             .iter()
             .find(|l| l.name == active_name)
             .or_else(|| self.profile.layers.first());
+        let active_layer_idx = self
+            .profile
+            .layers
+            .iter()
+            .position(|l| l.name == active_name)
+            .unwrap_or(0);
 
         let mut out_buttons = input.buttons;
         // Отложенное срабатывание radial: метод требует &mut self,
@@ -517,6 +1043,30 @@ impl Engine {
                     out_buttons.remove(flag);
                 }
             }
+            // Аудит 2026-12-10: Shift-кнопки слоёв-кандидатов (базовый,
+            // сдвинутый на старте кадра, активный после Shift-обработки,
+            // цепочка Shift этого кадра) не должны протекать в виртуальный
+            // пад, находясь в сдвинутом слое, где они не замаплены
+            // (раньше оставались в out_buttons).
+            {
+                let base_name = self.profile.layers.first().map(|l| l.name.clone());
+                for l in &self.profile.layers {
+                    let is_candidate = Some(&l.name) == base_name.as_ref()
+                        || Some(&l.name) == shifted_at_start.as_ref()
+                        || l.name == active_name
+                        || shift_path_names.contains(&l.name);
+                    if !is_candidate {
+                        continue;
+                    }
+                    for (name, action) in &l.map {
+                        if matches!(action, Action::Shift { .. }) {
+                            if let Some(flag) = parse_button(name) {
+                                out_buttons.remove(flag);
+                            }
+                        }
+                    }
+                }
+            }
             for (i, (name, flag)) in ALL_BUTTONS.iter().enumerate() {
                 let pressed = input.buttons.contains(*flag);
                 let was_pressed = self.prev_buttons.contains(*flag);
@@ -525,8 +1075,12 @@ impl Engine {
                 };
                 // Активатор (Фаза 4): не-Start активаторы дают импульс,
                 // который превращается в виртуальное нажатие на 50 мс.
+                // Аудит 2026-12-10: при смене слоя в этом кадре удержанная
+                // кнопка переприменяется в новом слое (eff_was=false):
+                // владельцы прежнего слоя уже отпущены выше, и без этого
+                // Key/Mouse/Chord не нажимались до пере-нажатия.
                 let mut eff_pressed = pressed;
-                let mut eff_was = was_pressed;
+                let mut eff_was = if layer_changed { false } else { was_pressed };
                 if let Some(cfg) = layer.activators.get(*name) {
                     if cfg.kind != ActivatorKind::Start {
                         let slot = &mut self.activators[i];
@@ -538,7 +1092,7 @@ impl Engine {
                             .map(|activator| activator.update(pressed, now_ms))
                             .unwrap_or(false);
                         if fired {
-                            self.pulse_until[i] = now_ms + 50;
+                            self.pulse_until[i] = now_ms.saturating_add(50);
                         }
                         eff_pressed =
                             fired || (self.pulse_until[i] != 0 && now_ms < self.pulse_until[i]);
@@ -546,233 +1100,104 @@ impl Engine {
                         self.prev_effective[i] = eff_pressed;
                     }
                 }
-                match action {
-                    Action::Button { code } => {
-                        if code.eq_ignore_ascii_case("none")
-                            || code.eq_ignore_ascii_case("mute")
-                            || code.is_empty()
-                        {
-                        } else if let Some(target) = parse_button(code) {
-                            if eff_pressed {
-                                out_buttons.insert(target);
-                            }
-                        }
+                let mut exec_state = ActionExecState {
+                    toggle_latched: self.toggle_latched[i],
+                    turbo_on: self.turbo_on[i],
+                    turbo_last_flip: self.turbo_last_flip[i],
+                    turbo_blocked: self.turbo_blocked[i],
+                };
+                {
+                    let mut ctx = ActionExecCtx {
+                        profile: &self.profile,
+                        out_buttons: &mut out_buttons,
+                        key_owners: &mut self.key_owners,
+                        mouse_owners: &mut self.mouse_owners,
+                        key_events: &mut key_events,
+                        mouse_events: &mut mouse_events,
+                        combo_players: &mut self.combo_players,
+                        radial: &mut self.radial,
+                        gyro_master_on: &mut self.gyro_master_on,
+                        radial_fire: &mut radial_fire,
+                    };
+                    execute_action(
+                        &mut ctx,
+                        action,
+                        &mut exec_state,
+                        Owner::Layer(i),
+                        RadialSource::Button(i),
+                        eff_pressed,
+                        eff_was,
+                        now_ms,
+                        input.rx,
+                        input.ry,
+                    );
+                }
+                self.toggle_latched[i] = exec_state.toggle_latched;
+                self.turbo_on[i] = exec_state.turbo_on;
+                self.turbo_last_flip[i] = exec_state.turbo_last_flip;
+                self.turbo_blocked[i] = exec_state.turbo_blocked;
+                // Дополнительные привязки активаторов этой кнопки: каждая
+                // со своим детектором, импульсом 50 мс и действием.
+                for (bi, binding) in layer.activator_bindings.iter().enumerate() {
+                    if parse_button(&binding.button) != Some(*flag) {
+                        continue;
                     }
-                    Action::Key { code } => {
-                        if eff_pressed && !eff_was {
-                            press_held(&mut self.key_owners, code, Owner::Layer, &mut pressed_keys);
-                        } else if !eff_pressed && eff_was {
-                            release_held(
-                                &mut self.key_owners,
-                                code,
-                                Owner::Layer,
-                                &mut released_keys,
-                            );
-                        }
+                    let cfg = ActivatorConfig {
+                        kind: binding.kind,
+                        window_ms: binding.window_ms,
+                        long_ms: binding.long_ms,
+                    };
+                    let st = self
+                        .binding_states
+                        .entry((active_layer_idx, bi))
+                        .or_default();
+                    if st
+                        .detector
+                        .as_ref()
+                        .map(|a| a.config() != cfg)
+                        .unwrap_or(true)
+                    {
+                        st.detector = Some(Activator::new(cfg));
                     }
-                    Action::MouseButton { button } => {
-                        if eff_pressed && !eff_was {
-                            press_held(
-                                &mut self.mouse_owners,
-                                button,
-                                Owner::Layer,
-                                &mut pressed_mouse,
-                            );
-                        } else if !eff_pressed && eff_was {
-                            release_held(
-                                &mut self.mouse_owners,
-                                button,
-                                Owner::Layer,
-                                &mut released_mouse,
-                            );
-                        }
+                    let fired = st
+                        .detector
+                        .as_mut()
+                        .map(|a| a.update(pressed, now_ms))
+                        .unwrap_or(false);
+                    if fired {
+                        st.pulse_until = now_ms.saturating_add(50);
                     }
-                    Action::Turbo { code, rate_hz } => {
-                        let rate = (*rate_hz).clamp(1, 50) as u64;
-                        let half = (1000 / rate / 2).max(1);
-                        if pressed && !was_pressed {
-                            self.turbo_on[i] = true;
-                            self.turbo_last_flip[i] = now_ms;
-                        }
-                        if pressed {
-                            if now_ms.saturating_sub(self.turbo_last_flip[i]) >= half {
-                                self.turbo_on[i] = !self.turbo_on[i];
-                                self.turbo_last_flip[i] = now_ms;
-                            }
-                            if self.turbo_on[i] {
-                                if let Some(target) = parse_button(code) {
-                                    out_buttons.insert(target);
-                                } else if code.starts_with("KEY_") {
-                                    press_held(
-                                        &mut self.key_owners,
-                                        code,
-                                        Owner::Layer,
-                                        &mut pressed_keys,
-                                    );
-                                }
-                            } else if code.starts_with("KEY_") {
-                                release_held(
-                                    &mut self.key_owners,
-                                    code,
-                                    Owner::Layer,
-                                    &mut released_keys,
-                                );
-                            }
-                        } else {
-                            if code.starts_with("KEY_") {
-                                release_held(
-                                    &mut self.key_owners,
-                                    code,
-                                    Owner::Layer,
-                                    &mut released_keys,
-                                );
-                            }
-                            self.turbo_on[i] = false;
-                            self.turbo_last_flip[i] = 0;
-                        }
-                    }
-                    Action::Toggle { code } => {
-                        if pressed && !was_pressed {
-                            self.toggle_latched[i] = !self.toggle_latched[i];
-                            if code.starts_with("KEY_") {
-                                if self.toggle_latched[i] {
-                                    press_held(
-                                        &mut self.key_owners,
-                                        code,
-                                        Owner::Layer,
-                                        &mut pressed_keys,
-                                    );
-                                } else {
-                                    release_held(
-                                        &mut self.key_owners,
-                                        code,
-                                        Owner::Layer,
-                                        &mut released_keys,
-                                    );
-                                }
-                            }
-                        }
-                        if self.toggle_latched[i] {
-                            if let Some(target) = parse_button(code) {
-                                out_buttons.insert(target);
-                            }
-                        }
-                    }
-                    Action::Shift { .. } => {}
-                    Action::GyroToggle => {
-                        if eff_pressed && !eff_was {
-                            self.gyro_master_on =
-                                Some(!self.gyro_master_on.unwrap_or(self.profile.gyro.enabled));
-                        }
-                    }
-                    Action::GyroOn => {
-                        if eff_pressed && !eff_was {
-                            self.gyro_master_on = Some(true);
-                        }
-                    }
-                    Action::GyroOff => {
-                        if eff_pressed && !eff_was {
-                            self.gyro_master_on = Some(false);
-                        }
-                    }
-                    Action::Chord { targets } => {
-                        // Комбо: одновременное нажатие всех целей, пока
-                        // источник зажат. Клавиши/мышь — по краям через
-                        // владельцев, кнопки пада — покадрово в out_buttons.
-                        for t in targets {
-                            if let Some(code) = t.strip_prefix("key:") {
-                                if eff_pressed && !eff_was {
-                                    press_held(
-                                        &mut self.key_owners,
-                                        code,
-                                        Owner::Layer,
-                                        &mut pressed_keys,
-                                    );
-                                } else if !eff_pressed && eff_was {
-                                    release_held(
-                                        &mut self.key_owners,
-                                        code,
-                                        Owner::Layer,
-                                        &mut released_keys,
-                                    );
-                                }
-                            } else if let Some(code) = t.strip_prefix("button:") {
-                                if eff_pressed {
-                                    if let Some(flag) = parse_button(code) {
-                                        out_buttons.insert(flag);
-                                    }
-                                }
-                            } else if let Some(btn) = t.strip_prefix("mouse:") {
-                                if eff_pressed && !eff_was {
-                                    press_held(
-                                        &mut self.mouse_owners,
-                                        btn,
-                                        Owner::Layer,
-                                        &mut pressed_mouse,
-                                    );
-                                } else if !eff_pressed && eff_was {
-                                    release_held(
-                                        &mut self.mouse_owners,
-                                        btn,
-                                        Owner::Layer,
-                                        &mut released_mouse,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    Action::Radial { menu } => {
-                        // Radial-меню (4b): открыто, пока зажата кнопка-
-                        // источник; сектор — отклонение правого стика;
-                        // при отпускании действие сектора — импульс.
-                        if eff_pressed
-                            && !eff_was
-                            && self.profile.radial_menus.iter().any(|m| &m.name == menu)
-                        {
-                            self.radial = Some(RadialOpen {
-                                menu: menu.clone(),
-                                source: i,
-                                selected: None,
-                            });
-                        }
-                        if eff_pressed {
-                            if let Some(open) = self.radial.as_mut() {
-                                let count = self
-                                    .profile
-                                    .radial_menus
-                                    .iter()
-                                    .find(|m| m.name == *menu)
-                                    .map(|m| m.sectors.len())
-                                    .unwrap_or(0);
-                                open.selected = sector_from_stick(
-                                    input.rx as f32 / 32768.0,
-                                    input.ry as f32 / 32768.0,
-                                    count,
-                                );
-                            }
-                        } else if eff_was && self.radial.as_ref().map(|open| open.source) == Some(i)
-                        {
-                            radial_fire = true;
-                        }
-                    }
-                    Action::Combo { name } => {
-                        if eff_pressed && !eff_was {
-                            if let Some(idx) =
-                                self.profile.combos.iter().position(|c| &c.name == name)
-                            {
-                                let slot = &mut self.combo_players[idx];
-                                if slot.is_none() {
-                                    *slot =
-                                        Some(ComboPlayer::new(self.profile.combos[idx].clone()));
-                                }
-                                if let Some(player) = slot.as_mut() {
-                                    if !player.is_running() {
-                                        player.start(now_ms);
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    let b_pressed = fired || (st.pulse_until != 0 && now_ms < st.pulse_until);
+                    let b_was = if layer_changed {
+                        false
+                    } else {
+                        st.prev_effective
+                    };
+                    st.prev_effective = b_pressed;
+                    let mut ctx = ActionExecCtx {
+                        profile: &self.profile,
+                        out_buttons: &mut out_buttons,
+                        key_owners: &mut self.key_owners,
+                        mouse_owners: &mut self.mouse_owners,
+                        key_events: &mut key_events,
+                        mouse_events: &mut mouse_events,
+                        combo_players: &mut self.combo_players,
+                        radial: &mut self.radial,
+                        gyro_master_on: &mut self.gyro_master_on,
+                        radial_fire: &mut radial_fire,
+                    };
+                    execute_action(
+                        &mut ctx,
+                        &binding.action,
+                        &mut st.exec,
+                        Owner::Binding(active_layer_idx, bi),
+                        RadialSource::Binding(active_layer_idx, bi),
+                        b_pressed,
+                        b_was,
+                        now_ms,
+                        input.rx,
+                        input.ry,
+                    );
                 }
             }
         }
@@ -784,31 +1209,7 @@ impl Engine {
         if radial_fire {
             self.fire_radial(now_ms);
         }
-        if let Some(pulse) = self.radial_pulse.take() {
-            if now_ms < pulse.until {
-                match crate::profile::parse_target(&pulse.target) {
-                    Some(("key", code)) => {
-                        press_held(&mut self.key_owners, code, Owner::Radial, &mut pressed_keys)
-                    }
-                    Some(("mouse", button)) => press_held(
-                        &mut self.mouse_owners,
-                        button,
-                        Owner::Radial,
-                        &mut pressed_mouse,
-                    ),
-                    Some(("button", name)) => {
-                        if let Some(flag) = parse_button(name) {
-                            out_buttons.insert(flag);
-                        }
-                    }
-                    _ => {}
-                }
-                self.radial_pulse = Some(pulse);
-            } else {
-                release_owner(&mut self.key_owners, Owner::Radial, &mut released_keys);
-                release_owner(&mut self.mouse_owners, Owner::Radial, &mut released_mouse);
-            }
-        }
+        self.apply_radial_pulse(now_ms, &mut out_buttons, &mut key_events, &mut mouse_events);
 
         // Комбо (p4-3): плееры обновляются каждый кадр, их события
         // применяются поверх обычного ремапа. Завершившееся комбо
@@ -823,13 +1224,20 @@ impl Engine {
             for ev in events {
                 match ev {
                     ComboEvent::PressButton { code } => {
+                        // Аудит 2026-12-10: кнопка пада удерживается состоянием
+                        // combo_held_buttons, а не одним кадром события —
+                        // иначе `PressButton, Pause, ReleaseButton` теряла
+                        // кнопку на всей паузе. Применяется ниже каждый кадр.
                         if let Some(flag) = parse_button(&code) {
-                            out_buttons.insert(flag);
+                            if !self.combo_held_buttons.contains(&(idx, flag)) {
+                                self.combo_held_buttons.push((idx, flag));
+                            }
                         }
                     }
                     ComboEvent::ReleaseButton { code } => {
                         if let Some(flag) = parse_button(&code) {
-                            out_buttons.remove(flag);
+                            self.combo_held_buttons
+                                .retain(|(owner, held)| !(*owner == idx && *held == flag));
                         }
                     }
                     ComboEvent::PressKey { code } => {
@@ -837,7 +1245,7 @@ impl Engine {
                             &mut self.key_owners,
                             &code,
                             Owner::Combo(idx),
-                            &mut pressed_keys,
+                            &mut key_events,
                         );
                     }
                     ComboEvent::ReleaseKey { code } => {
@@ -845,7 +1253,7 @@ impl Engine {
                             &mut self.key_owners,
                             &code,
                             Owner::Combo(idx),
-                            &mut released_keys,
+                            &mut key_events,
                         );
                     }
                     ComboEvent::PressMouse { button } => {
@@ -853,7 +1261,7 @@ impl Engine {
                             &mut self.mouse_owners,
                             &button,
                             Owner::Combo(idx),
-                            &mut pressed_mouse,
+                            &mut mouse_events,
                         );
                     }
                     ComboEvent::ReleaseMouse { button } => {
@@ -861,7 +1269,7 @@ impl Engine {
                             &mut self.mouse_owners,
                             &button,
                             Owner::Combo(idx),
-                            &mut released_mouse,
+                            &mut mouse_events,
                         );
                     }
                     ComboEvent::Stick { side, x, y } => {
@@ -888,12 +1296,11 @@ impl Engine {
                 }
             }
             if !running {
-                release_owner(&mut self.key_owners, Owner::Combo(idx), &mut released_keys);
-                release_owner(
-                    &mut self.mouse_owners,
-                    Owner::Combo(idx),
-                    &mut released_mouse,
-                );
+                // Удержанные кнопки пада снимаем ПОСЛЕ применения ниже:
+                // комбо, завершившееся в этом кадре на PressButton, обязано
+                // показать кнопку в этом кадре и убрать в следующем.
+                release_owner(&mut self.key_owners, Owner::Combo(idx), &mut key_events);
+                release_owner(&mut self.mouse_owners, Owner::Combo(idx), &mut mouse_events);
                 // Снимаем аналоговые переопределения этого комбо.
                 for s in 0..2 {
                     if self.combo_stick[s]
@@ -912,28 +1319,30 @@ impl Engine {
                 self.combo_players[idx] = None;
             }
         }
+        // Удержанные комбо-кнопки пада — в выходной пад каждый кадр.
+        for (_, flag) in &self.combo_held_buttons {
+            out_buttons.insert(*flag);
+        }
+        // Теперь снимаем удержанные кнопки завершившихся комбо.
+        {
+            let running: Vec<usize> = self
+                .combo_players
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| slot.as_ref().map(|p| p.is_running()).unwrap_or(false))
+                .map(|(idx, _)| idx)
+                .collect();
+            self.combo_held_buttons
+                .retain(|(owner, _)| running.contains(owner));
+        }
 
         // Зоны стиков/триггеров (p4-4): величина по сырому вводу, до
-        // deadzone и кривой. Вход в зону = нажатие маппингов, выход =
-        // отпускание. Владелец — глобальный индекс зоны; повторные
-        // press/release отсекаются владельцами без аллокаций.
-        let stick_mag = |x: i16, y: i16| -> f32 {
-            ((x as f32 / 32768.0).powi(2) + (y as f32 / 32768.0).powi(2))
-                .sqrt()
-                .clamp(0.0, 1.0)
-        };
-        let mags = [
-            stick_mag(input.lx, input.ly),
-            stick_mag(input.rx, input.ry),
-            input.lt as f32 / 255.0,
-            input.rt as f32 / 255.0,
-        ];
-        let stick_xy = [
-            (input.lx as f32 / 32768.0, input.ly as f32 / 32768.0),
-            (input.rx as f32 / 32768.0, input.ry as f32 / 32768.0),
-            (0.0, 0.0),
-            (0.0, 0.0),
-        ];
+        // deadzone и кривой (посчитана в начале кадра выше — Shift зоны
+        // нужен активному слою). Вход в зону = нажатие маппингов,
+        // выход = отпускание. Владелец — глобальный индекс зоны.
+        let mut zone_radial_fire = false;
+        // Перезахват списка зон: ранний borrow выше нужен только
+        // Shift-расчёту; иначе он жил бы через fire_radial кадра.
         let zone_lists = [
             &self.profile.analog.left_stick.zones,
             &self.profile.analog.right_stick.zones,
@@ -951,13 +1360,36 @@ impl Engine {
                 };
                 let owner = Owner::Zone(zone_idx);
                 for (map_idx, mapping) in zone.mappings.iter().enumerate() {
-                    // Повтор по времени — только через назначение Turbo:
-                    // `turbo:<rate_hz>:<key|button|mouse>:<код>`, например
-                    // `turbo:10:mouse:BTN_WHEEL_UP`. Прямого таймера в зоне нет.
-                    if let Some(rest) = mapping.strip_prefix("turbo:") {
-                        if let Some((rate_s, inner)) = rest.split_once(':') {
-                            if let Ok(rate) = rate_s.parse::<u32>() {
-                                let rate = rate.clamp(1, 50) as u64;
+                    let prev_active = self
+                        .zone_prev_active
+                        .insert((zone_idx, map_idx), active)
+                        .unwrap_or(false);
+                    let entered = active && !prev_active;
+                    let exited = !active && prev_active;
+                    match parse_zone_action(mapping) {
+                        Some(ZoneAction::Hold(t)) => apply_zone_hold_target(
+                            t.kind,
+                            t.code,
+                            active,
+                            entered,
+                            exited,
+                            owner,
+                            &mut out_buttons,
+                            &mut self.key_owners,
+                            &mut self.mouse_owners,
+                            &mut key_events,
+                            &mut mouse_events,
+                        ),
+                        // Повтор по времени — назначением Turbo:
+                        // `turbo:<rate_hz>:<key|button|mouse>:<код>`.
+                        Some(ZoneAction::Turbo { rate_hz, target }) => {
+                            // После release_held turbo-маппинг молчит,
+                            // пока стик не выйдет из зоны и не войдёт снова.
+                            if self.zone_suppressed.contains(&(zone_idx, map_idx)) {
+                                self.zone_turbo
+                                    .insert((zone_idx, map_idx), (false, u64::MAX));
+                            } else {
+                                let rate = rate_hz.clamp(1, 50) as u64;
                                 let half = (1000 / rate / 2).max(1);
                                 let (mut on, mut last) = self
                                     .zone_turbo
@@ -978,73 +1410,221 @@ impl Engine {
                                 }
                                 self.zone_turbo.insert((zone_idx, map_idx), (on, last));
                                 let on = on && active;
-                                if let Some(code) = inner.strip_prefix("key:") {
-                                    if on {
-                                        press_held(
-                                            &mut self.key_owners,
-                                            code,
-                                            owner,
-                                            &mut pressed_keys,
-                                        );
-                                    } else {
-                                        release_held(
-                                            &mut self.key_owners,
-                                            code,
-                                            owner,
-                                            &mut released_keys,
-                                        );
-                                    }
-                                } else if let Some(code) = inner.strip_prefix("button:") {
-                                    if on {
-                                        if let Some(flag) = parse_button(code) {
-                                            out_buttons.insert(flag);
+                                match target.kind {
+                                    "key" => {
+                                        if on {
+                                            press_held(
+                                                &mut self.key_owners,
+                                                target.code,
+                                                owner,
+                                                &mut key_events,
+                                            );
+                                        } else {
+                                            release_held(
+                                                &mut self.key_owners,
+                                                target.code,
+                                                owner,
+                                                &mut key_events,
+                                            );
                                         }
                                     }
-                                } else if let Some(btn) = inner.strip_prefix("mouse:") {
-                                    if on {
-                                        press_held(
-                                            &mut self.mouse_owners,
-                                            btn,
-                                            owner,
-                                            &mut pressed_mouse,
-                                        );
-                                    } else {
-                                        release_held(
-                                            &mut self.mouse_owners,
-                                            btn,
-                                            owner,
-                                            &mut released_mouse,
-                                        );
+                                    "button" => {
+                                        if on {
+                                            if let Some(flag) = parse_button(target.code) {
+                                                out_buttons.insert(flag);
+                                            }
+                                        }
+                                    }
+                                    "mouse" => {
+                                        if on {
+                                            press_held(
+                                                &mut self.mouse_owners,
+                                                target.code,
+                                                owner,
+                                                &mut mouse_events,
+                                            );
+                                        } else {
+                                            release_held(
+                                                &mut self.mouse_owners,
+                                                target.code,
+                                                owner,
+                                                &mut mouse_events,
+                                            );
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        // Toggle зоны: вход в зону переворачивает защёлку;
+                        // включённая цель остаётся нажатой и вне зоны.
+                        Some(ZoneAction::Toggle { target }) => {
+                            if entered {
+                                let on = {
+                                    let latch = self
+                                        .zone_toggle
+                                        .entry((zone_idx, map_idx))
+                                        .or_insert(false);
+                                    *latch = !*latch;
+                                    *latch
+                                };
+                                match target.kind {
+                                    "key" => {
+                                        if on {
+                                            press_held(
+                                                &mut self.key_owners,
+                                                target.code,
+                                                owner,
+                                                &mut key_events,
+                                            );
+                                        } else {
+                                            release_held(
+                                                &mut self.key_owners,
+                                                target.code,
+                                                owner,
+                                                &mut key_events,
+                                            );
+                                        }
+                                    }
+                                    "mouse" => {
+                                        if on {
+                                            press_held(
+                                                &mut self.mouse_owners,
+                                                target.code,
+                                                owner,
+                                                &mut mouse_events,
+                                            );
+                                        } else {
+                                            release_held(
+                                                &mut self.mouse_owners,
+                                                target.code,
+                                                owner,
+                                                &mut mouse_events,
+                                            );
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if target.kind == "button"
+                                && self
+                                    .zone_toggle
+                                    .get(&(zone_idx, map_idx))
+                                    .copied()
+                                    .unwrap_or(false)
+                            {
+                                if let Some(flag) = parse_button(target.code) {
+                                    out_buttons.insert(flag);
+                                }
+                            }
+                        }
+                        // Комбо зоны: все цели удерживаются, пока зона активна.
+                        Some(ZoneAction::Chord(payload)) => {
+                            for part in payload.split('+') {
+                                if let Some(t) = parse_zone_target(part) {
+                                    apply_zone_hold_target(
+                                        t.kind,
+                                        t.code,
+                                        active,
+                                        entered,
+                                        exited,
+                                        owner,
+                                        &mut out_buttons,
+                                        &mut self.key_owners,
+                                        &mut self.mouse_owners,
+                                        &mut key_events,
+                                        &mut mouse_events,
+                                    );
+                                }
+                            }
+                        }
+                        // Макрос зоны: старт по входу в зону (как кнопка).
+                        Some(ZoneAction::Combo(name)) => {
+                            if entered {
+                                if let Some(idx) =
+                                    self.profile.combos.iter().position(|c| c.name == name)
+                                {
+                                    let combo = self.profile.combos[idx].clone();
+                                    let slot = &mut self.combo_players[idx];
+                                    if slot.is_none() {
+                                        *slot = Some(ComboPlayer::new(combo));
+                                    }
+                                    if let Some(player) = slot.as_mut() {
+                                        if !player.is_running() {
+                                            player.start(now_ms);
+                                        }
                                     }
                                 }
                             }
                         }
-                        continue;
-                    }
-                    if let Some(code) = mapping.strip_prefix("key:") {
-                        if active {
-                            press_held(&mut self.key_owners, code, owner, &mut pressed_keys);
-                        } else {
-                            release_held(&mut self.key_owners, code, owner, &mut released_keys);
-                        }
-                    } else if let Some(code) = mapping.strip_prefix("button:") {
-                        // Кнопки пада живут в покадровом out_buttons:
-                        // вставляем каждый кадр, пока зона активна.
-                        if active {
-                            if let Some(flag) = parse_button(code) {
-                                out_buttons.insert(flag);
+                        // Shift зоны учтён в начале кадра (активный слой).
+                        Some(ZoneAction::Shift(_)) => {}
+                        // Radial зоны: открыто в зоне, сектор — правый стик,
+                        // действие сектора импульсом при выходе из зоны.
+                        Some(ZoneAction::Radial(menu)) => {
+                            let source = RadialSource::Zone(zone_idx, map_idx);
+                            if entered
+                                && self
+                                    .profile
+                                    .radial_menus
+                                    .iter()
+                                    .any(|m| m.name.as_str() == menu)
+                            {
+                                self.radial = Some(RadialOpen {
+                                    menu: menu.to_string(),
+                                    source,
+                                    selected: None,
+                                });
+                            }
+                            if active {
+                                if let Some(open) = self.radial.as_mut() {
+                                    if open.source == source {
+                                        let count = self
+                                            .profile
+                                            .radial_menus
+                                            .iter()
+                                            .find(|m| m.name.as_str() == menu)
+                                            .map(|m| m.sectors.len())
+                                            .unwrap_or(0);
+                                        open.selected = sector_from_stick(
+                                            input.rx as f32 / 32768.0,
+                                            input.ry as f32 / 32768.0,
+                                            count,
+                                        );
+                                    }
+                                }
+                            } else if exited
+                                && self.radial.as_ref().map(|o| o.source) == Some(source)
+                            {
+                                zone_radial_fire = true;
                             }
                         }
-                    } else if let Some(btn) = mapping.strip_prefix("mouse:") {
-                        if active {
-                            press_held(&mut self.mouse_owners, btn, owner, &mut pressed_mouse);
-                        } else {
-                            release_held(&mut self.mouse_owners, btn, owner, &mut released_mouse);
+                        Some(ZoneAction::GyroToggle) if entered => {
+                            self.gyro_master_on =
+                                Some(!self.gyro_master_on.unwrap_or(self.profile.gyro.enabled));
                         }
+                        Some(ZoneAction::GyroOn) if entered => {
+                            self.gyro_master_on = Some(true);
+                        }
+                        Some(ZoneAction::GyroOff) if entered => {
+                            self.gyro_master_on = Some(false);
+                        }
+                        // Gyro-действия вне фронты входа ничего не делают.
+                        Some(_) => {}
+                        None => {}
+                    }
+                    if !active {
+                        self.zone_suppressed.remove(&(zone_idx, map_idx));
                     }
                 }
                 zone_idx += 1;
             }
+        }
+        // Radial зоны запускается при выходе из зоны (цикл зон выше по
+        // кадру, чем обработка импульсов кнопок) — импульс применяем здесь.
+        if zone_radial_fire {
+            self.fire_radial(now_ms);
+            self.apply_radial_pulse(now_ms, &mut out_buttons, &mut key_events, &mut mouse_events);
         }
 
         // Gyro (p4-5): режимы активации — всегда / пока зажата /
@@ -1082,7 +1662,7 @@ impl Engine {
         effective_gyro.enabled = self.gyro_master_on.unwrap_or(gyro_settings.enabled);
         let gyro_out =
             self.gyro_processor
-                .process(&effective_gyro, input.gyro, dt_ms, now_ms, gyro_active);
+                .process(&effective_gyro, pad.gyro, dt_ms, now_ms, gyro_active);
         let mut mouse_move = (gyro_out.mouse_dx, gyro_out.mouse_dy);
         if let Some((sx, sy)) = gyro_out.stick {
             pad.rx = sx;
@@ -1128,33 +1708,6 @@ impl Engine {
         }
         if self.gyro_master_on == Some(false) {
             pad.gyro = [0.0; 3];
-        }
-
-        // Собираем события из списков кодов (аллокации только здесь,
-        // в моменты реальных нажатий/отпусканий).
-        for code in pressed_keys {
-            key_events.push(KeyEvent {
-                code,
-                pressed: true,
-            });
-        }
-        for code in released_keys {
-            key_events.push(KeyEvent {
-                code,
-                pressed: false,
-            });
-        }
-        for button in pressed_mouse {
-            mouse_events.push(MouseEvent {
-                button,
-                pressed: true,
-            });
-        }
-        for button in released_mouse {
-            mouse_events.push(MouseEvent {
-                button,
-                pressed: false,
-            });
         }
 
         // Аналоговые переопределения комбо-макросов поверх ввода.
@@ -1216,6 +1769,7 @@ impl Default for Profile {
                 name: "base".into(),
                 map: Default::default(),
                 activators: Default::default(),
+                activator_bindings: Vec::new(),
             }],
             analog: Default::default(),
             shortcuts: Default::default(),
@@ -1245,6 +1799,7 @@ mod tests {
                 name: "base".into(),
                 map,
                 activators: Default::default(),
+                activator_bindings: Vec::new(),
             }],
             analog: Default::default(),
             shortcuts: Default::default(),
@@ -1607,11 +2162,13 @@ mod tests {
                     name: "base".into(),
                     map: base_map,
                     activators: Default::default(),
+                    activator_bindings: Vec::new(),
                 },
                 Layer {
                     name: "aim".into(),
                     map: aim_map,
                     activators: Default::default(),
+                    activator_bindings: Vec::new(),
                 },
             ],
             analog: Default::default(),
@@ -1667,11 +2224,13 @@ mod tests {
                     name: "base".into(),
                     map: base_map,
                     activators: Default::default(),
+                    activator_bindings: Vec::new(),
                 },
                 Layer {
                     name: "aim".into(),
                     map: Default::default(),
                     activators: Default::default(),
+                    activator_bindings: Vec::new(),
                 },
             ],
             ..profile_with(BTreeMap::new())
@@ -2023,6 +2582,417 @@ mod tests {
     }
 
     #[test]
+    fn zone_toggle_key_latches_until_next_entry() {
+        let mut p = profile_with(BTreeMap::new());
+        p.analog.left_stick.zones = vec![crate::analog::AnalogZone {
+            name: "tg".into(),
+            min: 0.2,
+            max: 1.0,
+            mappings: vec!["toggle:key:KEY_R".into()],
+            direction: crate::analog::ZoneDirection::Any,
+        }];
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::empty());
+        s.lx = 20000;
+        let out = e.process(&s, 0);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(out.key_events[0].pressed);
+        // Вышли из зоны — защёлка держит клавишу, событий нет.
+        let out = e.process(&state(Buttons::empty()), 16);
+        assert!(out.key_events.is_empty());
+        // Новый вход в зону — отпускание.
+        let out = e.process(&s, 32);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(!out.key_events[0].pressed);
+        let out = e.process(&state(Buttons::empty()), 48);
+        assert!(out.key_events.is_empty());
+        // Третий вход снова включает.
+        let out = e.process(&s, 64);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(out.key_events[0].pressed);
+    }
+
+    #[test]
+    fn zone_toggle_button_latches_pad_button() {
+        let mut p = profile_with(BTreeMap::new());
+        p.analog.right_trigger.zones = vec![crate::analog::AnalogZone {
+            name: "tg".into(),
+            min: 0.5,
+            max: 1.0,
+            mappings: vec!["toggle:button:A".into()],
+            direction: crate::analog::ZoneDirection::Any,
+        }];
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::empty());
+        s.rt = 200;
+        assert!(e.process(&s, 0).pad.buttons.contains(Buttons::A));
+        // Вне зоны защёлка продолжает держать кнопку пада.
+        assert!(e
+            .process(&state(Buttons::empty()), 16)
+            .pad
+            .buttons
+            .contains(Buttons::A));
+        // Повторный вход выключает.
+        assert!(!e.process(&s, 32).pad.buttons.contains(Buttons::A));
+        assert!(!e
+            .process(&state(Buttons::empty()), 48)
+            .pad
+            .buttons
+            .contains(Buttons::A));
+    }
+
+    #[test]
+    fn zone_chord_holds_all_targets() {
+        let mut p = profile_with(BTreeMap::new());
+        p.analog.left_stick.zones = vec![crate::analog::AnalogZone {
+            name: "ch".into(),
+            min: 0.2,
+            max: 1.0,
+            mappings: vec!["chord:key:KEY_LEFTCTRL+key:KEY_C+button:A+mouse:BTN_LEFT".into()],
+            direction: crate::analog::ZoneDirection::Any,
+        }];
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::empty());
+        s.ly = -20000;
+        let out = e.process(&s, 0);
+        assert_eq!(out.key_events.len(), 2);
+        assert!(out.key_events.iter().all(|k| k.pressed));
+        assert_eq!(out.mouse_events.len(), 1);
+        assert!(out.mouse_events[0].pressed);
+        assert!(out.pad.buttons.contains(Buttons::A));
+        let out = e.process(&s, 16);
+        assert!(out.key_events.is_empty() && out.mouse_events.is_empty());
+        assert!(out.pad.buttons.contains(Buttons::A));
+        let out = e.process(&state(Buttons::empty()), 32);
+        assert_eq!(out.key_events.len(), 2);
+        assert!(out.key_events.iter().all(|k| !k.pressed));
+        assert_eq!(out.mouse_events.len(), 1);
+        assert!(!out.mouse_events[0].pressed);
+        assert!(!out.pad.buttons.contains(Buttons::A));
+    }
+
+    #[test]
+    fn zone_combo_macro_starts_on_entry_and_restarts() {
+        let mut p = profile_with(BTreeMap::new());
+        p.combos.push(crate::combos::Combo {
+            name: "reload".into(),
+            steps: vec![
+                crate::combos::ComboStep::PressKey {
+                    code: "KEY_R".into(),
+                },
+                crate::combos::ComboStep::Pause { ms: 100 },
+                crate::combos::ComboStep::ReleaseKey {
+                    code: "KEY_R".into(),
+                },
+            ],
+            repeat: 1,
+        });
+        p.analog.left_stick.zones = vec![crate::analog::AnalogZone {
+            name: "mc".into(),
+            min: 0.2,
+            max: 1.0,
+            mappings: vec!["combo:reload".into()],
+            direction: crate::analog::ZoneDirection::Any,
+        }];
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::empty());
+        s.lx = 20000;
+        // Кадр входа: макрос только стартовал (плееры обновляются раньше зон).
+        assert!(e.process(&s, 0).key_events.is_empty());
+        let out = e.process(&s, 16);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(out.key_events[0].pressed);
+        assert!(e.process(&s, 50).key_events.is_empty());
+        let out = e.process(&s, 116);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(!out.key_events[0].pressed);
+        // Выход и повторный вход перезапускают макрос.
+        let _ = e.process(&state(Buttons::empty()), 132);
+        let _ = e.process(&s, 148);
+        let out = e.process(&s, 164);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(out.key_events[0].pressed);
+    }
+
+    #[test]
+    fn zone_shift_layer_activates_while_in_zone() {
+        let mut p = two_layer_profile();
+        p.layers[0].map.clear();
+        p.analog.left_trigger.zones = vec![crate::analog::AnalogZone {
+            name: "sh".into(),
+            min: 0.5,
+            max: 1.0,
+            mappings: vec!["shift:aim".into()],
+            direction: crate::analog::ZoneDirection::Any,
+        }];
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::A);
+        s.lt = 200;
+        let out = e.process(&s, 0);
+        assert_eq!(out.active_layer, "aim");
+        assert_eq!(out.key_events.len(), 1);
+        assert_eq!(out.key_events[0].code, "KEY_R");
+        assert!(out.key_events[0].pressed);
+        // Триггер ещё в зоне — слой aim держится.
+        let out = e.process(&s, 16);
+        assert_eq!(out.active_layer, "aim");
+        assert!(out.key_events.is_empty());
+        // Вышли из зоны — база, клавиша слоя отпущена сменой слоя.
+        s.lt = 0;
+        let out = e.process(&s, 32);
+        assert_eq!(out.active_layer, "base");
+        assert_eq!(out.key_events.len(), 1);
+        assert!(!out.key_events[0].pressed);
+    }
+
+    #[test]
+    fn zone_radial_fires_sector_on_exit() {
+        let mut p = profile_with(BTreeMap::new());
+        p.radial_menus.push(crate::profile::RadialMenu {
+            name: "menu1".into(),
+            sectors: vec![
+                crate::profile::RadialSector {
+                    label: "up".into(),
+                    target: "key:KEY_1".into(),
+                },
+                crate::profile::RadialSector {
+                    label: "right".into(),
+                    target: "key:KEY_2".into(),
+                },
+                crate::profile::RadialSector {
+                    label: "down".into(),
+                    target: "key:KEY_3".into(),
+                },
+                crate::profile::RadialSector {
+                    label: "left".into(),
+                    target: "key:KEY_4".into(),
+                },
+            ],
+        });
+        p.analog.left_trigger.zones = vec![crate::analog::AnalogZone {
+            name: "rd".into(),
+            min: 0.5,
+            max: 1.0,
+            mappings: vec!["radial:menu1".into()],
+            direction: crate::analog::ZoneDirection::Any,
+        }];
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::empty());
+        s.lt = 200;
+        s.rx = 20000;
+        let out = e.process(&s, 0);
+        let snap = out.radial_menu.expect("меню открыто в зоне триггера");
+        assert_eq!(snap.name, "menu1");
+        assert_eq!(snap.selected, Some(1));
+        assert!(out.key_events.is_empty());
+        // Выход из зоны стреляет сектор вправо импульсом в этом же кадре.
+        s.lt = 0;
+        let out = e.process(&s, 16);
+        assert_eq!(out.key_events.len(), 1);
+        assert_eq!(out.key_events[0].code, "KEY_2");
+        assert!(out.key_events[0].pressed);
+        let out = e.process(&state(Buttons::empty()), 32);
+        assert!(out.key_events.is_empty());
+        // Импульс (80 мс) истёк — клавиша отпущена.
+        let out = e.process(&state(Buttons::empty()), 120);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(!out.key_events[0].pressed);
+    }
+
+    #[test]
+    fn zone_gyro_actions_fire_on_entry() {
+        let mut p = profile_with(BTreeMap::new());
+        p.analog.left_trigger.zones = vec![crate::analog::AnalogZone {
+            name: "gon".into(),
+            min: 0.5,
+            max: 1.0,
+            mappings: vec!["gyro_on".into()],
+            direction: crate::analog::ZoneDirection::Any,
+        }];
+        p.analog.right_trigger.zones = vec![crate::analog::AnalogZone {
+            name: "goff".into(),
+            min: 0.5,
+            max: 1.0,
+            mappings: vec!["gyro_off".into()],
+            direction: crate::analog::ZoneDirection::Any,
+        }];
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        assert!(!e.process(&state(Buttons::empty()), 0).gyro_on);
+        let mut s = state(Buttons::empty());
+        s.lt = 200;
+        assert!(e.process(&s, 16).gyro_on);
+        // Вне зоны главный выключатель не меняется.
+        assert!(e.process(&state(Buttons::empty()), 32).gyro_on);
+        let mut s = state(Buttons::empty());
+        s.rt = 200;
+        assert!(!e.process(&s, 48).gyro_on);
+    }
+
+    #[test]
+    fn multiple_activator_bindings_fire_different_actions() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::Key {
+                code: "KEY_A".into(),
+            },
+        );
+        let mut p = profile_with(map);
+        p.layers[0].activator_bindings = vec![
+            crate::profile::ActivatorBinding {
+                button: "M1".into(),
+                kind: crate::activators::ActivatorKind::Double,
+                window_ms: 300,
+                long_ms: 500,
+                action: Action::Key {
+                    code: "KEY_R".into(),
+                },
+            },
+            crate::profile::ActivatorBinding {
+                button: "M1".into(),
+                kind: crate::activators::ActivatorKind::Long,
+                window_ms: 300,
+                long_ms: 500,
+                action: Action::Key {
+                    code: "KEY_T".into(),
+                },
+            },
+        ];
+        assert!(p.validate().is_ok(), "{:?}", p.validate());
+        let mut e = Engine::new(p);
+        let pressed_keys = |out: &EngineOutput| {
+            out.key_events
+                .iter()
+                .filter(|k| k.pressed)
+                .map(|k| k.code.clone())
+                .collect::<Vec<_>>()
+        };
+        // Обычное нажатие: только основное действие.
+        let out = e.process(&state(Buttons::M1), 0);
+        assert_eq!(pressed_keys(&out), vec!["KEY_A".to_string()]);
+        let out = e.process(&state(Buttons::empty()), 10);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(!out.key_events[0].pressed);
+        // Двойное нажатие: основное + импульс привязки Double.
+        let out = e.process(&state(Buttons::M1), 100);
+        assert_eq!(
+            pressed_keys(&out),
+            vec!["KEY_A".to_string(), "KEY_R".to_string()]
+        );
+        let out = e.process(&state(Buttons::empty()), 110);
+        // Основное отпущено, импульс KEY_R ещё жив (до 150).
+        assert_eq!(out.key_events.len(), 1);
+        assert_eq!(out.key_events[0].code, "KEY_A");
+        assert!(!out.key_events[0].pressed);
+        let out = e.process(&state(Buttons::empty()), 150);
+        assert_eq!(out.key_events.len(), 1);
+        assert_eq!(out.key_events[0].code, "KEY_R");
+        assert!(!out.key_events[0].pressed);
+        // Длинное нажатие: основное, затем импульс привязки Long.
+        let out = e.process(&state(Buttons::M1), 200);
+        assert_eq!(pressed_keys(&out), vec!["KEY_A".to_string()]);
+        assert!(e.process(&state(Buttons::M1), 699).key_events.is_empty());
+        let out = e.process(&state(Buttons::M1), 700);
+        assert_eq!(pressed_keys(&out), vec!["KEY_T".to_string()]);
+        let out = e.process(&state(Buttons::M1), 760);
+        assert_eq!(out.key_events.len(), 1);
+        assert_eq!(out.key_events[0].code, "KEY_T");
+        assert!(!out.key_events[0].pressed);
+        let out = e.process(&state(Buttons::empty()), 800);
+        assert_eq!(out.key_events.len(), 1);
+        assert_eq!(out.key_events[0].code, "KEY_A");
+    }
+
+    #[test]
+    fn activator_binding_toggle_latches_independently() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::Key {
+                code: "KEY_A".into(),
+            },
+        );
+        let mut p = profile_with(map);
+        p.layers[0].activator_bindings = vec![crate::profile::ActivatorBinding {
+            button: "M1".into(),
+            kind: crate::activators::ActivatorKind::Double,
+            window_ms: 300,
+            long_ms: 500,
+            action: Action::Toggle {
+                code: "BTN_SOUTH".into(),
+            },
+        }];
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let _ = e.process(&state(Buttons::M1), 0);
+        let _ = e.process(&state(Buttons::empty()), 10);
+        // Двойное нажатие включает защёлку кнопки A.
+        let out = e.process(&state(Buttons::M1), 100);
+        assert!(out.pad.buttons.contains(Buttons::A));
+        let out = e.process(&state(Buttons::empty()), 110);
+        assert!(out.pad.buttons.contains(Buttons::A));
+        // Второе двойное выключает.
+        let _ = e.process(&state(Buttons::M1), 200);
+        let _ = e.process(&state(Buttons::empty()), 210);
+        let out = e.process(&state(Buttons::M1), 300);
+        assert!(!out.pad.buttons.contains(Buttons::A));
+    }
+
+    #[test]
+    fn activator_binding_combo_starts_on_double() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::Button {
+                code: "none".into(),
+            },
+        );
+        let mut p = profile_with(map);
+        p.combos.push(crate::combos::Combo {
+            name: "c".into(),
+            steps: vec![
+                crate::combos::ComboStep::PressKey {
+                    code: "KEY_V".into(),
+                },
+                crate::combos::ComboStep::Pause { ms: 50 },
+                crate::combos::ComboStep::ReleaseKey {
+                    code: "KEY_V".into(),
+                },
+            ],
+            repeat: 1,
+        });
+        p.layers[0].activator_bindings = vec![crate::profile::ActivatorBinding {
+            button: "M1".into(),
+            kind: crate::activators::ActivatorKind::Double,
+            window_ms: 300,
+            long_ms: 500,
+            action: Action::Combo { name: "c".into() },
+        }];
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        assert!(e.process(&state(Buttons::M1), 0).key_events.is_empty());
+        assert!(e
+            .process(&state(Buttons::empty()), 10)
+            .key_events
+            .is_empty());
+        // Двойное нажатие запускает макрос в этом же кадре.
+        let out = e.process(&state(Buttons::M1), 100);
+        assert_eq!(out.key_events.len(), 1);
+        assert_eq!(out.key_events[0].code, "KEY_V");
+        assert!(out.key_events[0].pressed);
+        let out = e.process(&state(Buttons::M1), 150);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(!out.key_events[0].pressed);
+    }
+
+    #[test]
     fn gyro_mouse_moves_only_with_activation_button() {
         let mut p = profile_with(BTreeMap::new());
         p.gyro = crate::gyro::GyroSettings {
@@ -2147,11 +3117,8 @@ mod tests {
     fn stick_to_mouse_moves_cursor() {
         let mut p = profile_with(BTreeMap::new());
         p.analog.right_stick.deadzone = 0.0;
-        p.stick_to_mouse = crate::stick_mouse::StickToMouseSettings {
-            enabled: true,
-            deadzone: 0.0,
-            ..crate::stick_mouse::StickToMouseSettings::default()
-        };
+        p.stick_to_mouse.right.enabled = true;
+        p.stick_to_mouse.right.deadzone = 0.0;
         assert!(p.validate().is_ok());
         let mut e = Engine::new(p);
         let mut s = state(Buttons::empty());
@@ -2325,5 +3292,438 @@ mod tests {
         let out = e.process(&state(Buttons::empty()), 16);
         assert!(out.radial_menu.is_none());
         assert!(out.key_events.is_empty());
+    }
+
+    // --- Регрессии аудита 2026-12-10, этап 1 ---
+
+    #[test]
+    fn two_layer_sources_same_key_hold_independently() {
+        // Аудит P1: Owner::Layer без индекса источника — отпускание M1
+        // отпускало KEY_W при зажатой M2.
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::Key {
+                code: "KEY_W".into(),
+            },
+        );
+        map.insert(
+            "M2".into(),
+            Action::Key {
+                code: "KEY_W".into(),
+            },
+        );
+        let mut e = Engine::new(profile_with(map));
+        let out = e.process(&state(Buttons::M1 | Buttons::M2), 0);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(out.key_events[0].pressed);
+        let out = e.process(&state(Buttons::M2), 16);
+        assert!(out.key_events.is_empty(), "M1 отпущен, M2 держит KEY_W");
+        let out = e.process(&state(Buttons::empty()), 32);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(!out.key_events[0].pressed);
+    }
+
+    #[test]
+    fn two_layer_sources_same_mouse_button_hold_independently() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::MouseButton {
+                button: "BTN_LEFT".into(),
+            },
+        );
+        map.insert(
+            "M2".into(),
+            Action::MouseButton {
+                button: "BTN_LEFT".into(),
+            },
+        );
+        let mut e = Engine::new(profile_with(map));
+        let out = e.process(&state(Buttons::M1 | Buttons::M2), 0);
+        assert_eq!(out.mouse_events.len(), 1);
+        let out = e.process(&state(Buttons::M1), 16);
+        assert!(out.mouse_events.is_empty());
+        let out = e.process(&state(Buttons::empty()), 32);
+        assert_eq!(out.mouse_events.len(), 1);
+        assert!(!out.mouse_events[0].pressed);
+    }
+
+    #[test]
+    fn same_frame_release_before_zone_press_stays_ordered() {
+        // Аудит P1: смена слоя отпускает KEY_R, зона в том же кадре жмёт
+        // KEY_R — порядок press-потом-release убивал код до повторного входа.
+        let mut base = BTreeMap::new();
+        base.insert(
+            "M1".into(),
+            Action::Key {
+                code: "KEY_R".into(),
+            },
+        );
+        base.insert(
+            "C".into(),
+            Action::Shift {
+                layer: "aim".into(),
+            },
+        );
+        let mut p = profile_with(base);
+        p.layers.push(Layer {
+            name: "aim".into(),
+            map: Default::default(),
+            activators: Default::default(),
+            activator_bindings: Vec::new(),
+        });
+        p.analog.left_stick.zones = vec![crate::analog::AnalogZone {
+            name: "walk".into(),
+            min: 0.2,
+            max: 1.0,
+            mappings: vec!["key:KEY_R".into()],
+            direction: Default::default(),
+        }];
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let out = e.process(&state(Buttons::M1), 0);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(out.key_events[0].pressed);
+        let mut s = state(Buttons::M1 | Buttons::C);
+        s.lx = 20000;
+        let out = e.process(&s, 16);
+        let r_events: Vec<bool> = out
+            .key_events
+            .iter()
+            .filter(|ev| ev.code == "KEY_R")
+            .map(|ev| ev.pressed)
+            .collect();
+        assert_eq!(r_events, vec![false, true], "release до press зоны");
+    }
+
+    #[test]
+    fn combo_button_held_through_pause() {
+        // Аудит P1: PressButton жил один кадр события и пропадал на Pause.
+        let mut map = BTreeMap::new();
+        map.insert("M1".into(), Action::Combo { name: "hit".into() });
+        let combo = crate::combos::Combo {
+            name: "hit".into(),
+            steps: vec![
+                crate::combos::ComboStep::PressButton { code: "A".into() },
+                crate::combos::ComboStep::Pause { ms: 100 },
+                crate::combos::ComboStep::ReleaseButton { code: "A".into() },
+            ],
+            repeat: 1,
+        };
+        let mut e = Engine::new(profile_with_combo(map, combo));
+        let out = e.process(&state(Buttons::M1), 0);
+        assert!(out.pad.buttons.contains(Buttons::A));
+        let out = e.process(&state(Buttons::empty()), 50);
+        assert!(
+            out.pad.buttons.contains(Buttons::A),
+            "кнопка удерживается на паузе"
+        );
+        let out = e.process(&state(Buttons::empty()), 100);
+        assert!(!out.pad.buttons.contains(Buttons::A));
+    }
+
+    #[test]
+    fn double_activator_gates_turbo_and_toggle() {
+        // Аудит P1: Double+Turbo стартовал с первого клика (сырой пресс).
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::Turbo {
+                code: "BTN_SOUTH".into(),
+                rate_hz: 10,
+            },
+        );
+        map.insert(
+            "M2".into(),
+            Action::Toggle {
+                code: "KEY_R".into(),
+            },
+        );
+        let mut p = profile_with(map);
+        let dbl = crate::activators::ActivatorConfig {
+            kind: crate::activators::ActivatorKind::Double,
+            window_ms: 300,
+            long_ms: 500,
+        };
+        p.layers[0].activators.insert("M1".into(), dbl);
+        p.layers[0].activators.insert("M2".into(), dbl);
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        // Одиночные клики не должны ничего запускать.
+        let out = e.process(&state(Buttons::M1), 0);
+        assert!(!out.pad.buttons.contains(Buttons::A));
+        let _ = e.process(&state(Buttons::empty()), 16);
+        let out = e.process(&state(Buttons::M2), 32);
+        assert!(out.key_events.is_empty());
+        let _ = e.process(&state(Buttons::empty()), 48);
+        // Вторые клики в окне — активатор срабатывает.
+        let out = e.process(&state(Buttons::M1), 64);
+        assert!(out.pad.buttons.contains(Buttons::A), "турбо после Double");
+        let out = e.process(&state(Buttons::M2), 80);
+        assert!(
+            out.key_events
+                .iter()
+                .any(|ev| ev.code == "KEY_R" && ev.pressed),
+            "toggle после Double"
+        );
+    }
+
+    #[test]
+    fn nested_shift_works_and_shift_source_not_in_pad() {
+        // Аудит P1: Shift работал только из базового слоя; кнопка Shift
+        // протекала в виртуальный пад в сдвинутом слое.
+        let mut base = BTreeMap::new();
+        base.insert(
+            "C".into(),
+            Action::Shift {
+                layer: "aim".into(),
+            },
+        );
+        let mut aim = BTreeMap::new();
+        aim.insert(
+            "M2".into(),
+            Action::Shift {
+                layer: "deep".into(),
+            },
+        );
+        let mut deep = BTreeMap::new();
+        deep.insert(
+            "M1".into(),
+            Action::Key {
+                code: "KEY_R".into(),
+            },
+        );
+        let mut p = profile_with(base);
+        p.layers.push(Layer {
+            name: "aim".into(),
+            map: aim,
+            activators: Default::default(),
+            activator_bindings: Vec::new(),
+        });
+        p.layers.push(Layer {
+            name: "deep".into(),
+            map: deep,
+            activators: Default::default(),
+            activator_bindings: Vec::new(),
+        });
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let out = e.process(&state(Buttons::C), 0);
+        assert_eq!(out.active_layer, "aim");
+        assert!(!out.pad.buttons.contains(Buttons::C), "Shift не в паде");
+        let out = e.process(&state(Buttons::C | Buttons::M2), 16);
+        assert_eq!(out.active_layer, "deep");
+        assert!(!out.pad.buttons.contains(Buttons::C));
+        assert!(!out.pad.buttons.contains(Buttons::M2));
+        let out = e.process(&state(Buttons::C | Buttons::M2 | Buttons::M1), 32);
+        assert_eq!(out.active_layer, "deep");
+        assert!(out
+            .key_events
+            .iter()
+            .any(|ev| ev.code == "KEY_R" && ev.pressed));
+    }
+
+    #[test]
+    fn held_button_reapplied_in_new_layer() {
+        // Аудит P1: A зажата в базе, Shift в слой A->KEY_X — KEY_X не
+        // нажимался до пере-нажатия.
+        let mut base = BTreeMap::new();
+        base.insert(
+            "A".into(),
+            Action::Key {
+                code: "KEY_W".into(),
+            },
+        );
+        base.insert(
+            "C".into(),
+            Action::Shift {
+                layer: "aim".into(),
+            },
+        );
+        let mut aim = BTreeMap::new();
+        aim.insert(
+            "A".into(),
+            Action::Key {
+                code: "KEY_X".into(),
+            },
+        );
+        let mut p = profile_with(base);
+        p.layers.push(Layer {
+            name: "aim".into(),
+            map: aim,
+            activators: Default::default(),
+            activator_bindings: Vec::new(),
+        });
+        let mut e = Engine::new(p);
+        let out = e.process(&state(Buttons::A), 0);
+        assert!(out
+            .key_events
+            .iter()
+            .any(|ev| ev.code == "KEY_W" && ev.pressed));
+        let out = e.process(&state(Buttons::A | Buttons::C), 16);
+        assert_eq!(out.active_layer, "aim");
+        let pressed: Vec<&str> = out
+            .key_events
+            .iter()
+            .filter(|ev| ev.pressed)
+            .map(|ev| ev.code.as_str())
+            .collect();
+        assert_eq!(pressed, vec!["KEY_X"]);
+        assert!(out
+            .key_events
+            .iter()
+            .any(|ev| ev.code == "KEY_W" && !ev.pressed));
+    }
+
+    #[test]
+    fn set_profile_seeds_detectors_with_held_chord() {
+        // Аудит P1: смена профиля при удержанной хорде повторно
+        // срабатывала шорткат/слот каждый кадр.
+        let mut p = profile_with(BTreeMap::new());
+        p.shortcuts = vec![crate::layers::Shortcut {
+            buttons: vec!["LB".into(), "RB".into()],
+            action: "slot:2".into(),
+        }];
+        let mut e = Engine::new(p.clone());
+        let out = e.process(&state(Buttons::LB | Buttons::RB), 0);
+        assert_eq!(out.slot_request, Some(2));
+        e.set_profile(p);
+        let out = e.process(&state(Buttons::LB | Buttons::RB), 16);
+        assert_eq!(out.slot_request, None);
+        assert_eq!(out.shortcut_action, None);
+        let _ = e.process(&state(Buttons::empty()), 32);
+        let out = e.process(&state(Buttons::LB | Buttons::RB), 48);
+        assert_eq!(out.slot_request, Some(2));
+    }
+
+    #[test]
+    fn release_held_silences_zones_and_turbo_until_repress() {
+        // Аудит P1: release_held отпускал владельцев, а зоны/турбо
+        // следующим кадром жали свои коды снова.
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::Turbo {
+                code: "KEY_R".into(),
+                rate_hz: 10,
+            },
+        );
+        let mut p = profile_with(map);
+        p.analog.left_stick.zones = vec![crate::analog::AnalogZone {
+            name: "walk".into(),
+            min: 0.2,
+            max: 1.0,
+            mappings: vec!["key:KEY_W".into()],
+            direction: Default::default(),
+        }];
+        let held = DeviceState {
+            buttons: Buttons::M1,
+            lx: 20000,
+            ..DeviceState::default()
+        };
+        let mut e = Engine::new(p);
+        let out = e.process(&held, 0);
+        assert!(out
+            .key_events
+            .iter()
+            .any(|ev| ev.code == "KEY_R" && ev.pressed));
+        assert!(out
+            .key_events
+            .iter()
+            .any(|ev| ev.code == "KEY_W" && ev.pressed));
+        let batch = e.release_held();
+        assert_eq!(batch.key_events.len(), 2);
+        assert!(batch.key_events.iter().all(|ev| !ev.pressed));
+        // Тот же ввод следующим кадром — тишина.
+        let out = e.process(&held, 16);
+        assert!(
+            out.key_events.is_empty(),
+            "зоны/турбо не пережмут после mute"
+        );
+        // Отпустить всё и нажать снова — работает.
+        let _ = e.process(&state(Buttons::empty()), 32);
+        let out = e.process(&held, 48);
+        assert!(out
+            .key_events
+            .iter()
+            .any(|ev| ev.code == "KEY_R" && ev.pressed));
+        assert!(out
+            .key_events
+            .iter()
+            .any(|ev| ev.code == "KEY_W" && ev.pressed));
+    }
+
+    #[test]
+    fn alias_source_from_toml_is_canonicalized_and_works() {
+        // Аудит P1: BTN_SOUTH проходил валидацию, но движок его не видел.
+        let text = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[layers.map.BTN_SOUTH]\ntype = \"key\"\ncode = \"KEY_R\"\n";
+        let p = Profile::from_toml(text).expect("валидный алиасный профиль");
+        assert!(p.layers[0].map.contains_key("A"));
+        assert!(!p.layers[0].map.contains_key("BTN_SOUTH"));
+        let mut e = Engine::new(p);
+        let out = e.process(&state(Buttons::A), 0);
+        assert!(out
+            .key_events
+            .iter()
+            .any(|ev| ev.code == "KEY_R" && ev.pressed));
+        // A и BTN_SOUTH одновременно — конфликт нормализации.
+        let conflict = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[layers.map.A]\ntype = \"key\"\ncode = \"KEY_R\"\n[layers.map.BTN_SOUTH]\ntype = \"key\"\ncode = \"KEY_E\"\n";
+        assert!(Profile::from_toml(conflict).is_err());
+    }
+
+    #[test]
+    fn nan_input_is_sanitized_at_engine_boundary() {
+        // Аудит P1: кадр с NaN gyro не должен отравлять процессор/пад.
+        let mut p = profile_with(BTreeMap::new());
+        p.gyro.enabled = true;
+        p.gyro.target = crate::gyro::GyroTarget::Mouse;
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::empty());
+        s.gyro = [f32::NAN, f32::INFINITY, 0.0];
+        s.accel = [f32::NAN, 0.0, f32::NEG_INFINITY];
+        let out = e.process(&s, 0);
+        assert!(out.pad.gyro.iter().all(|v| v.is_finite()));
+        assert!(out.pad.accel.iter().all(|v| v.is_finite()));
+        assert!(out.mouse_move.0.abs() < 10_000 && out.mouse_move.1.abs() < 10_000);
+        // Следующие валидные кадры работают как раньше.
+        let mut total_dx = 0;
+        for frame in 0..4 {
+            let mut s = state(Buttons::empty());
+            s.gyro = [0.0, 100.0, 0.0];
+            total_dx += e.process(&s, 16 + frame * 16).mouse_move.0;
+        }
+        assert!(total_dx > 0, "gyro работает после битого кадра: {total_dx}");
+    }
+
+    #[test]
+    fn backward_time_jump_is_clamped_without_spurious_events() {
+        // Аудит P1: время в движке монотонно на уровне кадров.
+        let mut map = BTreeMap::new();
+        map.insert("M1".into(), Action::Combo { name: "hit".into() });
+        let combo = crate::combos::Combo {
+            name: "hit".into(),
+            steps: vec![
+                crate::combos::ComboStep::PressKey {
+                    code: "KEY_R".into(),
+                },
+                crate::combos::ComboStep::Pause { ms: 100 },
+                crate::combos::ComboStep::ReleaseKey {
+                    code: "KEY_R".into(),
+                },
+            ],
+            repeat: 1,
+        };
+        let mut e = Engine::new(profile_with_combo(map, combo));
+        let out = e.process(&state(Buttons::M1), 1000);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(out.key_events[0].pressed);
+        // Скачок назад: никаких событий, паники нет.
+        let out = e.process(&state(Buttons::empty()), 500);
+        assert!(out.key_events.is_empty());
+        // Дальше по времени пауза истекает штатно.
+        let out = e.process(&state(Buttons::empty()), 1100);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(!out.key_events[0].pressed);
     }
 }

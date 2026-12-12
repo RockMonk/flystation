@@ -64,12 +64,110 @@ pub const BIT_RT: u8 = 0x20;
 pub const BIT_LS: u8 = 0x40;
 pub const BIT_RS: u8 = 0x80;
 
+/// Модель V1-геймпада. Определяется по `DeviceType` в ответе `0xEC`;
+/// до ответа на device info вызывающий использует [`V1Model::Vader4Pro`],
+/// чтобы поведение не менялось (Vader 4 Pro — единственная проверенная
+/// на железе модель).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V1Model {
+    Vader4Pro,
+    Apex4,
+    Vader3Pro,
+    /// Неизвестный V1-геймпад: сохраняем прежнюю (Vader 4 Pro) логику,
+    /// но не обещаем модель-специфичных возможностей в UI.
+    Unknown,
+}
+
+impl V1Model {
+    /// Модель по байту `DeviceType` ответа device info.
+    /// 84 = Apex 4, 80/81 = Vader 3 Pro, 85/91/105 = Vader 4 Pro
+    /// (SDL `SDL_hidapi_flydigi.c`, flydigictl).
+    pub fn from_device_type(device_type: u8) -> Self {
+        match device_type {
+            84 => Self::Apex4,
+            80 | 81 => Self::Vader3Pro,
+            85 | 91 | 105 => Self::Vader4Pro,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Техническое имя модели для логов/CLI.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Vader4Pro => "Vader 4 Pro",
+            Self::Apex4 => "Apex 4",
+            Self::Vader3Pro => "Vader 3 Pro",
+            Self::Unknown => "Unknown Flydigi V1",
+        }
+    }
+
+    /// Есть ли физические кнопки C/Z (байт 7, биты 0/1).
+    /// У Apex 4 их нет; на Vader 3 Pro и Vader 4 Pro есть.
+    pub fn has_cz(self) -> bool {
+        !matches!(self, Self::Apex4)
+    }
+
+    /// Есть ли отдельная вибрация триггеров. В V1-команде rumble байты
+    /// LT/RT есть всегда, но моторы триггеров поддерживает только V4P.
+    pub fn has_trigger_rumble(self) -> bool {
+        matches!(self, Self::Vader4Pro | Self::Unknown)
+    }
+
+    /// Можно ли доверять цифровым битам LT/RT (байт 10, биты 4/5).
+    /// На V4P они подтверждены; у Apex 4 это hair-trigger, срабатывающий
+    /// при 1–3/255, поэтому биты игнорируются и остаётся аналоговый порог.
+    pub fn has_digital_trigger_bits(self) -> bool {
+        matches!(self, Self::Vader4Pro | Self::Unknown)
+    }
+
+    /// Разрешена ли запись config/LED-блобов. Раскладка Apex 4 и Vader 3 Pro
+    /// не проверена на железе — для них только чтение.
+    pub fn config_writable(self) -> bool {
+        matches!(self, Self::Vader4Pro | Self::Unknown)
+    }
+
+    /// Accel в g за LSB.
+    pub fn accel_scale(self) -> f32 {
+        match self {
+            Self::Apex4 => 1.0 / 800.0,
+            _ => ACCEL_SCALE,
+        }
+    }
+
+    /// Gyro в °/с за LSB: [pitch, yaw, roll], знаки уже применены.
+    pub fn gyro_scale(self) -> [f32; 3] {
+        match self {
+            Self::Apex4 => [12750.0 / 32768.0, 12750.0 / 32768.0, -3500.0 / 32768.0],
+            _ => [
+                -GYRO_SCALE_PITCH_YAW,
+                -GYRO_SCALE_PITCH_YAW,
+                -GYRO_SCALE_ROLL,
+            ],
+        }
+    }
+}
+
 use crate::state::{remap_stick, Buttons, DeviceState, Hat};
 
-/// Разбирает кнопки из 32-байтового репорта (карта подтверждена на железе).
-///
-/// Preconditions: `report.len() >= 11`.
+/// Байт по смещению или 0 за границей: парсеры тотальны на любом входе
+/// (аудит 2026-12-10) — короткий репорт даёт нули, а не панику.
+fn byte_at(report: &[u8], off: usize) -> u8 {
+    report.get(off).copied().unwrap_or(0)
+}
+
+fn i16_at(report: &[u8], off: usize) -> i16 {
+    i16::from_le_bytes([byte_at(report, off), byte_at(report, off + 1)])
+}
+
+/// Разбирает кнопки из 32-байтового репорта (карта подтверждена на V4P).
+/// Тотальная функция: отсутствующие байты считаются нулевыми.
 pub fn parse_buttons(report: &[u8]) -> Buttons {
+    parse_buttons_model(report, V1Model::Vader4Pro)
+}
+
+/// Кнопки с учётом модели: у Apex 4 нет C/Z, а цифровые LT/RT (байт 10
+/// биты 4/5) — hair-trigger, их нельзя использовать как полное нажатие.
+pub fn parse_buttons_model(report: &[u8], model: V1Model) -> Buttons {
     let mut b = Buttons::empty();
     let mut set = |byte: u8, mask: u8, flag: Buttons| {
         if byte & mask != 0 {
@@ -77,18 +175,22 @@ pub fn parse_buttons(report: &[u8]) -> Buttons {
         }
     };
     let (b7, b8, b9, b10) = (
-        report[OFF_EXTRA_BUTTONS],
-        report[OFF_HOME],
-        report[OFF_FACE_HAT],
-        report[OFF_SHOULDER],
+        byte_at(report, OFF_EXTRA_BUTTONS),
+        byte_at(report, OFF_HOME),
+        byte_at(report, OFF_FACE_HAT),
+        byte_at(report, OFF_SHOULDER),
     );
-    set(b7, BIT_C, Buttons::C);
-    set(b7, BIT_Z, Buttons::Z);
+    if model.has_cz() {
+        set(b7, BIT_C, Buttons::C);
+        set(b7, BIT_Z, Buttons::Z);
+    }
     set(b7, BIT_M1, Buttons::M1);
     set(b7, BIT_M2, Buttons::M2);
     set(b7, BIT_M3, Buttons::M3);
     set(b7, BIT_M4, Buttons::M4);
     set(b8, BIT_HOME, Buttons::GUIDE);
+    // Байт 8 бит 0: отдельным FN (см. Buttons::FN), не START.
+    set(b8, BIT_PLUS, Buttons::FN);
     set(b9, BIT_A, Buttons::A);
     set(b9, BIT_B, Buttons::B);
     set(b9, BIT_BACK, Buttons::BACK);
@@ -97,28 +199,34 @@ pub fn parse_buttons(report: &[u8]) -> Buttons {
     set(b10, BIT_START, Buttons::START);
     set(b10, BIT_LB, Buttons::LB);
     set(b10, BIT_RB, Buttons::RB);
-    set(b10, BIT_LT, Buttons::LT_DIGITAL);
-    set(b10, BIT_RT, Buttons::RT_DIGITAL);
+    if model.has_digital_trigger_bits() {
+        set(b10, BIT_LT, Buttons::LT_DIGITAL);
+        set(b10, BIT_RT, Buttons::RT_DIGITAL);
+    }
     set(b10, BIT_LS, Buttons::LS);
     set(b10, BIT_RS, Buttons::RS);
     b
 }
 
-/// Hat (D-pad) из младшего ниббла байта 9.
+/// Hat (D-pad) из младшего ниббла байта 9. Тотальна на коротком входе.
 pub fn parse_hat(report: &[u8]) -> Hat {
-    Hat::from_nibble(report[OFF_FACE_HAT])
+    Hat::from_nibble(byte_at(report, OFF_FACE_HAT))
 }
 
-/// Собирает «разорванный» yaw: low = байт 18, high = байт 20.
+/// Собирает «разорванный» yaw: low = байт 18, high = байт 20. Тотальна.
 pub fn decode_yaw(report: &[u8]) -> i16 {
-    i16::from_le_bytes([report[OFF_GYRO_YAW_LO], report[OFF_GYRO_YAW_HI]])
+    i16::from_le_bytes([
+        byte_at(report, OFF_GYRO_YAW_LO),
+        byte_at(report, OFF_GYRO_YAW_HI),
+    ])
 }
 
 /// Сырые значения gyro (pitch, yaw, roll), i16 — для измерения масштаба (Фаза 0).
+/// Тотальна на коротком входе (недостающие байты — нули).
 pub fn gyro_raw(report: &[u8]) -> [i16; 3] {
-    let pitch = i16::from_le_bytes([report[OFF_GYRO_PITCH], report[OFF_GYRO_PITCH + 1]]);
+    let pitch = i16_at(report, OFF_GYRO_PITCH);
     let yaw = decode_yaw(report);
-    let roll = i16::from_le_bytes([report[OFF_GYRO_ROLL], report[OFF_GYRO_ROLL + 1]]);
+    let roll = i16_at(report, OFF_GYRO_ROLL);
     [pitch, yaw, roll]
 }
 
@@ -137,31 +245,40 @@ pub const OFF_ACCEL_Z: usize = 15;
 
 /// Gyro в °/с: [pitch, yaw, roll]. Знаки — как в SDL (инвертированы).
 pub fn parse_gyro(report: &[u8]) -> [f32; 3] {
+    parse_gyro_model(report, V1Model::Vader4Pro)
+}
+
+/// Gyro с масштабом/знаками конкретной модели.
+pub fn parse_gyro_model(report: &[u8], model: V1Model) -> [f32; 3] {
     let [p, y, r] = gyro_raw(report);
+    let scale = model.gyro_scale();
     [
-        -(p as f32) * GYRO_SCALE_PITCH_YAW,
-        -(y as f32) * GYRO_SCALE_PITCH_YAW,
-        -(r as f32) * GYRO_SCALE_ROLL,
+        p as f32 * scale[0],
+        y as f32 * scale[1],
+        r as f32 * scale[2],
     ]
 }
 
-/// Сырой accel (X, Y, Z), i16.
+/// Сырой accel (X, Y, Z), i16. Тотальна на коротком входе.
 pub fn accel_raw(report: &[u8]) -> [i16; 3] {
     [
-        i16::from_le_bytes([report[OFF_ACCEL_X], report[OFF_ACCEL_X + 1]]),
-        i16::from_le_bytes([report[OFF_ACCEL_Y], report[OFF_ACCEL_Y + 1]]),
-        i16::from_le_bytes([report[OFF_ACCEL_Z], report[OFF_ACCEL_Z + 1]]),
+        i16_at(report, OFF_ACCEL_X),
+        i16_at(report, OFF_ACCEL_Y),
+        i16_at(report, OFF_ACCEL_Z),
     ]
 }
 
 /// Accel в g: [X, Y, Z].
 pub fn parse_accel(report: &[u8]) -> [f32; 3] {
+    parse_accel_model(report, V1Model::Vader4Pro)
+}
+
+/// Accel с масштабом конкретной модели. Оси не переставляются: для Apex 4
+/// ориентация осей на железе не проверялась (только масштаб из SDL).
+pub fn parse_accel_model(report: &[u8], model: V1Model) -> [f32; 3] {
     let [x, y, z] = accel_raw(report);
-    [
-        x as f32 * ACCEL_SCALE,
-        y as f32 * ACCEL_SCALE,
-        z as f32 * ACCEL_SCALE,
-    ]
+    let scale = model.accel_scale();
+    [x as f32 * scale, y as f32 * scale, z as f32 * scale]
 }
 
 /// Полный разбор входного репорта V1 в [`DeviceState`].
@@ -170,10 +287,15 @@ pub fn parse_accel(report: &[u8]) -> [f32; 3] {
 /// Батарея приходит в ответе `0xEC`, не во входном репорте — здесь `None`.
 /// `timestamp_ms` проставляет вызывающий (демон).
 pub fn parse_input(report: &[u8]) -> Option<DeviceState> {
+    parse_input_model(report, V1Model::Vader4Pro)
+}
+
+/// Полный разбор входного репорта с учётом модели.
+pub fn parse_input_model(report: &[u8], model: V1Model) -> Option<DeviceState> {
     if report.len() < 32 || report[0] != REPORT_ID_INPUT || report[1] != INPUT_MARKER {
         return None;
     }
-    let mut buttons = parse_buttons(report);
+    let mut buttons = parse_buttons_model(report, model);
     // Цифровые LT/RT для маппинга: аппаратный бит ставится только при
     // полном нажатии, а аналоговый ход уже даёт порог с середины.
     if report[OFF_LT] >= 128 {
@@ -193,8 +315,8 @@ pub fn parse_input(report: &[u8]) -> Option<DeviceState> {
         ry: remap_stick(report[OFF_RY]),
         lt: report[OFF_LT],
         rt: report[OFF_RT],
-        gyro: parse_gyro(report),
-        accel: parse_accel(report),
+        gyro: parse_gyro_model(report, model),
+        accel: parse_accel_model(report, model),
         battery: None,
         timestamp_ms: 0,
     })
@@ -240,16 +362,22 @@ pub fn is_info_response(report: &[u8]) -> bool {
         && report[15] == CMD_DEVICE_INFO
 }
 
-/// Разбирает ответ device info. Preconditions: [`is_info_response`].
+/// Разбирает ответ device info. Тотальна: короткий вход даёт нули
+/// (нормальный путь — [`is_info_response`], но паниковать не будет).
 pub fn parse_device_info(report: &[u8]) -> DeviceInfo {
     DeviceInfo {
-        device_type: report[3],
-        mac: [report[5], report[6], report[7], report[8]],
-        firmware: u16::from_le_bytes([report[9], report[10]]),
-        battery: report[11],
-        cpu: report[12],
-        connection: report[13],
-        sensor: report[14],
+        device_type: byte_at(report, 3),
+        mac: [
+            byte_at(report, 5),
+            byte_at(report, 6),
+            byte_at(report, 7),
+            byte_at(report, 8),
+        ],
+        firmware: i16_at(report, 9) as u16,
+        battery: byte_at(report, 11),
+        cpu: byte_at(report, 12),
+        connection: byte_at(report, 13),
+        sensor: byte_at(report, 14),
     }
 }
 
@@ -390,6 +518,33 @@ mod tests {
     }
 
     #[test]
+    fn short_reports_are_total() {
+        // Аудит 2026-12-10: публичные парсеры не должны паниковать на
+        // коротком/пустом входе (раньше — индексация без проверок).
+        assert_eq!(parse_buttons(&[]), Buttons::empty());
+        assert_eq!(parse_hat(&[]), Hat::Center);
+        assert_eq!(decode_yaw(&[]), 0);
+        assert_eq!(gyro_raw(&[0xFF; 4]), [0, 0, 0]);
+        assert!(accel_raw(&[]).iter().all(|v| *v == 0));
+        assert!(parse_gyro(&[]).iter().all(|v| v.is_finite()));
+        assert!(parse_accel(&[1, 2]).iter().all(|v| v.is_finite()));
+        let info = parse_device_info(&[]);
+        assert_eq!(info.device_type, 0);
+        assert_eq!(info.firmware, 0);
+    }
+
+    #[test]
+    fn plus_bit_maps_to_fn_not_start() {
+        // Байт 8 бит 0 не верифицирован как START (START — байт 10):
+        // сохраняем отдельным FN, чтобы не жать Start от Fn/gyro-кнопки.
+        let mut r = [0u8; 32];
+        r[OFF_HOME] = BIT_PLUS;
+        let b = parse_buttons(&r);
+        assert!(b.contains(Buttons::FN));
+        assert!(!b.contains(Buttons::START));
+    }
+
+    #[test]
     fn parse_input_button_and_stick() {
         let mut r = [0u8; 32];
         r[0] = REPORT_ID_INPUT;
@@ -399,5 +554,113 @@ mod tests {
         let s = parse_input(&r).unwrap();
         assert_eq!(s.buttons, Buttons::M1);
         assert_eq!(s.lx, 32767);
+    }
+
+    #[test]
+    fn v1_model_from_device_type() {
+        assert_eq!(V1Model::from_device_type(84), V1Model::Apex4);
+        assert_eq!(V1Model::from_device_type(80), V1Model::Vader3Pro);
+        assert_eq!(V1Model::from_device_type(81), V1Model::Vader3Pro);
+        for t in [85, 91, 105] {
+            assert_eq!(V1Model::from_device_type(t), V1Model::Vader4Pro);
+        }
+        assert_eq!(V1Model::from_device_type(28), V1Model::Unknown);
+        assert_eq!(V1Model::from_device_type(0), V1Model::Unknown);
+    }
+
+    #[test]
+    fn v1_model_capabilities() {
+        // C/Z: нет только у Apex 4.
+        assert!(!V1Model::Apex4.has_cz());
+        assert!(V1Model::Vader3Pro.has_cz());
+        assert!(V1Model::Vader4Pro.has_cz());
+        // Триггерная вибрация: только у V4P.
+        assert!(!V1Model::Apex4.has_trigger_rumble());
+        assert!(!V1Model::Vader3Pro.has_trigger_rumble());
+        assert!(V1Model::Vader4Pro.has_trigger_rumble());
+        // Запись конфига для новых моделей не разрешена до проверки на железе.
+        assert!(!V1Model::Apex4.config_writable());
+        assert!(!V1Model::Vader3Pro.config_writable());
+        assert!(V1Model::Vader4Pro.config_writable());
+    }
+
+    #[test]
+    fn apex4_buttons_have_no_cz_and_no_hair_trigger_bits() {
+        let mut r = [0u8; 32];
+        r[OFF_EXTRA_BUTTONS] = BIT_C | BIT_Z | BIT_M1 | BIT_M2 | BIT_M3 | BIT_M4;
+        r[OFF_SHOULDER] = BIT_LT | BIT_RT;
+        let b = parse_buttons_model(&r, V1Model::Apex4);
+        assert_eq!(b, Buttons::M1 | Buttons::M2 | Buttons::M3 | Buttons::M4);
+        // На V3P те же байты дают C/Z и цифровые LT/RT.
+        let b = parse_buttons_model(&r, V1Model::Vader3Pro);
+        assert!(b.contains(Buttons::C | Buttons::Z));
+        assert!(!b.intersects(Buttons::LT_DIGITAL | Buttons::RT_DIGITAL));
+        // V4P сохраняет прежнюю карту.
+        let b = parse_buttons_model(&r, V1Model::Vader4Pro);
+        assert!(b.contains(Buttons::C | Buttons::Z | Buttons::LT_DIGITAL | Buttons::RT_DIGITAL));
+    }
+
+    #[test]
+    fn apex4_ignores_trigger_bits_but_keeps_analog_threshold() {
+        let mut r = [0u8; 32];
+        r[0] = REPORT_ID_INPUT;
+        r[1] = INPUT_MARKER;
+        r[OFF_SHOULDER] = BIT_LT | BIT_RT;
+        let s = parse_input_model(&r, V1Model::Apex4).unwrap();
+        assert!(!s
+            .buttons
+            .contains(Buttons::LT_DIGITAL | Buttons::RT_DIGITAL));
+        // Аналоговый ход всё равно даёт цифровые LT/RT на пороге 128.
+        r[OFF_LT] = 128;
+        let s = parse_input_model(&r, V1Model::Apex4).unwrap();
+        assert!(s.buttons.contains(Buttons::LT_DIGITAL));
+        assert!(!s.buttons.contains(Buttons::RT_DIGITAL));
+    }
+
+    #[test]
+    fn apex4_sensor_scales() {
+        let mut r = [0u8; 32];
+        // pitch = 1000, yaw = 1000, roll = 1000.
+        r[OFF_GYRO_PITCH] = 0xE8;
+        r[OFF_GYRO_PITCH + 1] = 0x03;
+        r[OFF_GYRO_YAW_LO] = 0xE8;
+        r[OFF_GYRO_YAW_HI] = 0x03;
+        r[OFF_GYRO_ROLL] = 0xE8;
+        r[OFF_GYRO_ROLL + 1] = 0x03;
+        let g = parse_gyro_model(&r, V1Model::Apex4);
+        assert!((g[0] - 1000.0 * 12750.0 / 32768.0).abs() < 0.01);
+        assert!((g[1] - 1000.0 * 12750.0 / 32768.0).abs() < 0.01);
+        assert!((g[2] + 1000.0 * 3500.0 / 32768.0).abs() < 0.01);
+        // V4P остаётся с прежними знаками.
+        let g = parse_gyro_model(&r, V1Model::Vader4Pro);
+        assert!(g[0] < 0.0 && g[1] < 0.0 && g[2] < 0.0);
+
+        let mut a = [0u8; 32];
+        a[OFF_ACCEL_Z] = 0x20;
+        a[OFF_ACCEL_Z + 1] = 0x03; // 800
+        let v = parse_accel_model(&a, V1Model::Apex4);
+        assert!((v[2] - 1.0).abs() < 1e-6);
+        let v = parse_accel_model(&a, V1Model::Vader3Pro);
+        assert!((v[2] - 800.0 / 256.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn model_wrappers_match_legacy_v4p_parsing() {
+        let mut r = [0u8; 32];
+        r[0] = REPORT_ID_INPUT;
+        r[1] = INPUT_MARKER;
+        r[OFF_EXTRA_BUTTONS] = BIT_C | BIT_M4;
+        r[OFF_SHOULDER] = BIT_LT | BIT_LB;
+        r[OFF_GYRO_PITCH] = 0x10;
+        r[OFF_ACCEL_X] = 0x40;
+        let legacy = parse_input(&r).unwrap();
+        let explicit = parse_input_model(&r, V1Model::Vader4Pro).unwrap();
+        assert_eq!(legacy, explicit);
+        assert_eq!(
+            parse_buttons(&r),
+            parse_buttons_model(&r, V1Model::Vader4Pro)
+        );
+        assert_eq!(parse_gyro(&r), parse_gyro_model(&r, V1Model::Vader4Pro));
+        assert_eq!(parse_accel(&r), parse_accel_model(&r, V1Model::Vader4Pro));
     }
 }

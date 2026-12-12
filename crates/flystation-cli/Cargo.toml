@@ -18,3 +18,6 @@ vdev.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 evdev.workspace = true
+
+[lints]
+workspace = true

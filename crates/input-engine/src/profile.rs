@@ -1,7 +1,9 @@
 //! Модель профиля (serde/TOML). Черновой формат, расширяется в Фазах 3–4.
 
-use crate::activators::ActivatorConfig;
-use crate::analog::{validate_zones, StickSettings, TriggerSettings};
+use crate::activators::{ActivatorConfig, ActivatorKind};
+use crate::analog::{
+    parse_zone_action, validate_zones, StickSettings, TriggerSettings, ZoneAction,
+};
 use crate::combos::Combo;
 use crate::gyro::GyroSettings;
 use crate::layers::{Shortcut, SlotHotkey, MAX_LAYERS};
@@ -10,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct AnalogSettings {
     #[serde(default)]
     pub left_stick: StickSettings,
@@ -24,15 +27,31 @@ pub struct AnalogSettings {
 /// Значения поля `device` профиля и соответствующие им типы
 /// подключённого устройства (`DaemonStatus.device_kind`).
 pub const DEVICE_VADER4PRO: &str = "vader4pro";
+/// Apex 4 и Vader 3 Pro — тот же V1-протокол, но другие кнопки/сенсоры.
+/// `connected_kind_of` относит их к "flydigi-v1", поэтому профили
+/// взаимозаменяемы; поле `device` нужно для подписи и будущей проверки
+/// модели.
+pub const DEVICE_APEX4: &str = "apex4";
+pub const DEVICE_VADER3PRO: &str = "vader3pro";
 pub const DEVICE_XINPUT: &str = "xinput";
 pub const DEVICE_SWITCH_PRO: &str = "switch-pro";
 
+/// Значение `device` профиля для модели V1. Неизвестную модель относим
+/// к `vader4pro` (поведение до появления модели).
+pub fn device_for_v1_model(model: flydigi_proto::v1::V1Model) -> &'static str {
+    match model {
+        flydigi_proto::v1::V1Model::Apex4 => DEVICE_APEX4,
+        flydigi_proto::v1::V1Model::Vader3Pro => DEVICE_VADER3PRO,
+        _ => DEVICE_VADER4PRO,
+    }
+}
+
 /// Тип подключённого устройства, для которого создан профиль:
-/// `vader4pro` (и legacy `flydigi-v1`) — «flydigi-v1», `xinput` —
-/// «xinput». Неизвестное значение — None.
+/// `vader4pro`/`apex4`/`vader3pro` (и legacy `flydigi-v1`) — «flydigi-v1»,
+/// `xinput` — «xinput». Неизвестное значение — None.
 pub fn connected_kind_of(device: &str) -> Option<&'static str> {
     match device {
-        "vader4pro" | "flydigi-v1" => Some("flydigi-v1"),
+        "vader4pro" | "apex4" | "vader3pro" | "flydigi-v1" => Some("flydigi-v1"),
         "xinput" => Some("xinput"),
         "switch-pro" => Some("switch-pro"),
         _ => None,
@@ -102,15 +121,21 @@ pub fn is_native_output(output: &str) -> bool {
 
 /// Человекочитаемая подпись типа геймпада профиля для UI.
 pub fn device_label(device: &str) -> &'static str {
-    match connected_kind_of(device) {
-        Some("xinput") => "XInput Controller",
-        Some("switch-pro") => "Switch Pro Controller",
-        Some(_) => "Vader 4 Pro",
-        None => "другой геймпад",
+    match device {
+        DEVICE_VADER4PRO => "Vader 4 Pro",
+        DEVICE_APEX4 => "Apex 4",
+        DEVICE_VADER3PRO => "Vader 3 Pro",
+        _ => match connected_kind_of(device) {
+            Some("xinput") => "XInput Controller",
+            Some("switch-pro") => "Switch Pro Controller",
+            Some(_) => "Vader 4 Pro",
+            None => "другой геймпад",
+        },
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub name: String,
     pub device: String,
@@ -167,6 +192,7 @@ pub const MAX_RADIAL_SECTORS: usize = 8;
 /// маппингов зон — `key:KEY_…`, `button:A`, `mouse:BTN_…`,
 /// плюс `combo:<имя макроса>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RadialSector {
     pub label: String,
     pub target: String,
@@ -176,6 +202,7 @@ pub struct RadialSector {
 /// Action::Radial, сектор выбирается правым стиком, действие
 /// срабатывает импульсом при отпускании кнопки.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RadialMenu {
     pub name: String,
     #[serde(default)]
@@ -216,6 +243,7 @@ impl RadialMenu {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Layer {
     pub name: String,
     #[serde(default)]
@@ -224,10 +252,39 @@ pub struct Layer {
     /// запись = обычный Start (действие пока кнопка зажата).
     #[serde(default)]
     pub activators: BTreeMap<String, ActivatorConfig>,
+    /// Дополнительные действия по активаторам: несколько привязок на
+    /// одну кнопку (двойное, длинное, отпускание...), каждая со своим
+    /// действием. Основное действие кнопки остаётся в `map` (с
+    /// legacy-активатором из `activators` или без него).
+    #[serde(default)]
+    pub activator_bindings: Vec<ActivatorBinding>,
+}
+
+/// Привязка «активатор → действие» для кнопки: срабатывание
+/// активатора запускает `action` импульсом, как действие с
+/// legacy-активатором в `map`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivatorBinding {
+    pub button: String,
+    #[serde(default)]
+    pub kind: ActivatorKind,
+    #[serde(default = "default_binding_window_ms")]
+    pub window_ms: u64,
+    #[serde(default = "default_binding_long_ms")]
+    pub long_ms: u64,
+    pub action: Action,
+}
+
+fn default_binding_window_ms() -> u64 {
+    300
+}
+fn default_binding_long_ms() -> u64 {
+    500
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Button {
         code: String,
@@ -303,6 +360,8 @@ pub enum ProfileError {
     Parse(#[from] toml::de::Error),
     #[error("TOML serialize error: {0}")]
     Serialize(#[from] toml::ser::Error),
+    #[error("profile validation error: {0}")]
+    Validation(String),
 }
 
 impl Profile {
@@ -316,12 +375,169 @@ impl Profile {
         }
     }
 
+    /// Загрузка профиля из TOML: разбор с `deny_unknown_fields`,
+    /// нормализация алиасов источников в канонические имена и полная
+    /// валидация. Аудит 2026-12-10: раньше опечатка в поле молча
+    /// откатывалась к default и при перезаписи исчезала из файла, а
+    /// алиасы источников (`BTN_SOUTH`) проходили валидацию, но движок
+    /// их не видел (искал только канонические имена).
     pub fn from_toml(s: &str) -> Result<Self, ProfileError> {
-        Ok(toml::from_str(s)?)
+        let mut profile: Profile = toml::from_str(s)?;
+        profile
+            .canonicalize_button_names()
+            .map_err(ProfileError::Validation)?;
+        // Legacy stick_to_mouse (плоский источник) → независимые
+        // настройки стиков до валидации.
+        profile.stick_to_mouse.migrate_legacy();
+        profile.validate().map_err(ProfileError::Validation)?;
+        Ok(profile)
+    }
+
+    /// Нормализовать имена кнопок-источников к каноническим из
+    /// `ALL_BUTTONS` (`BTN_SOUTH` → `A`, `L` → `LB`): движок смотрит
+    /// источники только по каноническим именам. Конфликт двух aliased
+    /// записей на одну кнопку — ошибка. Неизвестные имена оставляем
+    /// как есть — их отклонит `validate`.
+    pub fn canonicalize_button_names(&mut self) -> Result<(), String> {
+        fn canon(src: &str) -> String {
+            crate::engine::parse_button(src)
+                .and_then(crate::engine::canonical_button_name)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| src.to_string())
+        }
+        for layer in &mut self.layers {
+            // Предварительная проверка дублей — до изъятия карты, чтобы
+            // ошибка не оставила слой с пустым map.
+            {
+                let mut seen = std::collections::HashSet::new();
+                for src in layer.map.keys() {
+                    if !seen.insert(canon(src)) {
+                        return Err(format!(
+                            "кнопка-источник повторяется после нормализации алиасов в слое {}: {src}",
+                            layer.name
+                        ));
+                    }
+                }
+                let mut seen = std::collections::HashSet::new();
+                for src in layer.activators.keys() {
+                    if !seen.insert(canon(src)) {
+                        return Err(format!(
+                            "активатор повторяется после нормализации алиасов в слое {}: {src}",
+                            layer.name
+                        ));
+                    }
+                }
+            }
+            let mut map = BTreeMap::new();
+            for (src, action) in std::mem::take(&mut layer.map) {
+                let key = canon(&src);
+                if map.contains_key(&key) {
+                    return Err(format!(
+                        "кнопка-источник повторяется после нормализации алиасов: {src} -> {key}"
+                    ));
+                }
+                map.insert(key, action);
+            }
+            layer.map = map;
+            let mut activators = BTreeMap::new();
+            for (src, cfg) in std::mem::take(&mut layer.activators) {
+                let key = canon(&src);
+                if activators.contains_key(&key) {
+                    return Err(format!(
+                        "активатор повторяется после нормализации алиасов: {src} -> {key}"
+                    ));
+                }
+                activators.insert(key, cfg);
+            }
+            layer.activators = activators;
+            for binding in &mut layer.activator_bindings {
+                binding.button = canon(&binding.button);
+            }
+        }
+        if let Some(name) = &self.gyro.activation_button {
+            self.gyro.activation_button = Some(canon(name));
+        }
+        for shortcut in &mut self.shortcuts {
+            for button in &mut shortcut.buttons {
+                *button = canon(button);
+            }
+        }
+        for hotkey in &mut self.slot_hotkeys {
+            for button in &mut hotkey.buttons {
+                *button = canon(button);
+            }
+        }
+        Ok(())
     }
 
     pub fn to_toml(&self) -> Result<String, ProfileError> {
         Ok(toml::to_string(self)?)
+    }
+
+    /// Валидация одного действия (основного или из привязки активатора).
+    fn validate_action(&self, action: &Action) -> Result<(), String> {
+        match action {
+            Action::Button { code } => {
+                // none/mute/пусто — глушение источника (как в движке).
+                if !code.eq_ignore_ascii_case("none")
+                    && !code.eq_ignore_ascii_case("mute")
+                    && !code.is_empty()
+                    && crate::engine::parse_button(code).is_none()
+                {
+                    return Err(format!("неизвестная кнопка-цель: {code}"));
+                }
+            }
+            Action::Key { code } => {
+                if !vdev::is_supported_key(code) {
+                    return Err(format!("неподдерживаемый код клавиши: {code}"));
+                }
+            }
+            Action::MouseButton { button } => {
+                if !vdev::is_supported_mouse_button(button) {
+                    return Err(format!("неподдерживаемая кнопка мыши: {button}"));
+                }
+            }
+            Action::Turbo { code, rate_hz } => {
+                if *rate_hz == 0 || *rate_hz > 50 {
+                    return Err("Turbo rate_hz должен быть 1..=50".into());
+                }
+                if crate::engine::parse_button(code).is_none() && !vdev::is_supported_key(code) {
+                    return Err(format!("неизвестная цель Turbo: {code}"));
+                }
+            }
+            Action::Toggle { code } => {
+                if crate::engine::parse_button(code).is_none() && !vdev::is_supported_key(code) {
+                    return Err(format!("неизвестная цель Toggle: {code}"));
+                }
+            }
+            Action::Shift { layer: target } => {
+                if !self.layers.iter().any(|l| &l.name == target) {
+                    return Err(format!("Shift на несуществующий слой: {target}"));
+                }
+            }
+            Action::Combo { name } => {
+                if !self.combos.iter().any(|c| &c.name == name) {
+                    return Err(format!("Combo на несуществующее комбо: {name}"));
+                }
+            }
+            Action::Radial { menu } => {
+                if !self.radial_menus.iter().any(|m| &m.name == menu) {
+                    return Err(format!("Radial на несуществующее меню: {menu}"));
+                }
+            }
+            Action::GyroToggle | Action::GyroOn | Action::GyroOff => {}
+            Action::Chord { targets } => {
+                if targets.len() < 2 || targets.len() > MAX_CHORD_TARGETS {
+                    return Err(format!("комбо: целей должно быть 2..={MAX_CHORD_TARGETS}"));
+                }
+                for t in targets {
+                    if !chord_target_valid(t) {
+                        return Err(format!("неверная цель комбо: {t}"));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -352,6 +568,9 @@ impl Profile {
         {
             let mut names = std::collections::HashSet::new();
             for layer in &self.layers {
+                if layer.name.trim().is_empty() {
+                    return Err("пустое имя слоя".into());
+                }
                 if !names.insert(layer.name.as_str()) {
                     return Err(format!("слой повторяется: {}", layer.name));
                 }
@@ -362,6 +581,16 @@ impl Profile {
         }
         for hotkey in &self.slot_hotkeys {
             hotkey.validate()?;
+        }
+        {
+            // Аудит 2026-12-10: дубли номеров слотов раньше проходили
+            // валидацию, а движок молча отключал ВСЕ хоткеи слотов.
+            let mut slots = std::collections::HashSet::new();
+            for hotkey in &self.slot_hotkeys {
+                if !slots.insert(hotkey.slot) {
+                    return Err(format!("хоткей слота {} задан дважды", hotkey.slot));
+                }
+            }
         }
         {
             let mut combo_names = std::collections::HashSet::new();
@@ -408,13 +637,84 @@ impl Profile {
             }
             validate_zones(&t.zones)?;
         }
-        for layer in &self.layers {
-            for (src, cfg) in &layer.activators {
-                if crate::engine::parse_button(src).is_none() {
-                    return Err(format!("активатор на неизвестной кнопке: {src}"));
+        // Ссылки зон на именованные сущности: синтаксис проверен выше в
+        // validate_zones, здесь — существование слоя/комбо/radial-меню,
+        // как у действий кнопок (иначе зона молча молчала бы в движке).
+        for zones in [
+            &self.analog.left_stick.zones,
+            &self.analog.right_stick.zones,
+            &self.analog.left_trigger.zones,
+            &self.analog.right_trigger.zones,
+        ] {
+            for zone in zones.iter() {
+                for mapping in &zone.mappings {
+                    match parse_zone_action(mapping) {
+                        Some(ZoneAction::Shift(layer))
+                            if !self.layers.iter().any(|l| l.name == layer) =>
+                        {
+                            return Err(format!(
+                                "зона {}: Shift на несуществующий слой: {layer}",
+                                zone.name
+                            ));
+                        }
+                        Some(ZoneAction::Combo(name))
+                            if !self.combos.iter().any(|c| c.name == name) =>
+                        {
+                            return Err(format!(
+                                "зона {}: Combo на несуществующее комбо: {name}",
+                                zone.name
+                            ));
+                        }
+                        Some(ZoneAction::Radial(menu))
+                            if !self.radial_menus.iter().any(|m| m.name == menu) =>
+                        {
+                            return Err(format!(
+                                "зона {}: Radial на несуществующее меню: {menu}",
+                                zone.name
+                            ));
+                        }
+                        _ => {}
+                    }
                 }
-                if !layer.map.contains_key(src) {
+            }
+        }
+        for layer in &self.layers {
+            {
+                // Две записи-источника на одну физическую кнопку (алиасы
+                // до нормализации) — ошибка, а не молчаливый второй ключ.
+                let mut seen_src: Vec<flydigi_proto::Buttons> = Vec::new();
+                for src in layer.map.keys() {
+                    if let Some(flag) = crate::engine::parse_button(src) {
+                        if seen_src.contains(&flag) {
+                            return Err(format!(
+                                "кнопка-источник повторяется в слое {}: {src}",
+                                layer.name
+                            ));
+                        }
+                        seen_src.push(flag);
+                    }
+                }
+            }
+            for (src, cfg) in &layer.activators {
+                let src_flag = match crate::engine::parse_button(src) {
+                    Some(flag) => flag,
+                    None => {
+                        return Err(format!("активатор на неизвестной кнопке: {src}"));
+                    }
+                };
+                let action = layer
+                    .map
+                    .iter()
+                    .find(|(k, _)| crate::engine::parse_button(k) == Some(src_flag))
+                    .map(|(_, a)| a);
+                if action.is_none() {
                     return Err(format!("активатор без действия: {src}"));
+                }
+                // Аудит 2026-12-10: Shift действует удержанием, импульсная
+                // семантика активаторов к нему неприменима — запрещаем,
+                // вместо того чтобы молча игнорировать на этом действии.
+                if matches!(action, Some(Action::Shift { .. })) {
+                    return Err(format!("активатор не поддерживается для Shift-слоя: {src}"));
                 }
                 if !cfg.is_valid() {
                     return Err(format!(
@@ -426,75 +726,80 @@ impl Profile {
                 if crate::engine::parse_button(src).is_none() {
                     return Err(format!("неизвестная кнопка-источник: {src}"));
                 }
-                match action {
-                    Action::Button { code } => {
-                        // none/mute/пусто — глушение источника (как в движке).
-                        if !code.eq_ignore_ascii_case("none")
-                            && !code.eq_ignore_ascii_case("mute")
-                            && !code.is_empty()
-                            && crate::engine::parse_button(code).is_none()
-                        {
-                            return Err(format!("неизвестная кнопка-цель: {code}"));
-                        }
-                    }
-                    Action::Key { code } => {
-                        if !vdev::is_supported_key(code) {
-                            return Err(format!("неподдерживаемый код клавиши: {code}"));
-                        }
-                    }
-                    Action::MouseButton { button } => {
-                        if !vdev::is_supported_mouse_button(button) {
-                            return Err(format!("неподдерживаемая кнопка мыши: {button}"));
-                        }
-                    }
-                    Action::Turbo { code, rate_hz } => {
-                        if *rate_hz == 0 || *rate_hz > 50 {
-                            return Err("Turbo rate_hz должен быть 1..=50".into());
-                        }
-                        if crate::engine::parse_button(code).is_none()
-                            && !vdev::is_supported_key(code)
-                        {
-                            return Err(format!("неизвестная цель Turbo: {code}"));
-                        }
-                    }
-                    Action::Toggle { code } => {
-                        if crate::engine::parse_button(code).is_none()
-                            && !vdev::is_supported_key(code)
-                        {
-                            return Err(format!("неизвестная цель Toggle: {code}"));
-                        }
-                    }
-                    Action::Shift { layer: target } => {
-                        if !self.layers.iter().any(|l| &l.name == target) {
-                            return Err(format!("Shift на несуществующий слой: {target}"));
-                        }
-                    }
-                    Action::Combo { name } => {
-                        if !self.combos.iter().any(|c| &c.name == name) {
-                            return Err(format!("Combo на несуществующее комбо: {name}"));
-                        }
-                    }
-                    Action::Radial { menu } => {
-                        if !self.radial_menus.iter().any(|m| &m.name == menu) {
-                            return Err(format!("Radial на несуществующее меню: {menu}"));
-                        }
-                    }
-                    Action::GyroToggle | Action::GyroOn | Action::GyroOff => {}
-                    Action::Chord { targets } => {
-                        if targets.len() < 2 || targets.len() > MAX_CHORD_TARGETS {
-                            return Err(format!(
-                                "комбо: целей должно быть 2..={MAX_CHORD_TARGETS}"
-                            ));
-                        }
-                        for t in targets {
-                            if !chord_target_valid(t) {
-                                return Err(format!("неверная цель комбо: {t}"));
-                            }
-                        }
+                self.validate_action(action)?;
+            }
+        }
+        // Дополнительные привязки активаторов: кнопка с действием в
+        // map, вид не Start и не повторяет legacy-активатор или другую
+        // привязку той же кнопки; действие валидно как у кнопки.
+        for layer in &self.layers {
+            let mut kinds: std::collections::BTreeMap<String, Vec<ActivatorKind>> =
+                std::collections::BTreeMap::new();
+            for (src, cfg) in &layer.activators {
+                if cfg.kind != ActivatorKind::Start {
+                    if let Some(flag) = crate::engine::parse_button(src) {
+                        let canon = crate::engine::canonical_button_name(flag)
+                            .unwrap_or("?")
+                            .to_string();
+                        kinds.entry(canon).or_default().push(cfg.kind);
                     }
                 }
             }
+            for binding in &layer.activator_bindings {
+                let flag = match crate::engine::parse_button(&binding.button) {
+                    Some(flag) => flag,
+                    None => {
+                        return Err(format!(
+                            "активатор на неизвестной кнопке: {}",
+                            binding.button
+                        ));
+                    }
+                };
+                let has_action = layer
+                    .map
+                    .keys()
+                    .any(|k| crate::engine::parse_button(k) == Some(flag));
+                if !has_action {
+                    return Err(format!("активатор без действия: {}", binding.button));
+                }
+                if binding.kind == ActivatorKind::Start {
+                    return Err(format!(
+                        "{}: Start задаётся основным действием кнопки",
+                        binding.button
+                    ));
+                }
+                if matches!(binding.action, Action::Shift { .. }) {
+                    return Err(format!(
+                        "{}: Shift в дополнительном активаторе не поддерживается",
+                        binding.button
+                    ));
+                }
+                let cfg = ActivatorConfig {
+                    kind: binding.kind,
+                    window_ms: binding.window_ms,
+                    long_ms: binding.long_ms,
+                };
+                if !cfg.is_valid() {
+                    return Err(format!(
+                        "невалидный активатор для {}: window_ms 1..=5000, long_ms 1..=10000",
+                        binding.button
+                    ));
+                }
+                let canon = crate::engine::canonical_button_name(flag)
+                    .unwrap_or("?")
+                    .to_string();
+                let used = kinds.entry(canon.clone()).or_default();
+                if used.contains(&binding.kind) {
+                    return Err(format!(
+                        "активатор {:?} задан дважды для кнопки {} в слое {}",
+                        binding.kind, binding.button, layer.name
+                    ));
+                }
+                used.push(binding.kind);
+                self.validate_action(&binding.action)?;
+            }
         }
+
         Ok(())
     }
 }
@@ -528,6 +833,7 @@ mod tests {
                 name: "base".into(),
                 map,
                 activators: Default::default(),
+                activator_bindings: Vec::new(),
             }],
             shortcuts: Default::default(),
             slot_hotkeys: Default::default(),
@@ -619,20 +925,281 @@ mod tests {
     }
 
     #[test]
+    fn zone_named_actions_must_reference_existing_entities() {
+        fn zone(mapping: &str) -> crate::analog::AnalogZone {
+            crate::analog::AnalogZone {
+                name: "z".into(),
+                min: 0.2,
+                max: 0.8,
+                mappings: vec![mapping.into()],
+                direction: crate::analog::ZoneDirection::Any,
+            }
+        }
+        let mut p = Profile::default();
+        // Shift на несуществующий слой, комбо и radial — ошибки.
+        p.analog.left_stick.zones = vec![zone("shift:aim")];
+        assert!(p.validate().is_err());
+        p.analog.left_stick.zones = vec![zone("combo:reload")];
+        assert!(p.validate().is_err());
+        p.analog.right_trigger.zones = vec![zone("radial:menu1")];
+        p.analog.left_stick.zones = vec![];
+        assert!(p.validate().is_err());
+        // Создаём упомянутые сущности — те же маппинги становятся валидны.
+        p.layers.push(Layer {
+            name: "aim".into(),
+            map: Default::default(),
+            activators: Default::default(),
+            activator_bindings: Vec::new(),
+        });
+        p.combos.push(Combo {
+            name: "reload".into(),
+            steps: vec![crate::combos::ComboStep::PressKey {
+                code: "KEY_R".into(),
+            }],
+            repeat: 1,
+        });
+        p.radial_menus.push(RadialMenu {
+            name: "menu1".into(),
+            sectors: vec![
+                RadialSector {
+                    label: "a".into(),
+                    target: "key:KEY_A".into(),
+                },
+                RadialSector {
+                    label: "b".into(),
+                    target: "key:KEY_B".into(),
+                },
+            ],
+        });
+        p.analog.left_stick.zones = vec![zone("shift:aim"), zone("combo:reload")];
+        p.analog.left_stick.zones[1].name = "z2".into();
+        p.validate().unwrap();
+        // TOML-roundtrip новых форматов зон не теряет.
+        let p2 = Profile::from_toml(&p.to_toml().unwrap()).unwrap();
+        assert_eq!(p, p2);
+    }
+
+    #[test]
+    fn activator_bindings_validate_multi_actions_per_button() {
+        use crate::activators::{ActivatorConfig, ActivatorKind};
+        fn binding(button: &str, kind: ActivatorKind, action: Action) -> ActivatorBinding {
+            ActivatorBinding {
+                button: button.into(),
+                kind,
+                window_ms: 300,
+                long_ms: 500,
+                action,
+            }
+        }
+        fn base() -> Profile {
+            let mut p = Profile::default();
+            p.layers[0].map.insert(
+                "M1".into(),
+                Action::Key {
+                    code: "KEY_A".into(),
+                },
+            );
+            p
+        }
+        let key_r = || Action::Key {
+            code: "KEY_R".into(),
+        };
+        // Несколько разных активаторов на одну кнопку — валидно.
+        let mut p = base();
+        p.layers[0].activator_bindings = vec![
+            binding("M1", ActivatorKind::Double, key_r()),
+            binding(
+                "M1",
+                ActivatorKind::Long,
+                Action::Key {
+                    code: "KEY_T".into(),
+                },
+            ),
+        ];
+        p.validate().unwrap();
+        let p2 = Profile::from_toml(&p.to_toml().unwrap()).unwrap();
+        assert_eq!(p, p2);
+        // Повтор вида на той же кнопке — ошибка.
+        let mut p = base();
+        p.layers[0].activator_bindings = vec![
+            binding("M1", ActivatorKind::Double, key_r()),
+            binding(
+                "M1",
+                ActivatorKind::Double,
+                Action::Key {
+                    code: "KEY_T".into(),
+                },
+            ),
+        ];
+        assert!(p.validate().is_err());
+        // Вид равен legacy-активатору основного действия — ошибка.
+        let mut p = base();
+        p.layers[0].activators.insert(
+            "M1".into(),
+            ActivatorConfig {
+                kind: ActivatorKind::Double,
+                window_ms: 300,
+                long_ms: 500,
+            },
+        );
+        p.layers[0].activator_bindings = vec![binding("M1", ActivatorKind::Double, key_r())];
+        assert!(p.validate().is_err());
+        // Привязка без основного действия, Start и Shift — ошибки.
+        let mut p = base();
+        p.layers[0].activator_bindings = vec![binding("M2", ActivatorKind::Double, key_r())];
+        assert!(p.validate().is_err());
+        let mut p = base();
+        p.layers[0].activator_bindings = vec![binding("M1", ActivatorKind::Start, key_r())];
+        assert!(p.validate().is_err());
+        let mut p = base();
+        p.layers[0].activator_bindings = vec![binding(
+            "M1",
+            ActivatorKind::Long,
+            Action::Shift {
+                layer: "base".into(),
+            },
+        )];
+        assert!(p.validate().is_err());
+        // Параметры и цель действия проверяются как у основного.
+        let mut p = base();
+        let mut bad = binding("M1", ActivatorKind::Double, key_r());
+        bad.window_ms = 0;
+        p.layers[0].activator_bindings = vec![bad];
+        assert!(p.validate().is_err());
+        let mut p = base();
+        p.layers[0].activator_bindings = vec![binding(
+            "M1",
+            ActivatorKind::Double,
+            Action::Key {
+                code: "KEY_NOPE".into(),
+            },
+        )];
+        assert!(p.validate().is_err());
+        // Неизвестная кнопка-источник — ошибка.
+        let mut p = base();
+        p.layers[0].activator_bindings = vec![binding("NOPE", ActivatorKind::Double, key_r())];
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn legacy_stick_to_mouse_migrates_to_source_side() {
+        // Старый плоский формат одного источника.
+        let legacy = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[stick_to_mouse]\nenabled = true\nsource = \"left\"\nsensitivity_x = 2000.0\ndeadzone = 0.2\n";
+        let p = Profile::from_toml(legacy).unwrap();
+        assert!(p.stick_to_mouse.left.enabled);
+        assert_eq!(p.stick_to_mouse.left.sensitivity_x, 2000.0);
+        assert_eq!(p.stick_to_mouse.left.deadzone, 0.2);
+        assert_eq!(p.stick_to_mouse.right, Default::default());
+        assert!(!p.stick_to_mouse.enabled);
+        // Сериализация пишет только вложенные стороны, roundtrip стабилен.
+        let s = p.to_toml().unwrap();
+        assert!(s.contains("[stick_to_mouse.left]"), "{s}");
+        assert!(s.contains("[stick_to_mouse.right]"), "{s}");
+        let p2 = Profile::from_toml(&s).unwrap();
+        assert_eq!(p, p2);
+        // Новый вложенный формат.
+        let current = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[stick_to_mouse.right]\nenabled = true\nsensitivity_y = 800.0\n";
+        let p = Profile::from_toml(current).unwrap();
+        assert!(p.stick_to_mouse.right.enabled);
+        assert_eq!(p.stick_to_mouse.right.sensitivity_y, 800.0);
+        assert!(!p.stick_to_mouse.left.enabled);
+        // Опечатка в legacy-полях отклоняется (deny_unknown_fields).
+        let typo = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[stick_to_mouse]\nsensitvity_x = 2.0\n";
+        assert!(Profile::from_toml(typo).is_err());
+    }
+
+    #[test]
+    fn from_toml_rejects_unknown_fields() {
+        // Аудит 2026-12-10: опечатка в поле тихо откатывалась к default
+        // и терялась при перезаписи. Теперь deny_unknown_fields.
+        let base = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n";
+        assert!(Profile::from_toml(base).is_ok());
+        let typo_top = format!("{base}unknown_top_field = true\n");
+        assert!(Profile::from_toml(&typo_top).is_err());
+        let typo_gyro = format!("{base}[gyro]\nsensitvity_x = 2.0\n");
+        assert!(Profile::from_toml(&typo_gyro).is_err());
+        let typo_zone = format!(
+            "{base}[analog.left_stick]\n[[analog.left_stick.zones]]\nname = \"w\"\nmin = 0.1\nmax = 0.5\nmappings = []\nunknown_zone_field = 1\n"
+        );
+        assert!(Profile::from_toml(&typo_zone).is_err());
+    }
+
+    #[test]
+    fn from_toml_rejects_invalid_profiles() {
+        // Валидация выполняется самой загрузкой, а не «где-нибудь потом».
+        let bad_deadzone = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[analog.left_stick]\ndeadzone = 2.0\n";
+        assert!(Profile::from_toml(bad_deadzone).is_err());
+        let empty_layer_name = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"\"\n";
+        assert!(Profile::from_toml(empty_layer_name).is_err());
+    }
+
+    #[test]
+    fn duplicate_slot_hotkeys_rejected() {
+        // Аудит: дубли слотов проходили валидацию, движок молча отключал все.
+        let p = Profile {
+            slot_hotkeys: vec![
+                SlotHotkey {
+                    slot: 1,
+                    buttons: vec!["LB".into(), "RB".into()],
+                },
+                SlotHotkey {
+                    slot: 1,
+                    buttons: vec!["START".into(), "BACK".into()],
+                },
+            ],
+            ..Profile::default()
+        };
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn activator_on_shift_rejected() {
+        // Аудит: активатор на Shift молча игнорировался движком.
+        let mut p = Profile::default();
+        p.layers.push(Layer {
+            name: "aim".into(),
+            map: Default::default(),
+            activators: Default::default(),
+            activator_bindings: Vec::new(),
+        });
+        p.layers[0].map.insert(
+            "C".into(),
+            Action::Shift {
+                layer: "aim".into(),
+            },
+        );
+        p.layers[0].activators.insert(
+            "C".into(),
+            ActivatorConfig {
+                kind: crate::activators::ActivatorKind::Double,
+                window_ms: 300,
+                long_ms: 500,
+            },
+        );
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
     fn profile_device_matching() {
         assert!(profile_matches_connected("vader4pro", "flydigi-v1"));
         assert!(profile_matches_connected("flydigi-v1", "flydigi-v1"));
+        assert!(profile_matches_connected("apex4", "flydigi-v1"));
+        assert!(profile_matches_connected("vader3pro", "flydigi-v1"));
         assert!(profile_matches_connected("xinput", "xinput"));
         assert!(profile_matches_connected("switch-pro", "switch-pro"));
         assert!(!profile_matches_connected("vader4pro", "xinput"));
+        assert!(!profile_matches_connected("apex4", "xinput"));
         assert!(!profile_matches_connected("switch-pro", "xinput"));
         assert!(!profile_matches_connected("xinput", "switch-pro"));
         assert!(!profile_matches_connected("xinput", "flydigi-v1"));
         assert!(profile_matches_connected("vader4pro", ""));
         assert!(can_apply_to_connected("vader4pro", "flydigi-v1"));
+        assert!(can_apply_to_connected("apex4", "flydigi-v1"));
         assert!(!can_apply_to_connected("vader4pro", "xinput"));
         assert!(!can_apply_to_connected("vader4pro", ""));
         assert_eq!(device_label("vader4pro"), "Vader 4 Pro");
+        assert_eq!(device_label("apex4"), "Apex 4");
+        assert_eq!(device_label("vader3pro"), "Vader 3 Pro");
         assert_eq!(device_label("xinput"), "XInput Controller");
         assert_eq!(device_label("switch-pro"), "Switch Pro Controller");
         assert_eq!(default_device_for_connected_kind("xinput"), "xinput");
@@ -641,5 +1208,17 @@ mod tests {
             "switch-pro"
         );
         assert_eq!(default_device_for_connected_kind("flydigi-v1"), "vader4pro");
+        assert_eq!(
+            device_for_v1_model(flydigi_proto::v1::V1Model::Apex4),
+            "apex4"
+        );
+        assert_eq!(
+            device_for_v1_model(flydigi_proto::v1::V1Model::Vader3Pro),
+            "vader3pro"
+        );
+        assert_eq!(
+            device_for_v1_model(flydigi_proto::v1::V1Model::Vader4Pro),
+            "vader4pro"
+        );
     }
 }

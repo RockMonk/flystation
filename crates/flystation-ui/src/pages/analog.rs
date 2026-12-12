@@ -25,6 +25,7 @@ use iced::{Element, Length};
 use input_engine::analog::{AnalogZone, Curve, ZoneDirection};
 use input_engine::gyro::{GyroActivationMode, GyroTarget, VirtualGyroSource};
 use input_engine::profile::Profile;
+use input_engine::stick_mouse::StickToMouseSideSettings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AnalogControl {
@@ -147,6 +148,13 @@ pub enum AnalogMessage {
     CustomPointChanged(usize, f32),
     InvertX(bool),
     InvertY(bool),
+    /// Stick→mouse выбранного стика (независимо для левого/правого).
+    StickMouseEnabled(bool),
+    StickMouseInvertX(bool),
+    StickMouseInvertY(bool),
+    StickMouseSensitivityX(f32),
+    StickMouseSensitivityY(f32),
+    StickMouseDeadzone(f32),
     ZoneNameChanged(usize, String),
     ZoneMinChanged(usize, f32),
     ZoneMaxChanged(usize, f32),
@@ -154,6 +162,14 @@ pub enum AnalogMessage {
     /// Структурный редактор маппингов зоны: тип + цель из списка.
     ZoneMappingKindChanged(usize, usize, ZoneMappingKind),
     ZoneMappingTargetChanged(usize, usize, String),
+    /// Тип цели Turbo/Toggle-маппинга зоны (клавиша/кнопка/мышь).
+    ZoneMappingSubKindChanged(usize, usize, ZoneMappingKind),
+    ZoneTurboRateChanged(usize, usize, f32),
+    /// Редактор целей Комбо зоны (как у кнопок: 2–4 цели).
+    ZoneChordTargetKindChanged(usize, usize, usize, ZoneMappingKind),
+    ZoneChordTargetChanged(usize, usize, usize, String),
+    ZoneAddChordTarget(usize, usize),
+    ZoneDeleteChordTarget(usize, usize, usize),
     AddZoneMapping(usize),
     DeleteZoneMapping(usize, usize),
     AddZone,
@@ -174,6 +190,8 @@ pub enum AnalogMessage {
     VirtualScaleChanged(f32),
     VirtualInvertX(bool),
     VirtualInvertY(bool),
+    /// Отпускание слайдера: коммит transient-серии одним шагом undo.
+    SliderReleased,
     /// Ручной ввод числа (слайдеры): клик по числу открывает поле,
     /// Enter применяет.
     NumberEditStarted(NumberTarget),
@@ -181,12 +199,22 @@ pub enum AnalogMessage {
     NumberSubmitted,
 }
 
-/// Тип маппинга зоны: префикс строки движка (`key:`/`button:`/`mouse:`).
+/// Тип маппинга зоны: все действия кнопок в строковой форме движка
+/// (см. `input_engine::analog::parse_zone_action`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZoneMappingKind {
     Key,
     Button,
     Mouse,
+    Turbo,
+    Toggle,
+    Chord,
+    Combo,
+    Shift,
+    Radial,
+    GyroToggle,
+    GyroOn,
+    GyroOff,
 }
 
 impl ZoneMappingKind {
@@ -195,6 +223,15 @@ impl ZoneMappingKind {
             Self::Key => "Клавиша",
             Self::Button => "Кнопка пада",
             Self::Mouse => "Мышь",
+            Self::Turbo => "Turbo",
+            Self::Toggle => "Toggle",
+            Self::Chord => "Комбо",
+            Self::Combo => "Макрос",
+            Self::Shift => "Shift",
+            Self::Radial => "Radial",
+            Self::GyroToggle => "Гиро вкл/выкл",
+            Self::GyroOn => "Гиро вкл",
+            Self::GyroOff => "Гиро выкл",
         }
     }
 
@@ -203,6 +240,13 @@ impl ZoneMappingKind {
             Self::Key => "key:",
             Self::Button => "button:",
             Self::Mouse => "mouse:",
+            Self::Turbo => "turbo:",
+            Self::Toggle => "toggle:",
+            Self::Chord => "chord:",
+            Self::Combo => "combo:",
+            Self::Shift => "shift:",
+            Self::Radial => "radial:",
+            Self::GyroToggle | Self::GyroOn | Self::GyroOff => "",
         }
     }
 
@@ -211,8 +255,26 @@ impl ZoneMappingKind {
             Self::Key => "KEY_A",
             Self::Button => "A",
             Self::Mouse => "BTN_LEFT",
+            _ => "",
         }
     }
+
+    /// Все типы для пикера зоны (порядок как в инспекторе кнопки:
+    /// сначала простые цели, затем составные режимы).
+    pub const ALL: [ZoneMappingKind; 12] = [
+        ZoneMappingKind::Key,
+        ZoneMappingKind::Button,
+        ZoneMappingKind::Mouse,
+        ZoneMappingKind::Turbo,
+        ZoneMappingKind::Toggle,
+        ZoneMappingKind::Chord,
+        ZoneMappingKind::Shift,
+        ZoneMappingKind::Combo,
+        ZoneMappingKind::Radial,
+        ZoneMappingKind::GyroToggle,
+        ZoneMappingKind::GyroOn,
+        ZoneMappingKind::GyroOff,
+    ];
 }
 
 impl std::fmt::Display for ZoneMappingKind {
@@ -221,22 +283,162 @@ impl std::fmt::Display for ZoneMappingKind {
     }
 }
 
-/// Разбор строки маппинга зоны; незнакомый формат показываем как
-/// клавишу с исходным кодом (список сохраняет текущее значение).
-pub fn parse_zone_mapping(m: &str) -> (ZoneMappingKind, &str) {
-    if let Some(code) = m.strip_prefix("key:") {
-        (ZoneMappingKind::Key, code)
-    } else if let Some(code) = m.strip_prefix("button:") {
-        (ZoneMappingKind::Button, code)
-    } else if let Some(code) = m.strip_prefix("mouse:") {
-        (ZoneMappingKind::Mouse, code)
-    } else {
-        (ZoneMappingKind::Key, m)
+/// Разобранный маппинг зоны для редактора: движок разбирает строку
+/// через `input_engine::analog::parse_zone_action`, здесь она
+/// отображается обратно в тип + цель(и) + параметры режима.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParsedZoneMapping<'a> {
+    Single {
+        kind: ZoneMappingKind,
+        code: &'a str,
+    },
+    Turbo {
+        rate_hz: u32,
+        inner: ZoneMappingKind,
+        code: &'a str,
+    },
+    Toggle {
+        inner: ZoneMappingKind,
+        code: &'a str,
+    },
+    Chord(Vec<(ZoneMappingKind, String)>),
+    Named {
+        kind: ZoneMappingKind,
+        name: &'a str,
+    },
+    Gyro(ZoneMappingKind),
+}
+
+impl ParsedZoneMapping<'_> {
+    pub fn kind(&self) -> ZoneMappingKind {
+        match self {
+            Self::Single { kind, .. } | Self::Named { kind, .. } | Self::Gyro(kind) => *kind,
+            Self::Turbo { .. } => ZoneMappingKind::Turbo,
+            Self::Toggle { .. } => ZoneMappingKind::Toggle,
+            Self::Chord(_) => ZoneMappingKind::Chord,
+        }
     }
 }
 
+fn engine_target_kind(kind: &str) -> ZoneMappingKind {
+    match kind {
+        "button" => ZoneMappingKind::Button,
+        "mouse" => ZoneMappingKind::Mouse,
+        _ => ZoneMappingKind::Key,
+    }
+}
+
+/// Полный разбор строки маппинга зоны; незнакомый формат показываем как
+/// клавишу с исходным кодом (список сохраняет текущее значение).
+pub fn parse_zone_mapping_full(m: &str) -> ParsedZoneMapping<'_> {
+    use input_engine::analog::ZoneAction;
+    match input_engine::analog::parse_zone_action(m) {
+        Some(ZoneAction::Hold(t)) => ParsedZoneMapping::Single {
+            kind: engine_target_kind(t.kind),
+            code: t.code,
+        },
+        Some(ZoneAction::Turbo { rate_hz, target }) => ParsedZoneMapping::Turbo {
+            rate_hz,
+            inner: engine_target_kind(target.kind),
+            code: target.code,
+        },
+        Some(ZoneAction::Toggle { target }) => ParsedZoneMapping::Toggle {
+            inner: engine_target_kind(target.kind),
+            code: target.code,
+        },
+        Some(ZoneAction::Chord(payload)) => ParsedZoneMapping::Chord(
+            payload
+                .split('+')
+                .map(|part| {
+                    let (k, c) = parse_zone_mapping(part);
+                    (k, c.to_string())
+                })
+                .collect(),
+        ),
+        Some(ZoneAction::Combo(name)) => ParsedZoneMapping::Named {
+            kind: ZoneMappingKind::Combo,
+            name,
+        },
+        Some(ZoneAction::Shift(name)) => ParsedZoneMapping::Named {
+            kind: ZoneMappingKind::Shift,
+            name,
+        },
+        Some(ZoneAction::Radial(name)) => ParsedZoneMapping::Named {
+            kind: ZoneMappingKind::Radial,
+            name,
+        },
+        Some(ZoneAction::GyroToggle) => ParsedZoneMapping::Gyro(ZoneMappingKind::GyroToggle),
+        Some(ZoneAction::GyroOn) => ParsedZoneMapping::Gyro(ZoneMappingKind::GyroOn),
+        Some(ZoneAction::GyroOff) => ParsedZoneMapping::Gyro(ZoneMappingKind::GyroOff),
+        None => ParsedZoneMapping::Single {
+            kind: ZoneMappingKind::Key,
+            code: m,
+        },
+    }
+}
+
+/// Совместимый разбор (вид, код): для Turbo/Toggle код — код внутренней
+/// цели, для именованных — имя, для Chord — payload после `chord:`.
+pub fn parse_zone_mapping(m: &str) -> (ZoneMappingKind, &str) {
+    let chord_payload = m.strip_prefix("chord:").unwrap_or(m);
+    match parse_zone_mapping_full(m) {
+        ParsedZoneMapping::Single { kind, code } => (kind, code),
+        ParsedZoneMapping::Turbo { inner: _, code, .. } => (ZoneMappingKind::Turbo, code),
+        ParsedZoneMapping::Toggle { code, .. } => (ZoneMappingKind::Toggle, code),
+        ParsedZoneMapping::Chord(_) => (ZoneMappingKind::Chord, chord_payload),
+        ParsedZoneMapping::Named { kind, name } => (kind, name),
+        ParsedZoneMapping::Gyro(kind) => (kind, ""),
+    }
+}
+
+/// Сборка строки маппинга для простых целей и именованных действий.
+/// Turbo/Toggle/Chord собираются специализированными билдерами ниже
+/// (у них параметры); здесь для них — значения по умолчанию.
 pub fn build_zone_mapping(kind: ZoneMappingKind, code: &str) -> String {
-    format!("{}{code}", kind.prefix())
+    match kind {
+        ZoneMappingKind::Key
+        | ZoneMappingKind::Button
+        | ZoneMappingKind::Mouse
+        | ZoneMappingKind::Combo
+        | ZoneMappingKind::Shift
+        | ZoneMappingKind::Radial => format!("{}{code}", kind.prefix()),
+        ZoneMappingKind::Turbo => build_turbo_mapping(10, ZoneMappingKind::Key, code),
+        ZoneMappingKind::Toggle => build_toggle_mapping(ZoneMappingKind::Key, code),
+        ZoneMappingKind::Chord => {
+            if code.starts_with("chord:") {
+                code.to_string()
+            } else {
+                format!("chord:{code}")
+            }
+        }
+        ZoneMappingKind::GyroToggle => "gyro_toggle".to_string(),
+        ZoneMappingKind::GyroOn => "gyro_on".to_string(),
+        ZoneMappingKind::GyroOff => "gyro_off".to_string(),
+    }
+}
+
+pub fn build_turbo_mapping(rate_hz: u32, inner: ZoneMappingKind, code: &str) -> String {
+    format!("turbo:{rate_hz}:{}{code}", inner.prefix())
+}
+
+pub fn build_toggle_mapping(inner: ZoneMappingKind, code: &str) -> String {
+    format!("toggle:{}{code}", inner.prefix())
+}
+
+pub fn build_chord_mapping(targets: &[(ZoneMappingKind, String)]) -> String {
+    let parts: Vec<String> = targets
+        .iter()
+        .map(|(k, c)| format!("{}{c}", k.prefix()))
+        .collect();
+    format!("chord:{}", parts.join("+"))
+}
+
+/// Цели Комбо зоны из её строки; пусто для прочих маппингов.
+pub fn chord_targets_of(m: &str) -> Vec<(ZoneMappingKind, String)> {
+    match parse_zone_mapping_full(m) {
+        ParsedZoneMapping::Chord(targets) => targets,
+        _ => Vec::new(),
+    }
 }
 
 pub fn deadzone_of(profile: &Profile, control: AnalogControl) -> f32 {
@@ -284,6 +486,29 @@ pub fn zones_of(profile: &Profile, control: AnalogControl) -> &[AnalogZone] {
     }
 }
 
+/// Настройки stick→мышь выбранного стика; у триггеров их нет.
+pub fn stick_mouse_side(
+    profile: &Profile,
+    control: AnalogControl,
+) -> Option<&StickToMouseSideSettings> {
+    match control {
+        AnalogControl::LeftStick => Some(&profile.stick_to_mouse.left),
+        AnalogControl::RightStick => Some(&profile.stick_to_mouse.right),
+        _ => None,
+    }
+}
+
+pub fn stick_mouse_side_mut(
+    profile: &mut Profile,
+    control: AnalogControl,
+) -> Option<&mut StickToMouseSideSettings> {
+    match control {
+        AnalogControl::LeftStick => Some(&mut profile.stick_to_mouse.left),
+        AnalogControl::RightStick => Some(&mut profile.stick_to_mouse.right),
+        _ => None,
+    }
+}
+
 pub fn zones_mut(profile: &mut Profile, control: AnalogControl) -> &mut Vec<AnalogZone> {
     match control {
         AnalogControl::LeftStick => &mut profile.analog.left_stick.zones,
@@ -317,24 +542,15 @@ fn nf<'a>(
     )
 }
 
-/// Один маппинг зоны: тип + цель из списка (+ значок мыши) + удаление.
-fn zone_mapping_row<'a>(
+/// Пикер цели простого вида (клавиша/кнопка/мышь) для маппинга зоны.
+fn zone_single_target_picker<'a>(
     zone_idx: usize,
     map_idx: usize,
-    mapping: &'a str,
+    inner: ZoneMappingKind,
+    code: &'a str,
     device_kind: &str,
 ) -> Element<'a, AnalogMessage> {
-    let (kind, code) = parse_zone_mapping(mapping);
-    let kind_picker = pick_list(
-        vec![
-            ZoneMappingKind::Key,
-            ZoneMappingKind::Button,
-            ZoneMappingKind::Mouse,
-        ],
-        Some(kind),
-        move |k| AnalogMessage::ZoneMappingKindChanged(zone_idx, map_idx, k),
-    );
-    let target_picker: Element<'a, AnalogMessage> = match kind {
+    match inner {
         ZoneMappingKind::Key => {
             let choices = key_choices(code);
             let current = choices.iter().find(|c| c.value == code).cloned();
@@ -353,13 +569,66 @@ fn zone_mapping_row<'a>(
             })
             .into()
         }
-        ZoneMappingKind::Mouse => {
+        _ => {
             let choices = mouse_choices(code);
             let current = choices.iter().find(|c| c.value == code).cloned();
             row![
                 icon::mouse(icon::MousePart::from_code(code), 26.0),
                 pick_list(choices, current, move |c| {
                     AnalogMessage::ZoneMappingTargetChanged(zone_idx, map_idx, c.value)
+                }),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center)
+            .into()
+        }
+    }
+}
+
+/// Одна цель Комбо зоны: тип + цель из списка + удаление.
+fn zone_chord_target_row<'a>(
+    zone_idx: usize,
+    map_idx: usize,
+    target_idx: usize,
+    target: &(ZoneMappingKind, String),
+    device_kind: &str,
+) -> Element<'a, AnalogMessage> {
+    let (kind, code) = target;
+    let kind_picker = pick_list(
+        vec![
+            ZoneMappingKind::Key,
+            ZoneMappingKind::Button,
+            ZoneMappingKind::Mouse,
+        ],
+        Some(*kind),
+        move |k| AnalogMessage::ZoneChordTargetKindChanged(zone_idx, map_idx, target_idx, k),
+    );
+    let target_picker: Element<'a, AnalogMessage> = match kind {
+        ZoneMappingKind::Key => {
+            let choices = key_choices(code);
+            let current = choices.iter().find(|c| c.value == *code).cloned();
+            pick_list(choices, current, move |c| {
+                AnalogMessage::ZoneChordTargetChanged(zone_idx, map_idx, target_idx, c.value)
+            })
+            .into()
+        }
+        ZoneMappingKind::Button => {
+            let options = options_with_current(
+                crate::pages::layout::button_names_for_kind(device_kind),
+                code,
+            );
+            pick_list(options, Some(code.clone()), move |v| {
+                AnalogMessage::ZoneChordTargetChanged(zone_idx, map_idx, target_idx, v)
+            })
+            .into()
+        }
+        _ => {
+            let choices = mouse_choices(code);
+            let current = choices.iter().find(|c| c.value == *code).cloned();
+            row![
+                icon::mouse(icon::MousePart::from_code(code), 26.0),
+                pick_list(choices, current, move |c| {
+                    AnalogMessage::ZoneChordTargetChanged(zone_idx, map_idx, target_idx, c.value)
                 }),
             ]
             .spacing(6)
@@ -373,12 +642,181 @@ fn zone_mapping_row<'a>(
         button(text("Удалить").size(12))
             .style(theme::danger_style_button)
             .padding([4, 10])
-            .on_press(AnalogMessage::DeleteZoneMapping(zone_idx, map_idx)),
+            .on_press(AnalogMessage::ZoneDeleteChordTarget(
+                zone_idx, map_idx, target_idx,
+            )),
     ]
     .spacing(8)
     .align_y(iced::Alignment::Center)
     .wrap()
     .into()
+}
+
+/// Один маппинг зоны: тип действия (все режимы кнопок) + его цель и
+/// параметры + удаление. Именованные действия (макрос/слой/Radial)
+/// выбирают существующие сущности профиля списками.
+fn zone_mapping_row<'a>(
+    zone_idx: usize,
+    map_idx: usize,
+    mapping: &'a str,
+    profile: &'a Profile,
+    device_kind: &str,
+    control: AnalogControl,
+    number_edit: Option<&'a NumberEdit>,
+) -> Element<'a, AnalogMessage> {
+    let parsed = parse_zone_mapping_full(mapping);
+    let kind = parsed.kind();
+    let kind_picker = pick_list(ZoneMappingKind::ALL.to_vec(), Some(kind), move |k| {
+        AnalogMessage::ZoneMappingKindChanged(zone_idx, map_idx, k)
+    });
+    let delete_btn = button(text("Удалить").size(12))
+        .style(theme::danger_style_button)
+        .padding([4, 10])
+        .on_press(AnalogMessage::DeleteZoneMapping(zone_idx, map_idx));
+    let inner_picker = |inner: ZoneMappingKind| {
+        pick_list(
+            vec![
+                ZoneMappingKind::Key,
+                ZoneMappingKind::Button,
+                ZoneMappingKind::Mouse,
+            ],
+            Some(inner),
+            move |k| AnalogMessage::ZoneMappingSubKindChanged(zone_idx, map_idx, k),
+        )
+    };
+    match parsed {
+        ParsedZoneMapping::Single { kind: inner, code } => row![
+            kind_picker,
+            zone_single_target_picker(zone_idx, map_idx, inner, code, device_kind),
+            delete_btn,
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center)
+        .wrap()
+        .into(),
+        ParsedZoneMapping::Turbo {
+            rate_hz,
+            inner,
+            code,
+        } => column![
+            row![
+                kind_picker,
+                inner_picker(inner),
+                zone_single_target_picker(zone_idx, map_idx, inner, code, device_kind),
+                delete_btn,
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
+            .wrap(),
+            row![
+                text(format!("Частота: {rate_hz} Гц")).size(13),
+                slider(1.0..=50.0, rate_hz as f32, move |v| {
+                    AnalogMessage::ZoneTurboRateChanged(zone_idx, map_idx, v)
+                })
+                .style(theme::slider_style)
+                .step(1.0_f32)
+                .on_release(AnalogMessage::SliderReleased),
+                nf(
+                    NumberTarget::ZoneTurboRate(control, zone_idx, map_idx),
+                    format!("{rate_hz}"),
+                    number_edit,
+                ),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+        ]
+        .spacing(6)
+        .into(),
+        ParsedZoneMapping::Toggle { inner, code } => row![
+            kind_picker,
+            inner_picker(inner),
+            zone_single_target_picker(zone_idx, map_idx, inner, code, device_kind),
+            delete_btn,
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center)
+        .wrap()
+        .into(),
+        ParsedZoneMapping::Chord(targets) => {
+            let mut col = column![row![
+                kind_picker,
+                text("все цели нажаты, пока вход в зоне").size(12),
+                delete_btn,
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
+            .wrap()]
+            .spacing(6);
+            for (ti, t) in targets.iter().enumerate() {
+                col = col.push(zone_chord_target_row(zone_idx, map_idx, ti, t, device_kind));
+            }
+            let mut add = button(text("Добавить цель").size(12))
+                .style(theme::secondary_style)
+                .padding([4, 10]);
+            if targets.len() < input_engine::profile::MAX_CHORD_TARGETS {
+                add = add.on_press(AnalogMessage::ZoneAddChordTarget(zone_idx, map_idx));
+            }
+            col.push(add).into()
+        }
+        ParsedZoneMapping::Named { kind: nk, name } => {
+            let (label, options) = match nk {
+                ZoneMappingKind::Combo => (
+                    "Макрос",
+                    options_with_current(
+                        profile.combos.iter().map(|c| c.name.clone()).collect(),
+                        name,
+                    ),
+                ),
+                ZoneMappingKind::Shift => (
+                    "Слой",
+                    options_with_current(
+                        profile.layers.iter().map(|l| l.name.clone()).collect(),
+                        name,
+                    ),
+                ),
+                _ => (
+                    "Radial-меню",
+                    options_with_current(
+                        profile
+                            .radial_menus
+                            .iter()
+                            .map(|m| m.name.clone())
+                            .collect(),
+                        name,
+                    ),
+                ),
+            };
+            row![
+                kind_picker,
+                text(label).size(13),
+                pick_list(options, Some(name.to_string()), move |v| {
+                    AnalogMessage::ZoneMappingTargetChanged(zone_idx, map_idx, v)
+                }),
+                delete_btn,
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
+            .wrap()
+            .into()
+        }
+        ParsedZoneMapping::Gyro(gk) => row![
+            kind_picker,
+            text(match gk {
+                ZoneMappingKind::GyroToggle => {
+                    "по входу в зону переключает главный выключатель gyro"
+                }
+                ZoneMappingKind::GyroOn => "по входу в зону включает gyro",
+                _ => "по входу в зону выключает gyro",
+            })
+            .size(12)
+            .style(theme::muted_style),
+            delete_btn,
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center)
+        .wrap()
+        .into(),
+    }
 }
 
 /// Редактор одного аналогового входа: essentials по умолчанию,
@@ -461,7 +899,10 @@ pub fn control_editor<'a>(
     col = col.push(
         row![
             text(format!("Мёртвая зона: {dz:.2}")).size(13),
-            slider(0.0..=0.9, dz, AnalogMessage::DeadzoneChanged).step(0.01_f32),
+            slider(0.0..=0.9, dz, AnalogMessage::DeadzoneChanged)
+                .style(theme::slider_style)
+                .step(0.01_f32)
+                .on_release(AnalogMessage::SliderReleased),
             nf(
                 NumberTarget::Deadzone(control),
                 format!("{dz:.2}"),
@@ -495,7 +936,10 @@ pub fn control_editor<'a>(
         col = col.push(
             row![
                 text(format!("Показатель: {exponent:.1}")).size(13),
-                slider(0.5..=3.0, *exponent, AnalogMessage::ExponentChanged).step(0.1_f32),
+                slider(0.5..=3.0, *exponent, AnalogMessage::ExponentChanged)
+                    .style(theme::slider_style)
+                    .step(0.1_f32)
+                    .on_release(AnalogMessage::SliderReleased),
                 nf(
                     NumberTarget::Exponent(control),
                     format!("{exponent:.1}"),
@@ -547,6 +991,81 @@ pub fn control_editor<'a>(
         );
     }
 
+    // Stick→мышь выбранного стика (независимо от второго стика):
+    // раньше жила в панели «Gyro и мышь» одной общей настройкой.
+    if control.is_stick() {
+        if let Some(sm) = stick_mouse_side(profile, control) {
+            col = col.push(text("Стик в мышь").size(14));
+            col = col.push(
+                checkbox("Стик в мышь включён", sm.enabled)
+                    .on_toggle(AnalogMessage::StickMouseEnabled),
+            );
+            col = col.push(
+                row![
+                    checkbox("Инверсия X", sm.invert_x).on_toggle(AnalogMessage::StickMouseInvertX),
+                    checkbox("Инверсия Y", sm.invert_y).on_toggle(AnalogMessage::StickMouseInvertY),
+                ]
+                .spacing(8),
+            );
+            col = col.push(
+                row![
+                    text(format!("Чувствительность X: {:.0}", sm.sensitivity_x)).size(13),
+                    slider(
+                        0.0..=5000.0,
+                        sm.sensitivity_x,
+                        AnalogMessage::StickMouseSensitivityX
+                    )
+                    .style(theme::slider_style)
+                    .step(50.0_f32)
+                    .on_release(AnalogMessage::SliderReleased),
+                    nf(
+                        NumberTarget::StickMouseSensX(control),
+                        format!("{:.0}", sm.sensitivity_x),
+                        number_edit,
+                    ),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            );
+            col = col.push(
+                row![
+                    text(format!("Чувствительность Y: {:.0}", sm.sensitivity_y)).size(13),
+                    slider(
+                        0.0..=5000.0,
+                        sm.sensitivity_y,
+                        AnalogMessage::StickMouseSensitivityY
+                    )
+                    .style(theme::slider_style)
+                    .step(50.0_f32)
+                    .on_release(AnalogMessage::SliderReleased),
+                    nf(
+                        NumberTarget::StickMouseSensY(control),
+                        format!("{:.0}", sm.sensitivity_y),
+                        number_edit,
+                    ),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            );
+            col = col.push(
+                row![
+                    text(format!("Мёртвая зона: {:.2}", sm.deadzone)).size(13),
+                    slider(0.0..=0.9, sm.deadzone, AnalogMessage::StickMouseDeadzone)
+                        .style(theme::slider_style)
+                        .step(0.05_f32)
+                        .on_release(AnalogMessage::SliderReleased),
+                    nf(
+                        NumberTarget::StickMouseDeadzone(control),
+                        format!("{:.2}", sm.deadzone),
+                        number_edit,
+                    ),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            );
+        }
+    }
+
     // Зоны — прогрессивное раскрытие.
     col = col.push(
         button(
@@ -582,6 +1101,7 @@ pub fn control_editor<'a>(
                 row![
                     text(format!("Зона {}", idx + 1)).size(13),
                     text_input("имя зоны", &zone.name)
+                        .style(theme::text_input_style)
                         .on_input(move |s| AnalogMessage::ZoneNameChanged(idx, s))
                         .width(Length::Fixed(120.0)),
                     button(text("Удалить").size(12))
@@ -598,7 +1118,9 @@ pub fn control_editor<'a>(
                     slider(0.0..=1.0, zone.min, move |v| AnalogMessage::ZoneMinChanged(
                         idx, v
                     ))
-                    .step(0.05_f32),
+                    .style(theme::slider_style)
+                    .step(0.05_f32)
+                    .on_release(AnalogMessage::SliderReleased),
                     nf(
                         NumberTarget::ZoneMin(control, idx),
                         format!("{:.2}", zone.min),
@@ -614,7 +1136,9 @@ pub fn control_editor<'a>(
                     slider(0.0..=1.0, zone.max, move |v| AnalogMessage::ZoneMaxChanged(
                         idx, v
                     ))
-                    .step(0.05_f32),
+                    .style(theme::slider_style)
+                    .step(0.05_f32)
+                    .on_release(AnalogMessage::SliderReleased),
                     nf(
                         NumberTarget::ZoneMax(control, idx),
                         format!("{:.2}", zone.max),
@@ -644,13 +1168,21 @@ pub fn control_editor<'a>(
                 zones_col = zones_col.push(dir_row);
             }
             zones_col = zones_col.push(
-                text("Повтор по времени — только через Turbo-назначение маппинга зоны: Turbo включает и выключает цель с заданной частотой, пока стик удерживается в зоне.")
+                text("Режимы как у кнопок: клавиша/кнопка/мышь и Комбо держатся, пока вход в зоне; Turbo повторяет цель с частотой; Toggle защёлкивает цель по входу в зону; Макрос и действия gyro срабатывают по входу; Shift активен в зоне; Radial открывается в зоне, сектор выбирается правым стиком и срабатывает при выходе из зоны.")
                     .size(12)
                     .style(theme::muted_style),
             );
             zones_col = zones_col.push(text("Маппинги").size(13));
             for (mi, mapping) in zone.mappings.iter().enumerate() {
-                zones_col = zones_col.push(zone_mapping_row(idx, mi, mapping, device_kind));
+                zones_col = zones_col.push(zone_mapping_row(
+                    idx,
+                    mi,
+                    mapping,
+                    profile,
+                    device_kind,
+                    control,
+                    number_edit,
+                ));
             }
             let mut add_mapping = button(text("Добавить маппинг").size(12))
                 .style(theme::secondary_style)
@@ -728,6 +1260,7 @@ pub fn gyro_advanced<'a>(
                 "LT (пусто — gyro всегда активен)",
                 gyro.activation_button.as_deref().unwrap_or(""),
             )
+            .style(theme::text_input_style)
             .on_input(AnalogMessage::GyroActivationChanged)
             .width(Length::Fixed(220.0)),
             checkbox("активен, пока НЕ нажата", gyro.activation_invert)
@@ -749,7 +1282,9 @@ pub fn gyro_advanced<'a>(
                 gyro.stick_full_scale_dps,
                 AnalogMessage::GyroFullScaleChanged,
             )
-            .step(10.0_f32),
+            .style(theme::slider_style)
+            .step(10.0_f32)
+            .on_release(AnalogMessage::SliderReleased),
             nf(
                 NumberTarget::GyroFullScale,
                 format!("{:.0}", gyro.stick_full_scale_dps),
@@ -771,7 +1306,9 @@ pub fn gyro_advanced<'a>(
                 gyro.flick.threshold_dps,
                 AnalogMessage::FlickThresholdChanged,
             )
-            .step(10.0_f32),
+            .style(theme::slider_style)
+            .step(10.0_f32)
+            .on_release(AnalogMessage::SliderReleased),
             nf(
                 NumberTarget::FlickThreshold,
                 format!("{:.0}", gyro.flick.threshold_dps),
@@ -789,7 +1326,9 @@ pub fn gyro_advanced<'a>(
                 gyro.flick.duration_ms as f32,
                 AnalogMessage::FlickDurationChanged,
             )
-            .step(10.0_f32),
+            .style(theme::slider_style)
+            .step(10.0_f32)
+            .on_release(AnalogMessage::SliderReleased),
             nf(
                 NumberTarget::FlickDuration,
                 format!("{}", gyro.flick.duration_ms),
@@ -807,7 +1346,9 @@ pub fn gyro_advanced<'a>(
                 gyro.flick.cooldown_ms as f32,
                 AnalogMessage::FlickCooldownChanged,
             )
-            .step(50.0_f32),
+            .style(theme::slider_style)
+            .step(50.0_f32)
+            .on_release(AnalogMessage::SliderReleased),
             nf(
                 NumberTarget::FlickCooldown,
                 format!("{}", gyro.flick.cooldown_ms),
@@ -825,7 +1366,9 @@ pub fn gyro_advanced<'a>(
                 gyro.flick.magnitude,
                 AnalogMessage::FlickMagnitudeChanged
             )
-            .step(0.05_f32),
+            .style(theme::slider_style)
+            .step(0.05_f32)
+            .on_release(AnalogMessage::SliderReleased),
             nf(
                 NumberTarget::FlickMagnitude,
                 format!("{:.2}", gyro.flick.magnitude),
@@ -866,7 +1409,9 @@ pub fn gyro_advanced<'a>(
                 gyro.virtual_gyro.scale_dps,
                 AnalogMessage::VirtualScaleChanged,
             )
-            .step(10.0_f32),
+            .style(theme::slider_style)
+            .step(10.0_f32)
+            .on_release(AnalogMessage::SliderReleased),
             nf(
                 NumberTarget::VirtualScale,
                 format!("{:.0}", gyro.virtual_gyro.scale_dps),
@@ -918,6 +1463,26 @@ mod tests {
         });
         assert_eq!(zones_of(&p, AnalogControl::RightTrigger).len(), 1);
         assert_eq!(zones_of(&p, AnalogControl::LeftTrigger).len(), 1);
+        // Stick→мышь независим по стикам; у триггеров стороны нет.
+        // (в advanced.toml правый стик включён фикстурой — выключаем явно)
+        stick_mouse_side_mut(&mut p, AnalogControl::LeftStick)
+            .unwrap()
+            .enabled = true;
+        stick_mouse_side_mut(&mut p, AnalogControl::RightStick)
+            .unwrap()
+            .enabled = false;
+        assert!(
+            stick_mouse_side(&p, AnalogControl::LeftStick)
+                .unwrap()
+                .enabled
+        );
+        assert!(
+            !stick_mouse_side(&p, AnalogControl::RightStick)
+                .unwrap()
+                .enabled
+        );
+        assert!(stick_mouse_side(&p, AnalogControl::LeftTrigger).is_none());
+        assert!(stick_mouse_side_mut(&mut p, AnalogControl::RightTrigger).is_none());
     }
 
     #[test]
@@ -940,6 +1505,91 @@ mod tests {
         assert_eq!(
             build_zone_mapping(ZoneMappingKind::Button, "LT"),
             "button:LT"
+        );
+    }
+
+    #[test]
+    fn zone_mapping_all_button_modes_parse_and_build() {
+        // Turbo: частота и внутренняя цель.
+        let p = parse_zone_mapping_full("turbo:10:mouse:BTN_WHEEL_UP");
+        assert_eq!(p.kind(), ZoneMappingKind::Turbo);
+        match p {
+            ParsedZoneMapping::Turbo {
+                rate_hz,
+                inner,
+                code,
+            } => {
+                assert_eq!(rate_hz, 10);
+                assert_eq!(inner, ZoneMappingKind::Mouse);
+                assert_eq!(code, "BTN_WHEEL_UP");
+            }
+            other => panic!("ожидался Turbo, получено {other:?}"),
+        }
+        assert_eq!(
+            build_turbo_mapping(10, ZoneMappingKind::Mouse, "BTN_WHEEL_UP"),
+            "turbo:10:mouse:BTN_WHEEL_UP"
+        );
+        // Toggle: внутренняя цель.
+        assert_eq!(
+            build_toggle_mapping(ZoneMappingKind::Key, "KEY_R"),
+            "toggle:key:KEY_R"
+        );
+        match parse_zone_mapping_full("toggle:button:A") {
+            ParsedZoneMapping::Toggle { inner, code } => {
+                assert_eq!(inner, ZoneMappingKind::Button);
+                assert_eq!(code, "A");
+            }
+            other => panic!("ожидался Toggle, получено {other:?}"),
+        }
+        // Комбо: цели через '+'.
+        let targets = chord_targets_of("chord:key:KEY_LEFTCTRL+button:A+mouse:BTN_LEFT");
+        assert_eq!(
+            targets,
+            vec![
+                (ZoneMappingKind::Key, "KEY_LEFTCTRL".to_string()),
+                (ZoneMappingKind::Button, "A".to_string()),
+                (ZoneMappingKind::Mouse, "BTN_LEFT".to_string()),
+            ]
+        );
+        assert_eq!(
+            build_chord_mapping(&targets),
+            "chord:key:KEY_LEFTCTRL+button:A+mouse:BTN_LEFT"
+        );
+        assert_eq!(
+            parse_zone_mapping_full("chord:key:KEY_A+key:KEY_B").kind(),
+            ZoneMappingKind::Chord
+        );
+        // Именованные действия и gyro.
+        for (m, kind, name) in [
+            ("combo:reload", ZoneMappingKind::Combo, "reload"),
+            ("shift:aim", ZoneMappingKind::Shift, "aim"),
+            ("radial:menu1", ZoneMappingKind::Radial, "menu1"),
+        ] {
+            match parse_zone_mapping_full(m) {
+                ParsedZoneMapping::Named { kind: k, name: n } => {
+                    assert_eq!(k, kind);
+                    assert_eq!(n, name);
+                }
+                other => panic!("ожидалось Named для {m}, получено {other:?}"),
+            }
+            assert_eq!(build_zone_mapping(kind, name), m);
+        }
+        for (m, kind) in [
+            ("gyro_toggle", ZoneMappingKind::GyroToggle),
+            ("gyro_on", ZoneMappingKind::GyroOn),
+            ("gyro_off", ZoneMappingKind::GyroOff),
+        ] {
+            assert_eq!(parse_zone_mapping_full(m).kind(), kind);
+            assert_eq!(build_zone_mapping(kind, ""), m);
+        }
+        // Совместимый parse_zone_mapping отдаёт вид и код внутренней цели.
+        assert_eq!(
+            parse_zone_mapping("turbo:5:button:B"),
+            (ZoneMappingKind::Turbo, "B")
+        );
+        assert_eq!(
+            parse_zone_mapping("toggle:key:KEY_R"),
+            (ZoneMappingKind::Toggle, "KEY_R")
         );
     }
 
