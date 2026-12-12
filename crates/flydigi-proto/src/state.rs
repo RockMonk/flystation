@@ -29,7 +29,83 @@ bitflags! {
         const DPAD_LEFT = 1 << 21;
         const DPAD_RIGHT = 1 << 22;
         const CAPTURE = 1 << 23;
+        /// V1 байт 8 бит 0 (BIT_PLUS): по PROTOCOL-V4P — «+»/gyro-toggle,
+        /// на железе не верифицирован. Сохраняем отдельным флагом, НЕ
+        /// сливая с START (START — байт 10 бит 1, подтверждён): иначе
+        /// Fn/gyro-кнопка молча жала бы Start в играх.
+        const FN = 1 << 24;
     }
+}
+
+/// Канонические имена кнопок и их флаги — единственный источник правды
+/// для профилей, IPC-записи макросов и отладочного вывода CLI.
+pub const ALL_BUTTONS: [(&str, Buttons); 25] = [
+    ("A", Buttons::A),
+    ("B", Buttons::B),
+    ("X", Buttons::X),
+    ("Y", Buttons::Y),
+    ("LB", Buttons::LB),
+    ("RB", Buttons::RB),
+    ("LS", Buttons::LS),
+    ("RS", Buttons::RS),
+    ("START", Buttons::START),
+    ("BACK", Buttons::BACK),
+    ("GUIDE", Buttons::GUIDE),
+    ("M1", Buttons::M1),
+    ("M2", Buttons::M2),
+    ("M3", Buttons::M3),
+    ("M4", Buttons::M4),
+    ("C", Buttons::C),
+    ("Z", Buttons::Z),
+    ("LT", Buttons::LT_DIGITAL),
+    ("RT", Buttons::RT_DIGITAL),
+    ("DPAD_UP", Buttons::DPAD_UP),
+    ("DPAD_DOWN", Buttons::DPAD_DOWN),
+    ("DPAD_LEFT", Buttons::DPAD_LEFT),
+    ("DPAD_RIGHT", Buttons::DPAD_RIGHT),
+    ("CAPTURE", Buttons::CAPTURE),
+    ("FN", Buttons::FN),
+];
+
+/// Разобрать имя кнопки (каноническое или evdev-алиас) в флаг.
+pub fn parse_button(name: &str) -> Option<Buttons> {
+    match name {
+        "A" | "BTN_SOUTH" => Some(Buttons::A),
+        "B" | "BTN_EAST" => Some(Buttons::B),
+        "X" | "BTN_WEST" => Some(Buttons::X),
+        "Y" | "BTN_NORTH" => Some(Buttons::Y),
+        "LB" | "BTN_TL" | "L" => Some(Buttons::LB),
+        "RB" | "BTN_TR" | "R" => Some(Buttons::RB),
+        "LS" | "BTN_THUMBL" => Some(Buttons::LS),
+        "RS" | "BTN_THUMBR" => Some(Buttons::RS),
+        "START" | "BTN_START" | "PLUS" => Some(Buttons::START),
+        "BACK" | "BTN_SELECT" | "MINUS" => Some(Buttons::BACK),
+        "GUIDE" | "BTN_MODE" | "HOME" => Some(Buttons::GUIDE),
+        "M1" | "BTN_TRIGGER_HAPPY1" => Some(Buttons::M1),
+        "M2" | "BTN_TRIGGER_HAPPY2" => Some(Buttons::M2),
+        "M3" | "BTN_TRIGGER_HAPPY3" => Some(Buttons::M3),
+        "M4" | "BTN_TRIGGER_HAPPY4" => Some(Buttons::M4),
+        "C" | "BTN_TRIGGER_HAPPY5" => Some(Buttons::C),
+        "Z" | "BTN_TRIGGER_HAPPY6" => Some(Buttons::Z),
+        "LT" | "LT_DIGITAL" | "BTN_TL2" | "ZL" => Some(Buttons::LT_DIGITAL),
+        "RT" | "RT_DIGITAL" | "BTN_TR2" | "ZR" => Some(Buttons::RT_DIGITAL),
+        "DPAD_UP" => Some(Buttons::DPAD_UP),
+        "DPAD_DOWN" => Some(Buttons::DPAD_DOWN),
+        "DPAD_LEFT" => Some(Buttons::DPAD_LEFT),
+        "DPAD_RIGHT" => Some(Buttons::DPAD_RIGHT),
+        "CAPTURE" | "BTN_TRIGGER_HAPPY7" => Some(Buttons::CAPTURE),
+        "FN" => Some(Buttons::FN),
+        _ => None,
+    }
+}
+
+/// Каноническое имя кнопки (из [`ALL_BUTTONS`]) по флагу: обратное
+/// отображение для нормализации алиасов в профиле.
+pub fn canonical_button_name(flag: Buttons) -> Option<&'static str> {
+    ALL_BUTTONS
+        .iter()
+        .find(|(_, f)| *f == flag)
+        .map(|(name, _)| *name)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +144,13 @@ impl Hat {
             - i32::from(buttons.contains(Buttons::DPAD_LEFT));
         let y = i32::from(buttons.contains(Buttons::DPAD_DOWN))
             - i32::from(buttons.contains(Buttons::DPAD_UP));
-        match (x, y) {
+        Self::from_xy(x, y)
+    }
+
+    /// Собрать hat из координат x (вправо +) / y (вниз +) — общий маппинг
+    /// для evdev ABS_HAT0X/Y и флагов DPAD.
+    pub fn from_xy(x: i32, y: i32) -> Self {
+        match (x.signum(), y.signum()) {
             (0, -1) => Self::Up,
             (1, -1) => Self::UpRight,
             (1, 0) => Self::Right,
@@ -78,6 +160,21 @@ impl Hat {
             (-1, 0) => Self::Left,
             (-1, -1) => Self::UpLeft,
             _ => Self::Center,
+        }
+    }
+
+    /// Каноническое имя направления (совпадает с UI/IPC-представлением).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Center => "Center",
+            Self::Up => "Up",
+            Self::UpRight => "UpRight",
+            Self::Right => "Right",
+            Self::DownRight => "DownRight",
+            Self::Down => "Down",
+            Self::DownLeft => "DownLeft",
+            Self::Left => "Left",
+            Self::UpLeft => "UpLeft",
         }
     }
 
@@ -111,6 +208,12 @@ impl Hat {
             9 => Hat::UpLeft,
             _ => Hat::Center,
         }
+    }
+}
+
+impl std::fmt::Display for Hat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
     }
 }
 
@@ -160,6 +263,20 @@ pub fn remap_stick(v: u8) -> i16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hat_name_and_display() {
+        assert_eq!(Hat::UpRight.name(), "UpRight");
+        assert_eq!(Hat::Center.to_string(), "Center");
+        for (n, hat) in [(1, Hat::Up), (3, Hat::UpRight), (2, Hat::Right)] {
+            assert_eq!(Hat::from_nibble(n), hat);
+            assert_eq!(Hat::from_nibble(n).to_string(), hat.name());
+            assert_eq!(Hat::from_xy(hat.xy().0, hat.xy().1), hat);
+        }
+        // Сырые evdev-значения не обязаны быть -1/0/1: важен только знак.
+        assert_eq!(Hat::from_xy(0, i32::MIN), Hat::Up);
+        assert_eq!(Hat::from_xy(5, 7), Hat::DownRight);
+    }
 
     #[test]
     fn hat_decoding() {

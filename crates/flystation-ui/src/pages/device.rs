@@ -105,6 +105,10 @@ pub struct DeviceViewState<'a> {
     pub brightness: f32,
     pub speed: f32,
     pub busy: bool,
+    /// Разрешена ли запись LED-конфига на устройство. Для моделей с
+    /// непроверенной раскладкой конфига (Apex 4 / Vader 3 Pro) — false:
+    /// кнопки «Применить» неактивны, доступно только чтение.
+    pub led_writable: bool,
     pub number_edit: Option<&'a NumberEdit>,
 }
 
@@ -149,6 +153,7 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
         brightness,
         speed,
         busy,
+        led_writable,
         number_edit,
     } = state;
 
@@ -181,6 +186,7 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
             text("Цвет").size(13).style(theme::muted_style),
             swatches,
             text_input("RRGGBB", color_text)
+                .style(theme::text_input_style)
                 .on_input(DeviceMessage::ColorChanged)
                 .width(Length::Fixed(100.0)),
         ]
@@ -199,7 +205,9 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
         led = led.push(
             row![
                 text(format!("{name}: {val:.0}")).size(13),
-                slider(0.0..=255.0, val, move |v| DeviceMessage::RgbChanged(ch, v)).step(1.0_f32),
+                slider(0.0..=255.0, val, move |v| DeviceMessage::RgbChanged(ch, v))
+                    .style(theme::slider_style)
+                    .step(1.0_f32),
                 nf(target, format!("{val:.0}"), number_edit),
             ]
             .spacing(8)
@@ -209,7 +217,9 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
     led = led.push(
         row![
             text(format!("Яркость: {brightness:.0}%")).size(13),
-            slider(0.0..=100.0, brightness, DeviceMessage::BrightnessChanged).step(1.0_f32),
+            slider(0.0..=100.0, brightness, DeviceMessage::BrightnessChanged)
+                .style(theme::slider_style)
+                .step(1.0_f32),
             nf(
                 NumberTarget::LedBrightness,
                 format!("{brightness:.0}"),
@@ -222,7 +232,9 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
     led = led.push(
         row![
             text(format!("Скорость (streamlined): {speed:.0}")).size(13),
-            slider(0.0..=100.0, speed, DeviceMessage::SpeedChanged).step(1.0_f32),
+            slider(0.0..=100.0, speed, DeviceMessage::SpeedChanged)
+                .style(theme::slider_style)
+                .step(1.0_f32),
             nf(NumberTarget::LedSpeed, format!("{speed:.0}"), number_edit),
         ]
         .spacing(8)
@@ -243,7 +255,7 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
     let mut off = button(text("Выключить").size(13))
         .style(theme::secondary_style)
         .padding([6, 14]);
-    if !busy {
+    if !busy && led_writable {
         steady = steady.on_press(DeviceMessage::ApplySteady);
         streamlined = streamlined.on_press(DeviceMessage::ApplyStreamlined);
         off = off.on_press(DeviceMessage::ApplyOff);
@@ -254,6 +266,12 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
             text("Запись на устройство: бэкап → запись → read-back… ввод не прерывается")
                 .size(13)
                 .style(theme::accent_style),
+        );
+    } else if !led_writable {
+        led = led.push(
+            text("Запись подсветки отключена для этой модели: раскладка конфига не проверена на железе. Доступно только чтение с устройства.")
+                .size(12)
+                .style(theme::muted_style),
         );
     } else {
         led = led.push(

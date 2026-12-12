@@ -11,8 +11,8 @@ use flydigi_proto::switch::{
     parse_spi_read_reply, parse_subcommand_reply, subcommand as switch_subcommand,
 };
 use flydigi_proto::v1::{
-    is_info_response, parse_buttons, parse_device_info, parse_hat, parse_input, INPUT_MARKER,
-    REPORT_ID_INPUT,
+    accel_raw, decode_yaw, gyro_raw, is_info_response, parse_accel, parse_buttons,
+    parse_device_info, parse_gyro, parse_hat, parse_input, INPUT_MARKER, REPORT_ID_INPUT,
 };
 use flydigi_proto::xinput::XInputState;
 use flydigi_proto::Buttons;
@@ -38,9 +38,20 @@ proptest! {
     }
 
     #[test]
-    fn parse_buttons_hat_never_panic(data in prop::collection::vec(any::<u8>(), 11..=32)) {
+    fn parse_buttons_hat_never_panic(data in prop::collection::vec(any::<u8>(), 0..=64)) {
+        // Аудит 2026-12-10: диапазон расширен до пустого входа (был 11..=32,
+        // короткие репорты фазз не ловил — на них парсеры и падали).
         let _ = parse_buttons(&data);
         let _ = parse_hat(&data);
+    }
+
+    #[test]
+    fn v1_gyro_accel_never_panic(data in prop::collection::vec(any::<u8>(), 0..=64)) {
+        let _ = decode_yaw(&data);
+        let _ = gyro_raw(&data);
+        let _ = accel_raw(&data);
+        assert!(parse_gyro(&data).iter().all(|v| v.is_finite()));
+        assert!(parse_accel(&data).iter().all(|v| v.is_finite()));
     }
 
     #[test]
@@ -111,7 +122,7 @@ proptest! {
     #[test]
     fn switch_input_never_panics(data in prop::collection::vec(any::<u8>(), 0..=64)) {
         let result = switch_parse_input(&data);
-        let expected = data.len() >= 12 && data[0] == flydigi_proto::switch::REPORT_STANDARD;
+        let expected = data.len() >= 49 && data[0] == flydigi_proto::switch::REPORT_STANDARD;
         assert_eq!(result.is_some(), expected);
         if let Some(s) = result {
             assert!(s.gyro.iter().all(|v| v.is_finite()));

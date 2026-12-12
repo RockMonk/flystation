@@ -10,10 +10,16 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Default)]
 pub struct DaemonSnapshot {
+    /// Статус демона; None + error = демон недоступен.
     pub status: Option<DaemonStatus>,
     pub error: Option<String>,
     pub profile_name: Option<String>,
+    /// Ошибка CurrentProfile отдельно от недоступности демона
+    /// (аудит этап 4): профиль не применён ≠ сервис мёртв.
+    pub profile_error: Option<String>,
     pub device_info: Option<DeviceInfo>,
+    /// Ошибка DeviceInfo отдельно (устройство может отсутствовать).
+    pub device_info_error: Option<String>,
     pub live_state: Option<LiveState>,
     pub live_error: Option<String>,
 }
@@ -42,15 +48,27 @@ pub async fn load_snapshot() -> DaemonSnapshot {
             return snap;
         }
     }
-    if let Ok(resp) = req(Request::CurrentProfile, timeout).await {
-        if resp.ok {
-            snap.profile_name = resp.profile_name;
+    // Ошибки CurrentProfile/DeviceInfo не глотаем (аудит этап 4):
+    // иначе UI врёт «профиль не применён» при живом демоне.
+    match req(Request::CurrentProfile, timeout).await {
+        Ok(resp) if resp.ok => snap.profile_name = resp.profile_name,
+        Ok(resp) => {
+            snap.profile_error = Some(
+                resp.error
+                    .unwrap_or_else(|| "сервис не вернул активный профиль".into()),
+            );
         }
+        Err(e) => snap.profile_error = Some(e),
     }
-    if let Ok(resp) = req(Request::DeviceInfo, timeout).await {
-        if resp.ok {
-            snap.device_info = resp.device_info;
+    match req(Request::DeviceInfo, timeout).await {
+        Ok(resp) if resp.ok => snap.device_info = resp.device_info,
+        Ok(resp) => {
+            snap.device_info_error = Some(
+                resp.error
+                    .unwrap_or_else(|| "сервис не вернул информацию об устройстве".into()),
+            );
         }
+        Err(e) => snap.device_info_error = Some(e),
     }
     match req(Request::GetLiveState, timeout).await {
         Ok(resp) if resp.ok => snap.live_state = resp.live_state,
@@ -98,6 +116,17 @@ pub async fn set_output_mute(muted: bool) -> Result<(), String> {
         Ok(resp) => Err(resp
             .error
             .unwrap_or_else(|| "сервис отклонил mute вывода".into())),
+        Err(e) => Err(e),
+    }
+}
+
+/// Установить частоту хост-опроса демоном (0 — авто, иначе 125/250/500/1000).
+pub async fn set_polling_rate(hz: u16) -> Result<(), String> {
+    match req(Request::SetPollingRate { hz }, Duration::from_secs(2)).await {
+        Ok(resp) if resp.ok => Ok(()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис отклонил частоту опроса".into())),
         Err(e) => Err(e),
     }
 }
@@ -297,6 +326,9 @@ pub async fn load_device_config(force: bool) -> Result<String, String> {
 /// операции при провале (демон кладёт её в device_op_error).
 /// Сон асинхронный: поток рантайма не блокируется (аудит P2).
 async fn wait_led_write_done() -> Result<(), String> {
+    // Транспортные ошибки подряд прерывают ожидание (аудит этап 4):
+    // смерть демона посреди записи раньше означала полные 60 с ожидания.
+    let mut transport_errors = 0u32;
     for _ in 0..120 {
         tokio::time::sleep(Duration::from_millis(500)).await;
         match req(
@@ -307,6 +339,7 @@ async fn wait_led_write_done() -> Result<(), String> {
         {
             Ok(resp) if resp.ok => return Ok(()),
             Ok(resp) => {
+                transport_errors = 0;
                 let e = resp
                     .error
                     .unwrap_or_else(|| "сервис ответил ошибкой".into());
@@ -315,7 +348,14 @@ async fn wait_led_write_done() -> Result<(), String> {
                 }
                 return Err(e);
             }
-            Err(_) => continue,
+            Err(e) => {
+                transport_errors += 1;
+                if transport_errors >= 4 {
+                    return Err(format!(
+                        "сервис недоступен во время ожидания записи LED: {e}"
+                    ));
+                }
+            }
         }
     }
     Err("превышено время ожидания записи LED (60 с)".into())

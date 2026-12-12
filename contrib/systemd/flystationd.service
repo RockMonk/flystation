@@ -13,11 +13,21 @@
 [Unit]
 Description=FlyStation daemon (Flydigi Vader 4 Pro)
 After=graphical-session.target
+# Не зацикливать рестарты при фатальной ошибке (нет прав, битый профиль).
+StartLimitIntervalSec=30
+StartLimitBurst=5
 
 [Service]
 ExecStart=%h/.local/bin/flystationd
 Restart=on-failure
 RestartSec=2
+# Изоляция. NoNewPrivileges намеренно НЕ включён: в native-режиме демон
+# вызывает root-помощник через sudo -n (setuid sudo), а NNP это запрещает.
+# AF_NETLINK нужен udev-монитору hotplug.
+ProtectSystem=strict
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+LockPersonality=yes
 
 [Install]
 WantedBy=default.target

@@ -8,11 +8,11 @@
 **Зафиксированные решения (2026-12-01):**
 - Язык: **Rust**. UI: **iced** (выбор пользователя).
 - Кроссплатформенность: Linux-first, Windows-порт заложен в архитектуру (PAL).
-- Расширяемость геймпадов: trait `DeviceDriver` + реестр + декларативные описания.
+- Расширяемость геймпадов: отдельные протокольные модули + общий `DeviceState` + декларативные описания.
 - Тесты для всех критичных частей + широкое логирование (tracing) — с первой фазы.
-- Лицензия: GPL-3.0-or-later (предложена, не утверждена).
+- Лицензия: GPL-3.0-or-later (принята, файл `LICENSE`).
 
-**Текущий статус (2026-12-09):** фазы 0–6 выполнены и проверены на железе; добавлена поддержка XInput-режима Vader 4 Pro (evdev 045e:028e) с разделением профилей по типу геймпада. Фаза 7 в работе: фаззинг парсера на proptest (найден и исправлен баг границ ConfigReader), установка сервиса из UI пишет ExecStart с реальным путём демона; PKGBUILD отложен — нет адреса апстрима и файла лицензии. Фаза 4b выполнена: radial-меню настраивается в профиле, открывается удержанием кнопки, сектор выбирается правым стиком и срабатывает при отпускании кнопки. Поддержка Switch Pro Controller реализована: hidraw-протокол 0x30, USB-handshake с пропуском на Bluetooth, калибровки стиков из SPI, IMU, HD-вибрация, светодиод игрока, профили типа switch-pro и скрытие физического evdev. Кросс-стандартный вывод: output_device профиля (xinput / switch-pro) пересоздаёт виртуальный пад — uinput Xbox 360 или uhid Switch Pro с репортом 0x30, subcommand и HD-вибрацией; добавлены действия GyroToggle/GyroOn/GyroOff.
+**Текущий статус (2026-12-09):** фазы 0–6 выполнены и проверены на железе; добавлена поддержка XInput-режима Vader 4 Pro (evdev 045e:028e) с разделением профилей по типу геймпада. Фаза 7 в работе: фаззинг парсера на proptest (найден и исправлен баг границ ConfigReader), установка сервиса из UI пишет ExecStart с реальным путём демона; PKGBUILD отложен — нет адреса апстрима. Фаза 4b выполнена: radial-меню настраивается в профиле, открывается удержанием кнопки, сектор выбирается правым стиком и срабатывает при отпускании кнопки. Поддержка Switch Pro Controller реализована: hidraw-протокол 0x30, USB-handshake с пропуском на Bluetooth, калибровки стиков из SPI, IMU, HD-вибрация, светодиод игрока, профили типа switch-pro и скрытие физического evdev. Кросс-стандартный вывод: output_device профиля (xinput / switch-pro) пересоздаёт виртуальный пад — uinput Xbox 360 или uhid Switch Pro с репортом 0x30, subcommand и HD-вибрацией; добавлены действия GyroToggle/GyroOn/GyroOff.
 Работают passthrough, виртуальный пад, ремап, профили с горячей заменой, активаторы,
 Shift-слои, слоты, комбо, зоны, gyro→mouse/stick, flick stick, stick→mouse,
 mouse→stick, конфигурация устройства (LED, кривые стиков, backup/restore) и GUI на
@@ -54,9 +54,9 @@ Radial menu (4b) выполнен; per-app профили и tray — в 6b.
   профили) не содержит ОС-зависимостей. Всё ОС-специфичное — за trait-ами крейта
   `platform` (PAL), реализации через `cfg(target_os)`. CI собирает Linux **и Windows**
   с первого дня.
-- **Расширяемость устройств:** новый геймпад = модуль драйвера (`DeviceDriver`) +
-  декларативное TOML-описание + per-model калибровка; протокольные поколения (V1/V2)
-  переиспользуются. Trait не привязан к Flydigi.
+- **Расширяемость устройств:** новый геймпад = протокольный модуль (`v1`/`switch`/
+  `xinput` или новый) + декларативное TOML-описание + per-model калибровка; сессии
+  демона переиспользуют общий слой обработки кадра. Протокольный слой не привязан к Flydigi.
 - **Тесты:** парсер — на fixtures; движок — на виртуальных часах (`Clock` trait);
   аналог — property-тесты (proptest); интеграция — mock I/O + loopback; железо — чек-листы.
 - **Логирование:** tracing повсюду; per-module EnvFilter; stderr + ротация файлов;
@@ -79,12 +79,13 @@ flystation/
 ├── rust-toolchain.toml      # stable + rustfmt/clippy
 ├── crates/
 │   ├── flydigi-proto/       # протокольный слой (кроссплатформенный): discovery (hidapi),
-│   │   │                    # нормализованное состояние, trait DeviceDriver + реестр
+│   │   │                    # нормализованное состояние, протоколы V1/Switch/XInput
 │   │   ├── src/
 │   │   │   ├── state.rs         # DeviceState, Buttons (bitflags), Hat
-│   │   │   ├── driver.rs        # trait DeviceDriver, реестр драйверов
 │   │   │   ├── discovery.rs     # hidapi-энумерация, фильтр Flydigi VID/PID
-│   │   │   └── v1.rs            # «старый диалект»: константы, парсер, команды info/rumble
+│   │   │   ├── v1.rs            # «старый диалект»: константы, парсер, команды info/rumble
+│   │   │   ├── switch.rs        # Nintendo Switch Pro: 0x30, subcommands, калибровки
+│   │   │   └── xinput.rs        # evdev XInput: оси, кнопки, hat
 │   │   └── tests/fixtures/      # дампы реальных репортов (Фаза 0)
 │   ├── input-engine/        # движок маппинга — ЧИСТАЯ логика, без ОС и I/O
 │   │   ├── profile.rs           # serde/TOML модель профиля
@@ -123,7 +124,7 @@ flystation/
 Vader 4 Pro (DInput, 04b4:2412, iface 2, 1000 Гц)
    │ hidapi read (кроссплатформенно)
    ▼
-flydigi-proto: DeviceDriver.parse_input → DeviceState {buttons, sticks, triggers, gyro, accel, hat}
+flydigi-proto: v1/switch/xinput.parse_input → DeviceState {buttons, sticks, triggers, gyro, accel, hat}
    │ (+ командный канал: 0xEC info, 0x0F rumble, config-блобы)
    ▼
 input-engine: профиль → слои → активаторы (Clock) → комбо/кривые/зоны/gyro
@@ -143,16 +144,10 @@ ignore-hints; Windows — HidHide. Двойного ввода нет.
 
 ### Расширяемость геймпадов
 
-```rust
-// flydigi-proto::driver
-pub trait DeviceDriver: Send + Sync {
-    fn id(&self) -> &'static str;                 // "flydigi-v1-vader4pro"
-    fn matches(&self, vid: u16, pid: u16) -> bool;
-    fn parse_input(&self, report: &[u8]) -> Option<DeviceState>;
-    // далее: команды (info/rumble/config), capabilities, калибровка
-}
-```
-- Реестр драйверов; discovery подбирает драйвер по VID/PID (+ usage page `0xFFA0`).
+- Протоколы — отдельные модули (`v1`, `switch`, `xinput`); discovery выбирает
+  устройство по VID/PID (+ usage page `0xFFA0` для vendor-интерфейса V1).
+- Демон держит по сессии на источник кадров (hidraw V1, hidraw Switch, evdev
+  XInput); общий слой кадра — макросы, live-состояние, вибрация, метрики.
 - Declarative TOML-описания (как padctl) для раскладки кнопок/осей — позволяют
   добавлять варианты устройства без кода; Rust-драйвер — для протокольной логики.
 - `Capabilities` (какие кнопки/сенсоры есть) → UI и движок адаптируются автоматически.
@@ -225,7 +220,7 @@ name = "aim"
 ### Фаза 1 — Библиотека устройства `flydigi-proto` (1–2 недели) ✅ Выполнено
 
 - Discovery (hidapi, кроссплатформенно): поиск по VID/PID + usage page `0xFFA0`.
-- Парсер V1 (по проверенной карте) → `DeviceState`; `DeviceDriver` + реестр.
+- Парсер V1 (по проверенной карте) → `DeviceState`; общий протокольный слой.
 - Команды: info (батарея/fw/MAC/connection), dongle version, rumble.
 - Чтение config-блобов (235/234/231/229/51 — формат по flydigictl `dinput/` + дампы;
   сначала **только чтение**).
@@ -346,11 +341,20 @@ X/Y и навигация проверены. Tray-иконка не входи�
 
 ### Фаза 8 — Расширение устройств (опционально)
 
-- Старый диалект: Vader 3 Pro, Apex 3/4, Direwolf 3/4 (framing общий; масштабы per-model).
+- Исследование сторонних падов и оценка без железа: `docs/DEVICE_SUPPORT_RESEARCH.md`.
+- **8a (первый шаг):** общий evdev-backend + Sony DualShock 4 / DualSense через
+  `hid-playstation` (ядро уже разбирает USB/BT, калибровки, тачпад, гироскоп);
+  профили `dualshock4` / `dualsense`, нормализация 0..255, подписи кнопок.
+- XInput-совместимые 8BitDo/GameSir в стандартном режиме — автоопределение и
+  документация; vendor/DInput-режимы — только при наличии тестеров.
+- Старый диалект Flydigi: Vader 3 Pro, Apex 3/4, Direwolf 3/4 (framing общий;
+  масштабы gyro/accel per-model, определение по device type 0xEC).
 - Новое поколение V2: Apex 5/6, Vader 5 Pro (openflydigi PROTOCOL.md: acquire/heartbeat,
-  unnumbered reports).
+  unnumbered reports) — после появления живого устройства.
 - Библиотека community-профилей, оверлей-прицел, группировка устройств.
-- Каждый новый пад — через `DeviceDriver` + TOML + калибровку (без правок ядра).
+- Каждый новый пад — через протокольный модуль + TOML + калибровку (без правок ядра).
+- Статусы поддержки в документации/UI: `experimental` → `community-tested` → `verified`;
+  без живого тестера выше `experimental` не поднимать.
 
 ### Фаза 9 — Порт на Windows (после Linux v0.1)
 
@@ -434,7 +438,7 @@ X/Y и навигация проверены. Tray-иконка не входи�
 Cargo workspace: крейты `flydigi-proto`, `input-engine`, `vdev`, `platform`,
 `flystationd`, `flystation-cli`, `flystation-ui` (iced), `flystation-ipc`.
 Реализовано:
-- `DeviceState`/`Buttons`/`Hat`, trait `DeviceDriver` + реестр, hidapi-discovery.
+- `DeviceState`/`Buttons`/`Hat`, протоколы V1/Switch/XInput, hidapi-discovery.
 - Парсер V1 (кнопки, стики, триггеры, gyro), команды info/rumble/dongle version.
 - PAL: Linux hidraw/evdev/uinput/udev-hotplug, физическая мышь, метрики латентности;
   Windows — заглушка (фаза 9).
@@ -469,8 +473,9 @@ RUST_LOG=flydigi_proto=trace cargo run -p flystation-cli -- info
    руководство по профилям и troubleshooting, fuzz парсера, релиз **v0.1 Linux**.
 2. **6b (по запросу):** per-app автопрофили и tray-иконка.
 3. **4b:** radial menu — выполнено 2026-12-09 (см. раздел фазы 4b).
-4. **Фаза 8:** другие геймпады Flydigi (Vader 3 Pro, Apex 3/4, Direwolf; затем V2 —
-   Apex 5/6, Vader 5 Pro).
+4. **Фаза 8:** сначала 8a — общий evdev-backend и Sony DS4/DualSense
+   (`docs/DEVICE_SUPPORT_RESEARCH.md`); затем другие геймпады Flydigi
+   (Vader 3 Pro, Apex 3/4, Direwolf; затем V2 — Apex 5/6, Vader 5 Pro).
 5. **Фаза 9:** порт на Windows (ViGEmBus/HidHide/SendInput, named pipes), релиз v0.2.
 
 

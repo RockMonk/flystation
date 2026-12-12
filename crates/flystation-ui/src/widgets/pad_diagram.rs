@@ -55,7 +55,7 @@ pub enum PadView {
 
 /// Кнопки Vader 4 Pro, отсутствующие в XInput-режиме (Xbox-раскладка):
 /// задние M1–M4, дополнительные C/Z и Capture.
-pub const XINPUT_HIDDEN_BUTTONS: [&str; 7] = ["M1", "M2", "M3", "M4", "C", "Z", "CAPTURE"];
+pub const XINPUT_HIDDEN_BUTTONS: [&str; 8] = ["M1", "M2", "M3", "M4", "C", "Z", "CAPTURE", "FN"];
 
 /// true, если кнопка отсутствует в XInput-режиме.
 pub fn is_xinput_hidden(name: &str) -> bool {
@@ -64,7 +64,7 @@ pub fn is_xinput_hidden(name: &str) -> bool {
 
 /// Кнопки Vader 4 Pro, отсутствующие у Switch Pro Controller:
 /// задние M1–M4 и дополнительные C/Z. Capture у Switch Pro есть.
-pub const SWITCH_HIDDEN_BUTTONS: [&str; 6] = ["M1", "M2", "M3", "M4", "C", "Z"];
+pub const SWITCH_HIDDEN_BUTTONS: [&str; 7] = ["M1", "M2", "M3", "M4", "C", "Z", "FN"];
 
 /// true, если кнопка отсутствует у Switch Pro Controller.
 pub fn is_switch_hidden(name: &str) -> bool {
@@ -111,6 +111,10 @@ pub fn button_pos(name: &str, view: PadView) -> Option<(f32, f32, f32)> {
         (PadView::Top, "START") => (359.0, 112.0, 10.0),
         (PadView::Top, "GUIDE") => (324.0, 156.0, 13.0),
         (PadView::Top, "CAPTURE") => (289.0, 156.0, 10.0),
+        // FN (V1 байт 8 бит 0, этап 3 аудита): зона под GUIDE в центре.
+        // Точное физическое место не верифицировано — зона кликабельна,
+        // подпись рисуется там же.
+        (PadView::Top, "FN") => (324.0, 196.0, 10.0),
         (PadView::Top, "Y") => (432.0, 112.0, 17.0),
         (PadView::Top, "X") => (396.0, 148.0, 17.0),
         (PadView::Top, "B") => (468.0, 148.0, 17.0),
@@ -146,6 +150,11 @@ pub struct PadDiagram {
     pub xinput: bool,
     /// true — Switch Pro: M1–M4 и C/Z отсутствуют, есть CAPTURE.
     pub switch_pro: bool,
+    /// Есть ли на входной модели C/Z (у Apex 4 их нет).
+    pub has_cz: bool,
+    /// Цвет бейджей назначений = цвет активного слоя (Base — циан,
+    /// Shift 1–4 — палитра). Задаётся вызывающим из theme::layer_color.
+    pub badge_color: Color,
     /// false — только просмотр (Обзор): клики и hover игнорируются.
     pub interactive: bool,
 }
@@ -168,9 +177,7 @@ impl PadDiagram {
 
     fn hit(&self, p: Point) -> Option<String> {
         for (name, _) in input_engine::engine::ALL_BUTTONS {
-            if (self.xinput && is_xinput_hidden(name))
-                || (self.switch_pro && is_switch_hidden(name))
-            {
+            if self.hidden_button(name) {
                 continue;
             }
             if let Some((x, y, r)) = button_pos(name, self.view) {
@@ -182,6 +189,14 @@ impl PadDiagram {
             }
         }
         None
+    }
+
+    /// Кнопка отсутствует на устройстве: скрыта в режимах вывода и у
+    /// моделей без C/Z (Apex 4).
+    fn hidden_button(&self, name: &str) -> bool {
+        (self.xinput && is_xinput_hidden(name))
+            || (self.switch_pro && is_switch_hidden(name))
+            || (!self.has_cz && matches!(name, "C" | "Z"))
     }
 }
 
@@ -429,12 +444,44 @@ impl canvas::Program<String> for PadDiagram {
                 Size::new(w, 15.0),
                 7.0.into(),
             );
-            frame.fill(&rect, theme::mix(p.background, p.text, 0.24));
+            frame.fill(&rect, theme::mix(p.background, self.badge_color, 0.30));
             frame.stroke(
                 &rect,
-                canvas::Stroke::default().with_color(accent).with_width(1.0),
+                canvas::Stroke::default()
+                    .with_color(self.badge_color)
+                    .with_width(1.0),
             );
-            frame.fill_text(label(badge, bx, by, 9.0, glyph));
+            let mut badge_text = label(badge, bx, by, 9.0, glyph);
+            badge_text.font = theme::MONO;
+            frame.fill_text(badge_text);
+        }
+
+        // Hover-тултип: «A → Space» у кнопки под курсором (только
+        // просмотр в «Обзоре» не интерактивен — без тултипа).
+        if self.interactive {
+            if let Some(name) = state.as_ref() {
+                if let Some((x, y, r)) = button_pos(name, self.view) {
+                    let tip = match self.mapped.iter().find(|(n, _)| n == name) {
+                        Some((_, badge)) => format!("{name} → {badge}"),
+                        None => name.clone(),
+                    };
+                    let w = (tip.chars().count() as f32 * 6.5 + 16.0).max(28.0);
+                    let tx = x - w / 2.0;
+                    let ty = (y - r - 34.0).max(6.0);
+                    let tip_rect =
+                        Path::rounded_rectangle(Point::new(tx, ty), Size::new(w, 19.0), 6.0.into());
+                    frame.fill(&tip_rect, theme::mix(p.background, p.text, 0.16));
+                    frame.stroke(
+                        &tip_rect,
+                        canvas::Stroke::default()
+                            .with_color(self.badge_color)
+                            .with_width(1.0),
+                    );
+                    let mut tip_text = label(&tip, x, ty + 10.0, 10.0, p.text);
+                    tip_text.font = theme::MONO;
+                    frame.fill_text(tip_text);
+                }
+            }
         }
 
         vec![frame.into_geometry()]
@@ -649,6 +696,24 @@ impl PadDiagram {
             );
         }
 
+        // FN — только Vader 4 Pro (V1), под Home по центру.
+        if !self.xinput && !self.switch_pro {
+            let (x, y, r) = button_pos("FN", PadView::Top).expect("FN есть на виде сверху");
+            self.draw_round_button(
+                frame,
+                hovered,
+                &RoundButton {
+                    name: "FN",
+                    x,
+                    y,
+                    r,
+                    glyph: None,
+                },
+                c,
+            );
+            frame.fill_text(label("FN", x, y + r + 11.0, 8.0, c.muted));
+        }
+
         // Capture — только Switch Pro, слева от Home.
         if self.switch_pro {
             let (x, y, r) =
@@ -670,10 +735,10 @@ impl PadDiagram {
 
         // C/Z — у правого грипа, на линии, параллельной A–B
         // (подтверждено пользователем 2026-12-05, сдвинуты левее 06-го).
-        // В XInput-режиме C/Z нет — не рисуем.
+        // В XInput-режиме и у Apex 4 C/Z нет — не рисуем.
         for name in ["C", "Z"]
             .into_iter()
-            .filter(|_| !self.xinput && !self.switch_pro)
+            .filter(|_| !self.xinput && !self.switch_pro && self.has_cz)
         {
             let (x, y, _) = button_pos(name, PadView::Top).expect("C/Z есть на виде сверху");
             self.draw_round_button(

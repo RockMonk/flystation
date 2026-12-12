@@ -5,9 +5,9 @@
 use flystation_ipc::{DaemonStatus, DeviceInfo, InputEvent, MotionSettings, Request, Response};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,6 +21,25 @@ const MAX_REQUEST_BYTES: usize = flystation_ipc::MAX_REQUEST_BYTES;
 /// Максимум одновременных IPC-соединений: лишние отклоняются сразу,
 /// чтобы локальный процесс не мог исчерпать потоки демона (аудит P1).
 const MAX_CONNECTIONS: usize = 16;
+
+/// Общий дедлайн чтения одного IPC-запроса (аудит 2026-12-10):
+/// сокетный таймаут 2 с на каждый fill_buf не спасал от slow-loris —
+/// клиент, присылающий по байту чаще раза в 2 с, держал соединение
+/// и слот бесконечно. Теперь всё сообщение — не дольше этого бюджета.
+const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(5);
+
+/// TTL queued-операции с конфигом устройства (аудит 2026-12-10): операция,
+/// поставленная при отключённом паде и «отправленная» в ok-ответе,
+/// раньше выполнялась при следующем подключении спустя любое время.
+/// Теперь протухшую операцию отменяем с явной ошибкой.
+pub const DEVICE_OP_TTL: Duration = Duration::from_secs(10);
+
+/// Кап размера файла профиля на диске при чтении/перечислении:
+/// огромный или специальный файл не должен удерживать IPC-поток.
+const MAX_PROFILE_FILE_BYTES: u64 = 1024 * 1024;
+
+/// Сериализация записи профилей между IPC-потоками (tmp+rename внутри — атомарно).
+static PROFILE_SAVE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Кольцевой буфер событий кнопок для записи макросов: ~4096 переходов
 /// (минуты активной игры). UI опрашивает буфер каждые 100 мс во время
@@ -88,14 +107,22 @@ fn events_since(s: &SharedState, since_seq: u64) -> Vec<InputEvent> {
         .collect()
 }
 
-/// read_line с лимитом размера: строка длиннее cap — ошибка, а не
-/// неограниченный рост буфера.
+/// read_line с лимитом размера и общим дедлайном: строка длиннее cap
+/// или сообщение дольше deadline — ошибка, а не неограниченный рост
+/// буфера/удержание соединения (slow-loris, аудит 2026-12-10).
 fn read_line_capped(
     reader: &mut BufReader<UnixStream>,
     cap: usize,
+    deadline: Instant,
 ) -> std::io::Result<Option<String>> {
     let mut out: Vec<u8> = Vec::new();
     loop {
+        if Instant::now() >= deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "IPC: общий дедлайн чтения запроса истёк",
+            ));
+        }
         let buf = reader.fill_buf()?;
         if buf.is_empty() {
             if out.is_empty() {
@@ -169,6 +196,44 @@ pub enum DeviceConfigOp {
         speed: u8,
         brightness: Option<u8>,
     },
+    /// Сырой LED-блоб целиком (CLI restore через демона, этап 2 аудита).
+    SetLedBlob {
+        blob: Vec<u8>,
+    },
+    /// Сырой основной config-блоб целиком (CLI restore/stick-curve).
+    SetDeviceConfig {
+        blob: Vec<u8>,
+    },
+    /// Аварийный откат LED-блоба из журнала намерения (device_op):
+    /// в IPC-очередь извне не ставится, только сессией при старте.
+    RollbackLed {
+        backup: Vec<u8>,
+    },
+    /// Аварийный откат основного конфига из журнала (см. RollbackLed).
+    RollbackDeviceConfig {
+        backup: Vec<u8>,
+    },
+}
+
+impl DeviceConfigOp {
+    /// LED-операция (true) или основной конфиг (false): определяет,
+    /// в какой слот результата/ошибки писать итог.
+    pub fn is_led(&self) -> bool {
+        !matches!(
+            self,
+            DeviceConfigOp::ReadDevice
+                | DeviceConfigOp::SetDeviceConfig { .. }
+                | DeviceConfigOp::RollbackDeviceConfig { .. }
+        )
+    }
+}
+
+/// Истекла ли queued-операция по TTL (аудит 2026-12-10): now >= queued + TTL.
+pub fn device_op_expired(queued_at: Option<Instant>, now: Instant) -> bool {
+    match queued_at {
+        Some(at) => now.duration_since(at) >= DEVICE_OP_TTL,
+        None => false,
+    }
 }
 
 #[derive(Debug, Default)]
@@ -178,6 +243,8 @@ pub struct SharedState {
     /// Тип подключённого устройства: "flydigi-v1" или "xinput".
     pub device_kind: String,
     pub frames_hz: u64,
+    /// Установленная частота хост-опроса (Гц); 0 — авто (нативный поток).
+    pub polling_rate_hz: u16,
     pub latency_p50_us: u64,
     pub latency_p95_us: u64,
     pub latency_max_us: u64,
@@ -187,15 +254,114 @@ pub struct SharedState {
     pub pending_profile: Option<PendingProfile>,
     pub live_state: Option<flystation_ipc::LiveState>,
     pub pending_device_op: Option<DeviceConfigOp>,
+    /// Когда операция поставлена в очередь (TTL DEVICE_OP_TTL).
+    pub pending_device_op_queued_at: Option<Instant>,
     pub led_summary: Option<String>,
     pub device_summary: Option<String>,
-    pub device_op_error: Option<String>,
+    /// Ошибки операций раздельно по типу (аудит 2026-12-10): общий слот
+    /// «съедался» первым опросившим клиентом чужой операции.
+    pub led_op_error: Option<String>,
+    pub device_cfg_error: Option<String>,
     pub device_op_busy: bool,
+    /// Тип активной (выполняющейся) операции для маршрутизации ошибки
+    /// при отключении устройства посреди неё.
+    pub busy_device_op_is_led: bool,
+    /// Последний прочитанный сырой блоб (GetDeviceBlob).
+    pub led_blob: Option<Vec<u8>>,
+    pub device_blob: Option<Vec<u8>>,
     /// Кольцевой буфер переходов кнопок (запись макросов) и счётчик seq.
     pub input_events: VecDeque<InputEvent>,
     pub input_event_seq: u64,
     /// Дедлайн mute вывода (настенные мс); None — вывод активен.
     pub output_mute_until_ms: Option<u64>,
+}
+
+/// Отменить queued-операцию с истёкшим TTL, положив ошибку в её слот.
+/// Вызывать под локом SharedState на точках постановки/подбора операции.
+pub fn expire_pending_device_op(s: &mut SharedState, now: Instant) {
+    if s.pending_device_op.is_some() && device_op_expired(s.pending_device_op_queued_at, now) {
+        let op = s.pending_device_op.take();
+        s.pending_device_op_queued_at = None;
+        let msg = "операция с конфигом отменена: устройство не подключилось вовремя (TTL истёк)"
+            .to_string();
+        tracing::warn!(op = ?op, "queued-операция конфига протухла по TTL");
+        if op.map(|o| o.is_led()).unwrap_or(true) {
+            s.led_op_error = Some(msg);
+        } else {
+            s.device_cfg_error = Some(msg);
+        }
+    }
+}
+
+/// Гейт постановки операции: устройство должно быть подключено именно
+/// Flydigi V1 (сессия Switch/XInput операции не выполняют).
+fn device_op_gate_error(s: &SharedState) -> Option<String> {
+    if !s.device_connected {
+        return Some("устройство не подключено: операция с конфигом недоступна".to_string());
+    }
+    if s.device_kind != "flydigi-v1" {
+        return Some(format!(
+            "операции с конфигом недоступны для {} (только Flydigi V1)",
+            if s.device_kind.is_empty() {
+                "неизвестного типа устройства"
+            } else {
+                s.device_kind.as_str()
+            }
+        ));
+    }
+    None
+}
+
+/// Модель V1 из последнего ответа device info. None — ответа ещё не было
+/// (или это не V1): для записи конфига это запрет, для чтения — нет.
+fn v1_model_from_state(s: &SharedState) -> Option<flydigi_proto::v1::V1Model> {
+    if s.device_kind != "flydigi-v1" {
+        return None;
+    }
+    s.device_info
+        .as_ref()
+        .map(|i| flydigi_proto::v1::V1Model::from_device_type(i.device_type as u8))
+}
+
+/// Дополнительный гейт только для записи config/LED-блоба: у Apex 4 и
+/// Vader 3 Pro раскладка конфига не проверена на железе, поэтому им
+/// разрешено только чтение. Пока device info не получена, модель
+/// неизвестна — запись тоже отклоняем (безопаснее, чем угадывать).
+fn device_op_write_gate_error(s: &SharedState) -> Option<String> {
+    if let Some(e) = device_op_gate_error(s) {
+        return Some(e);
+    }
+    match v1_model_from_state(s) {
+        None => Some(
+            "модель геймпада ещё не определена (нет ответа device info): запись конфига временно недоступна"
+                .to_string(),
+        ),
+        Some(model) if !model.config_writable() => Some(format!(
+            "запись конфига для {} отключена: раскладка не проверена на железе, доступно только чтение",
+            model.name()
+        )),
+        Some(_) => None,
+    }
+}
+
+/// Поставить операцию в очередь с отметкой времени (вызывать под локом).
+fn queue_device_op(s: &mut SharedState, op: DeviceConfigOp) {
+    s.pending_device_op = Some(op);
+    s.pending_device_op_queued_at = Some(Instant::now());
+}
+
+/// RAII-счётчик активных IPC-соединений: декремент гарантирован даже
+/// при панике обработчика (аудит 2026-12-10).
+struct ConnectionGuard {
+    server: Arc<IpcServer>,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.server
+            .active_connections
+            .fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 pub struct IpcServer {
@@ -209,10 +375,17 @@ impl IpcServer {
     pub fn bind(state: Arc<Mutex<SharedState>>) -> anyhow::Result<Self> {
         let path = flystation_ipc::socket_path();
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            // Каталог runtime — только владельцу (0700), аудит 2026-12-10:
+            // при fallback в temp это единственный рубеж до peercred.
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
         }
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
+        // Явный режим сокета 0600 вместо зависящего от umask (аудит P1).
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
         tracing::info!(socket = %path.display(), "IPC-сервер запущен");
         Ok(Self {
@@ -247,8 +420,11 @@ impl IpcServer {
                     }
                     let server = self.clone();
                     std::thread::spawn(move || {
+                        // RAII: счётчик вернётся даже при панике handle.
+                        let _guard = ConnectionGuard {
+                            server: server.clone(),
+                        };
                         server.handle(stream);
-                        server.active_connections.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -282,17 +458,23 @@ impl IpcServer {
                     &mut len,
                 )
             };
-            if rc == 0 {
-                let own_uid = std::fs::metadata(flystation_ipc::socket_path())
-                    .map(|m| m.uid())
-                    .unwrap_or(cred.uid);
-                if cred.uid != own_uid {
-                    tracing::warn!(
-                        uid = cred.uid,
-                        "IPC: отклонено соединение от чужого пользователя"
-                    );
-                    return;
-                }
+            // Аудит 2026-12-10: fail-closed. Раньше ошибка getsockopt
+            // пропускала соединение, а ошибка metadata подменяла ожидаемый
+            // uid uid'ом клиента — проверка проходила всегда при сбое.
+            if rc != 0 {
+                tracing::warn!(
+                    error = %std::io::Error::last_os_error(),
+                    "IPC: SO_PEERCRED недоступен, соединение отклонено"
+                );
+                return;
+            }
+            let own_uid = unsafe { libc::getuid() };
+            if cred.uid != own_uid {
+                tracing::warn!(
+                    uid = cred.uid,
+                    "IPC: отклонено соединение от чужого пользователя"
+                );
+                return;
             }
         }
         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -301,7 +483,11 @@ impl IpcServer {
             Ok(c) => BufReader::new(c),
             Err(_) => return,
         };
-        let line = match read_line_capped(&mut reader, MAX_REQUEST_BYTES) {
+        let line = match read_line_capped(
+            &mut reader,
+            MAX_REQUEST_BYTES,
+            Instant::now() + REQUEST_READ_DEADLINE,
+        ) {
             Ok(Some(line)) => line,
             Ok(None) => return,
             Err(e) => {
@@ -313,11 +499,35 @@ impl IpcServer {
             }
         };
         let response = match flystation_ipc::decode_request(&line) {
-            Ok(req) => self.dispatch(req),
+            Ok(req) => {
+                // Паника обработчика не должна оставлять poisoned lock
+                // и висячий счётчик молча: ловим, логируем, отвечаем ошибкой.
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.dispatch(req)))
+                {
+                    Ok(resp) => resp,
+                    Err(_) => {
+                        tracing::error!("паника в IPC dispatch перехвачена");
+                        Response::error("внутренняя ошибка IPC")
+                    }
+                }
+            }
             Err(e) => Response::error(format!("неверный IPC-запрос: {e}")),
         };
         if let Ok(payload) = flystation_ipc::encode_response(&response) {
             let _ = stream.write_all(payload.as_bytes());
+        }
+    }
+
+    /// Лок SharedState с явной ошибкой при poison вместо тихих дефолтов
+    /// (аудит 2026-12-10): паника под локом раньше превращала все `.ok()`
+    /// в молчаливые no-op/default на весь остаток жизни демона.
+    fn lock_state(&self) -> Result<std::sync::MutexGuard<'_, SharedState>, &'static str> {
+        match self.state.lock() {
+            Ok(guard) => Ok(guard),
+            Err(e) => {
+                tracing::error!(error = %e, "SharedState lock poisoned: IPC отвечает ошибкой");
+                Err("IPC-состояние недоступно")
+            }
         }
     }
 
@@ -326,7 +536,10 @@ impl IpcServer {
             Request::Ping => Response::ok(),
             Request::Status => Response::status(self.status()),
             Request::DeviceInfo => {
-                let info = self.state.lock().ok().and_then(|s| s.device_info.clone());
+                let info = match self.lock_state() {
+                    Ok(s) => s.device_info.clone(),
+                    Err(msg) => return Response::error(msg),
+                };
                 match info {
                     Some(info) => Response::device_info(info),
                     None => Response::error(
@@ -361,11 +574,10 @@ impl IpcServer {
                 Err(e) => Response::error(format!("не удалось перечислить профили: {e}")),
             },
             Request::CurrentProfile => {
-                let name = self
-                    .state
-                    .lock()
-                    .ok()
-                    .and_then(|s| s.active_profile_name.clone());
+                let name = match self.lock_state() {
+                    Ok(s) => s.active_profile_name.clone(),
+                    Err(msg) => return Response::error(msg),
+                };
                 match name {
                     Some(name) => Response::profile_name(name),
                     None => {
@@ -421,11 +633,10 @@ impl IpcServer {
                 Err(e) => Response::error(e),
             },
             Request::DeleteProfile { name } => {
-                let active = self
-                    .state
-                    .lock()
-                    .ok()
-                    .and_then(|s| s.active_profile_name.clone());
+                let active = match self.lock_state() {
+                    Ok(s) => s.active_profile_name.clone(),
+                    Err(msg) => return Response::error(msg),
+                };
                 match delete_profile_toml(&name, active.as_deref()) {
                     Ok(()) => Response::ok(),
                     Err(e) => Response::error(e),
@@ -433,42 +644,151 @@ impl IpcServer {
             }
             Request::GetLedConfig { force } => match self.state.lock() {
                 Ok(mut s) => {
+                    expire_pending_device_op(&mut s, Instant::now());
                     if force {
                         s.led_summary = None;
-                        s.device_op_error = None;
+                        s.led_op_error = None;
+                        s.led_blob = None;
                     }
                     if let Some(summary) = s.led_summary.clone() {
                         Response::led_summary(summary)
-                    } else if let Some(e) = s.device_op_error.take() {
+                    } else if let Some(e) = s.led_op_error.take() {
                         Response::error(e)
+                    } else if let Some(gate) = device_op_gate_error(&s) {
+                        Response::error(gate)
                     } else {
                         if s.pending_device_op.is_none() && !s.device_op_busy {
-                            s.pending_device_op = Some(DeviceConfigOp::ReadLed);
+                            queue_device_op(&mut s, DeviceConfigOp::ReadLed);
                         }
                         Response::error("LED читается из устройства, повторите через секунду")
                     }
                 }
-                Err(_) => Response::error("IPC-состояние недоступно"),
+                Err(e) => {
+                    tracing::error!(error = %e, "SharedState lock poisoned");
+                    Response::error("IPC-состояние недоступно")
+                }
             },
             Request::GetDeviceConfig { force } => match self.state.lock() {
                 Ok(mut s) => {
+                    expire_pending_device_op(&mut s, Instant::now());
                     if force {
                         s.device_summary = None;
-                        s.device_op_error = None;
+                        s.device_cfg_error = None;
+                        s.device_blob = None;
                     }
                     if let Some(summary) = s.device_summary.clone() {
                         Response::device_summary(summary)
-                    } else if let Some(e) = s.device_op_error.take() {
+                    } else if let Some(e) = s.device_cfg_error.take() {
                         Response::error(e)
+                    } else if let Some(gate) = device_op_gate_error(&s) {
+                        Response::error(gate)
                     } else {
                         if s.pending_device_op.is_none() && !s.device_op_busy {
-                            s.pending_device_op = Some(DeviceConfigOp::ReadDevice);
+                            queue_device_op(&mut s, DeviceConfigOp::ReadDevice);
                         }
                         Response::error("конфиг читается из устройства, повторите через секунду")
                     }
                 }
-                Err(_) => Response::error("IPC-состояние недоступно"),
+                Err(e) => {
+                    tracing::error!(error = %e, "SharedState lock poisoned");
+                    Response::error("IPC-состояние недоступно")
+                }
             },
+            Request::GetDeviceBlob { led, force } => match self.state.lock() {
+                Ok(mut s) => {
+                    expire_pending_device_op(&mut s, Instant::now());
+                    if force {
+                        if led {
+                            s.led_blob = None;
+                            s.led_summary = None;
+                            s.led_op_error = None;
+                        } else {
+                            s.device_blob = None;
+                            s.device_summary = None;
+                            s.device_cfg_error = None;
+                        }
+                    }
+                    let cached = if led {
+                        s.led_blob.clone()
+                    } else {
+                        s.device_blob.clone()
+                    };
+                    let taken_error = if led {
+                        s.led_op_error.take()
+                    } else {
+                        s.device_cfg_error.take()
+                    };
+                    if let Some(blob) = cached {
+                        Response::device_blob(blob)
+                    } else if let Some(e) = taken_error {
+                        Response::error(e)
+                    } else if let Some(gate) = device_op_gate_error(&s) {
+                        Response::error(gate)
+                    } else {
+                        if s.pending_device_op.is_none() && !s.device_op_busy {
+                            queue_device_op(
+                                &mut s,
+                                if led {
+                                    DeviceConfigOp::ReadLed
+                                } else {
+                                    DeviceConfigOp::ReadDevice
+                                },
+                            );
+                        }
+                        Response::error("конфиг читается из устройства, повторите через секунду")
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "SharedState lock poisoned");
+                    Response::error("IPC-состояние недоступно")
+                }
+            },
+            Request::SetDeviceBlob { led, blob } => {
+                let valid = if led {
+                    flydigi_proto::config::parse_led_config(&blob).map(|_| ())
+                } else {
+                    flydigi_proto::config::parse_config(&blob).map(|_| ())
+                };
+                if let Err(e) = valid {
+                    return Response::error(format!(
+                        "невалидный {}-блоб: {e}",
+                        if led { "LED" } else { "config" }
+                    ));
+                }
+                match self.state.lock() {
+                    Ok(mut s) => {
+                        expire_pending_device_op(&mut s, Instant::now());
+                        if let Some(gate) = device_op_write_gate_error(&s) {
+                            Response::error(gate)
+                        } else if s.device_op_busy || s.pending_device_op.is_some() {
+                            Response::error("операция с устройством уже выполняется, подождите")
+                        } else {
+                            if led {
+                                s.led_summary = None;
+                                s.led_op_error = None;
+                                s.led_blob = None;
+                            } else {
+                                s.device_summary = None;
+                                s.device_cfg_error = None;
+                                s.device_blob = None;
+                            }
+                            queue_device_op(
+                                &mut s,
+                                if led {
+                                    DeviceConfigOp::SetLedBlob { blob }
+                                } else {
+                                    DeviceConfigOp::SetDeviceConfig { blob }
+                                },
+                            );
+                            Response::ok()
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!(error = %e, "SharedState lock poisoned");
+                        Response::error("IPC-состояние недоступно")
+                    }
+                }
+            }
             Request::SetLedSteady { rgb, brightness } => {
                 if let Some(b) = brightness {
                     if b > 100 {
@@ -477,17 +797,26 @@ impl IpcServer {
                 }
                 match self.state.lock() {
                     Ok(mut s) => {
-                        if s.device_op_busy || s.pending_device_op.is_some() {
+                        expire_pending_device_op(&mut s, Instant::now());
+                        if let Some(gate) = device_op_write_gate_error(&s) {
+                            Response::error(gate)
+                        } else if s.device_op_busy || s.pending_device_op.is_some() {
                             Response::error("операция с устройством уже выполняется, подождите")
                         } else {
                             s.led_summary = None;
-                            s.device_op_error = None;
-                            s.pending_device_op =
-                                Some(DeviceConfigOp::SetLedSteady { rgb, brightness });
+                            s.led_op_error = None;
+                            s.led_blob = None;
+                            queue_device_op(
+                                &mut s,
+                                DeviceConfigOp::SetLedSteady { rgb, brightness },
+                            );
                             Response::ok()
                         }
                     }
-                    Err(_) => Response::error("IPC-состояние недоступно"),
+                    Err(e) => {
+                        tracing::error!(error = %e, "SharedState lock poisoned");
+                        Response::error("IPC-состояние недоступно")
+                    }
                 }
             }
             Request::SetLedStreamlined { speed, brightness } => {
@@ -501,26 +830,33 @@ impl IpcServer {
                 }
                 match self.state.lock() {
                     Ok(mut s) => {
-                        if s.device_op_busy || s.pending_device_op.is_some() {
+                        expire_pending_device_op(&mut s, Instant::now());
+                        if let Some(gate) = device_op_write_gate_error(&s) {
+                            Response::error(gate)
+                        } else if s.device_op_busy || s.pending_device_op.is_some() {
                             Response::error("операция с устройством уже выполняется, подождите")
                         } else {
                             s.led_summary = None;
-                            s.device_op_error = None;
-                            s.pending_device_op =
-                                Some(DeviceConfigOp::SetLedStreamlined { speed, brightness });
+                            s.led_op_error = None;
+                            s.led_blob = None;
+                            queue_device_op(
+                                &mut s,
+                                DeviceConfigOp::SetLedStreamlined { speed, brightness },
+                            );
                             Response::ok()
                         }
                     }
-                    Err(_) => Response::error("IPC-состояние недоступно"),
+                    Err(e) => {
+                        tracing::error!(error = %e, "SharedState lock poisoned");
+                        Response::error("IPC-состояние недоступно")
+                    }
                 }
             }
             Request::GetProfile => {
-                let (pending, kind) = self
-                    .state
-                    .lock()
-                    .ok()
-                    .map(|s| (s.pending_profile.clone(), s.device_kind.clone()))
-                    .unwrap_or_default();
+                let (pending, kind) = match self.lock_state() {
+                    Ok(s) => (s.pending_profile.clone(), s.device_kind.clone()),
+                    Err(msg) => return Response::error(msg),
+                };
                 // Pending отдаём только если движок реально его применил:
                 // чужой или непарсящийся профиль сессия отклоняет в пользу
                 // default для подключённого типа.
@@ -549,7 +885,10 @@ impl IpcServer {
                 }
             }
             Request::GetLiveState => {
-                let live = self.state.lock().ok().and_then(|s| s.live_state.clone());
+                let live = match self.lock_state() {
+                    Ok(s) => s.live_state.clone(),
+                    Err(msg) => return Response::error(msg),
+                };
                 match live {
                     Some(live) => Response::live_state(live),
                     None => Response::error(
@@ -561,6 +900,20 @@ impl IpcServer {
                 Ok(s) => Response::input_events(events_since(&s, since_seq)),
                 Err(_) => Response::error("IPC-состояние недоступно"),
             },
+            Request::SetPollingRate { hz } => {
+                if !flystation_ipc::polling_rate_valid(hz) {
+                    return Response::error(
+                        "частота опроса должна быть одной из 0 (авто), 125, 250, 500, 1000 Гц",
+                    );
+                }
+                match self.state.lock() {
+                    Ok(mut s) => {
+                        s.polling_rate_hz = hz;
+                        Response::ok()
+                    }
+                    Err(_) => Response::error("IPC-состояние недоступно"),
+                }
+            }
             Request::SetOutputMute { muted } => match self.state.lock() {
                 Ok(mut s) => {
                     s.output_mute_until_ms = if muted {
@@ -628,11 +981,13 @@ impl IpcServer {
     /// Активный профиль демона: последний применённый (pending хранит его
     /// TOML и после горячей замены в сессии).
     fn current_profile(&self) -> Result<input_engine::profile::Profile, String> {
-        let pending = self
-            .state
-            .lock()
-            .ok()
-            .and_then(|s| s.pending_profile.clone());
+        let pending = match self.state.lock() {
+            Ok(s) => s.pending_profile.clone(),
+            Err(e) => {
+                tracing::error!(error = %e, "SharedState lock poisoned");
+                return Err("IPC-состояние недоступно".to_string());
+            }
+        };
         let pending = pending
             .ok_or_else(|| "профиль не применён: сначала примените профиль (apply)".to_string())?;
         let profile = input_engine::profile::Profile::from_toml(&pending.toml)
@@ -642,7 +997,13 @@ impl IpcServer {
     }
 
     pub fn status(&self) -> DaemonStatus {
-        let s = self.state.lock().ok();
+        let s = match self.state.lock() {
+            Ok(guard) => Some(guard),
+            Err(e) => {
+                tracing::error!(error = %e, "SharedState lock poisoned");
+                None
+            }
+        };
         DaemonStatus {
             protocol_version: flystation_ipc::PROTOCOL_VERSION,
             daemon_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -655,6 +1016,7 @@ impl IpcServer {
                 .map(|v| v.device_kind.clone())
                 .unwrap_or_default(),
             frames_hz: s.as_ref().map(|v| v.frames_hz).unwrap_or(0),
+            polling_rate_hz: s.as_ref().map(|v| v.polling_rate_hz).unwrap_or(0),
             latency_p50_us: s.as_ref().map(|v| v.latency_p50_us).unwrap_or(0),
             latency_p95_us: s.as_ref().map(|v| v.latency_p95_us).unwrap_or(0),
             latency_max_us: s.as_ref().map(|v| v.latency_max_us).unwrap_or(0),
@@ -717,10 +1079,45 @@ fn resolve_slot_path(dir: &std::path::Path, slot: usize) -> Option<PathBuf> {
     paths.get(slot - 1).cloned()
 }
 
+/// Атомарная запись файла: временный файл в том же каталоге → fsync →
+/// rename → fsync каталога. Падение посреди записи оставляет прежнее
+/// содержимое, а не обрезанный файл (аудит 2026-12-10).
+fn write_file_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "profile.toml".to_string());
+    let tmp = dir.join(format!(".{file_name}.tmp-{}", std::process::id()));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&tmp)?;
+        f.write_all(contents.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_result
+}
+
 /// Сохранить TOML профиля в каталог профилей. Если файл с таким именем
 /// профиля уже есть — перезаписывается он, иначе создаётся `<name>.toml`
 /// (в имени файла недопустимые символы заменяются на `-`).
+/// Запись атомарна и сериализована между IPC-потоками (аудит 2026-12-10).
 fn save_profile_toml(name: &str, toml: &str) -> std::io::Result<()> {
+    let _save_guard = match PROFILE_SAVE_LOCK.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
     let dir = profiles_dir();
     std::fs::create_dir_all(&dir)?;
     let mut target: Option<PathBuf> = None;
@@ -728,6 +1125,12 @@ fn save_profile_toml(name: &str, toml: &str) -> std::io::Result<()> {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+                continue;
+            }
+            if std::fs::metadata(&path)
+                .map(|m| m.len() > MAX_PROFILE_FILE_BYTES)
+                .unwrap_or(false)
+            {
                 continue;
             }
             if let Ok(text) = std::fs::read_to_string(&path) {
@@ -753,7 +1156,7 @@ fn save_profile_toml(name: &str, toml: &str) -> std::io::Result<()> {
             .collect();
         dir.join(format!("{stem}.toml"))
     });
-    std::fs::write(path, toml)
+    write_file_atomic(&path, toml)
 }
 
 /// Путь файла профиля по stem из ListProfiles. Stem приходит от
@@ -771,6 +1174,14 @@ fn profile_file_path(stem: &str) -> Option<PathBuf> {
 fn read_profile_toml(stem: &str) -> Result<(String, String), String> {
     let path =
         profile_file_path(stem).ok_or_else(|| format!("недопустимое имя профиля: {stem}"))?;
+    let meta = std::fs::metadata(&path)
+        .map_err(|e| format!("не удалось прочитать профиль {stem}: {e}"))?;
+    if meta.len() > MAX_PROFILE_FILE_BYTES {
+        return Err(format!(
+            "профиль {stem} слишком большой ({} байт, лимит {MAX_PROFILE_FILE_BYTES})",
+            meta.len()
+        ));
+    }
     let toml = std::fs::read_to_string(&path)
         .map_err(|e| format!("не удалось прочитать профиль {stem}: {e}"))?;
     let profile = input_engine::profile::Profile::from_toml(&toml)
@@ -802,6 +1213,12 @@ fn list_profiles() -> std::io::Result<Vec<flystation_ipc::ProfileSummary>> {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         if path.extension().and_then(|e| e.to_str()) == Some("toml") {
+            if std::fs::metadata(&path)
+                .map(|m| m.len() > MAX_PROFILE_FILE_BYTES)
+                .unwrap_or(false)
+            {
+                continue;
+            }
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                 let (name, device) = std::fs::read_to_string(&path)
                     .ok()
@@ -872,14 +1289,52 @@ mod tests {
         let (writer, reader) = UnixStream::pair().unwrap();
         let mut writer = writer;
         let mut reader = BufReader::new(reader);
+        let deadline = || Instant::now() + Duration::from_secs(5);
         writer.write_all(b"{\"type\":\"ping\"}\n").unwrap();
         assert_eq!(
-            read_line_capped(&mut reader, 1024).unwrap().unwrap(),
+            read_line_capped(&mut reader, 1024, deadline())
+                .unwrap()
+                .unwrap(),
             "{\"type\":\"ping\"}"
         );
         // Строка без newline длиннее лимита — ошибка, не рост буфера.
         writer.write_all(&vec![b'x'; 2048]).unwrap();
-        assert!(read_line_capped(&mut reader, 1024).is_err());
+        assert!(read_line_capped(&mut reader, 1024, deadline()).is_err());
+        // Общий дедлайн в прошлом — TimedOut даже при готовых данных.
+        writer.write_all(b"late\n").unwrap();
+        let err = read_line_capped(&mut reader, 1024, Instant::now()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn device_op_ttl_expires_stale_queue() {
+        let now = Instant::now();
+        assert!(!device_op_expired(None, now));
+        assert!(!device_op_expired(Some(now), now));
+        assert!(!device_op_expired(
+            Some(now - DEVICE_OP_TTL + Duration::from_secs(1)),
+            now
+        ));
+        assert!(device_op_expired(
+            Some(now - DEVICE_OP_TTL - Duration::from_secs(1)),
+            now
+        ));
+    }
+
+    #[test]
+    fn write_file_atomic_replaces_and_leaves_no_tmp() {
+        let dir = tmp_base("atomic");
+        let path = dir.join("profiles").join("p.toml");
+        write_file_atomic(&path, "first").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+        write_file_atomic(&path, "second-content").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second-content");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.join("profiles"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(leftovers.len(), 1, "tmp-файлов остаться не должно");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -909,5 +1364,56 @@ mod tests {
         assert!(!mute_active(None, 1000));
         assert!(mute_active(Some(11_000), 10_999));
         assert!(!mute_active(Some(11_000), 11_000));
+    }
+
+    fn state_with_device_type(device_type: Option<u16>) -> SharedState {
+        let mut s = SharedState {
+            device_connected: true,
+            device_kind: "flydigi-v1".to_string(),
+            ..SharedState::default()
+        };
+        s.device_info = device_type.map(|t| DeviceInfo {
+            device_type: t,
+            firmware: 0,
+            battery: 0,
+            cpu: 0,
+            connection: 0,
+            sensor: 0,
+            mac: [0; 4],
+        });
+        s
+    }
+
+    #[test]
+    fn config_write_gate_blocks_new_models_and_unknown_model() {
+        // Vader 4 Pro и неизвестные V1-устройства: запись разрешена
+        // (прежнее поведение).
+        assert!(device_op_write_gate_error(&state_with_device_type(Some(85))).is_none());
+        assert!(device_op_write_gate_error(&state_with_device_type(Some(105))).is_none());
+        assert!(device_op_write_gate_error(&state_with_device_type(Some(28))).is_none());
+        // Apex 4 и Vader 3 Pro: раскладка конфига не проверена — только чтение.
+        for t in [84u16, 80, 81] {
+            let s = state_with_device_type(Some(t));
+            assert!(
+                device_op_write_gate_error(&s).is_some(),
+                "device_type={t} должен блокировать запись"
+            );
+            assert!(
+                device_op_gate_error(&s).is_none(),
+                "device_type={t}: чтение должно оставаться доступным"
+            );
+        }
+        // Пока ответа device info нет, запись запрещена (модель не угадываем).
+        let s = state_with_device_type(None);
+        assert!(device_op_write_gate_error(&s).is_some());
+        assert!(device_op_gate_error(&s).is_none());
+        // Не-V1 и отключённое устройство блокируются уже общим гейтом.
+        let mut x = state_with_device_type(Some(85));
+        x.device_kind = "xinput".to_string();
+        assert!(device_op_write_gate_error(&x).is_some());
+        assert!(device_op_gate_error(&x).is_some());
+        let mut off = state_with_device_type(Some(85));
+        off.device_connected = false;
+        assert!(device_op_write_gate_error(&off).is_some());
     }
 }

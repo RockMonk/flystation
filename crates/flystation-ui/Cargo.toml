@@ -9,4 +9,7 @@ flystation-ipc.workspace = true
 iced.workspace = true
 input-engine.workspace = true
 vdev.workspace = true
-tokio = { version = "1", features = ["rt", "time"] }
+tokio.workspace = true
+
+[lints]
+workspace = true

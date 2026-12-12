@@ -1,11 +1,11 @@
 //! Протокольный слой Flydigi (кроссплатформенный).
 //!
 //! Не содержит ОС-зависимостей: HID-доступ через `hidapi` (Linux/macOS/Windows).
-//! Точка расширения на новые геймпады — [`driver::DeviceDriver`] + реестр.
+//! Поддерживаемые протоколы — отдельные модули ([`v1`], [`switch`], [`xinput`]);
+//! новый пад добавляется модулем протокола и сессией демона, без общего реестра.
 
 pub mod config;
 pub mod discovery;
-pub mod driver;
 pub mod error;
 pub mod state;
 pub mod switch;

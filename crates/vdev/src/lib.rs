@@ -15,16 +15,6 @@ pub enum PadModel {
     SwitchPro,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Axis {
-    LeftX,
-    LeftY,
-    RightX,
-    RightY,
-    LeftTrigger,
-    RightTrigger,
-}
-
 // HID-дескрипторы и маппинг осей/кнопок для моделей кроме Xbox360
 // появятся вместе с их uhid-бэкендами; до тех пор create_pad для них
 // возвращает ошибку (см. PadModel).

@@ -312,6 +312,7 @@ fn sector_value_picker<'a>(
     let value = sector_target_value(&sector.target);
     match sector_target_kind(&sector.target) {
         SectorTargetKind::Key => text_input("KEY_A", value)
+            .style(theme::text_input_style)
             .on_input(move |s| RadialMessage::SectorTargetValueChanged(idx, j, s))
             .width(Length::Fixed(110.0))
             .into(),
@@ -351,6 +352,7 @@ fn menu_editor<'a>(
         row![
             text("Имя:"),
             text_input("radial-name", &menu.name)
+                .style(theme::text_input_style)
                 .on_input(move |s| RadialMessage::NameChanged(idx, s)),
         ]
         .spacing(8),
@@ -365,6 +367,7 @@ fn menu_editor<'a>(
         let r = row![
             text(format!("{}. {}", j + 1, sector_position_label(j, count))).size(12),
             text_input("подпись", &sector.label)
+                .style(theme::text_input_style)
                 .on_input(move |s| RadialMessage::SectorLabelChanged(idx, j, s))
                 .width(Length::Fixed(120.0)),
             pick_list(

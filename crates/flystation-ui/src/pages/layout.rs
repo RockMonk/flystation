@@ -265,6 +265,8 @@ pub enum LayoutMessage {
     CancelKeyCapture,
     KeyCaptured(String),
     TurboRateChanged(f32),
+    /// Отпускание слайдера: коммит transient-серии одним шагом undo.
+    SliderReleased,
     ActivatorKind(ActivatorKind),
     ActivatorWindow(f32),
     ActivatorLong(f32),
@@ -280,6 +282,19 @@ pub enum LayoutMessage {
     ChordTargetChanged(usize, String),
     AddChordTarget,
     DeleteChordTarget(usize),
+    /// Дополнительные привязки активаторов кнопки (несколько на кнопку).
+    AddActivatorBinding,
+    DeleteActivatorBinding(usize),
+    BindingActivatorKind(usize, ActivatorKind),
+    BindingWindow(usize, f32),
+    BindingLong(usize, f32),
+    BindingActionKind(usize, ActionKindChoice),
+    BindingTargetChanged(usize, String),
+    BindingTurboRateChanged(usize, f32),
+    BindingChordTargetKindChanged(usize, usize, ChordTargetKind),
+    BindingChordTargetChanged(usize, usize, String),
+    BindingAddChordTarget(usize),
+    BindingDeleteChordTarget(usize, usize),
     /// Ручной ввод числа (turbo/активаторы): клик по числу открывает
     /// поле, Enter применяет.
     NumberEditStarted(NumberTarget),
@@ -549,17 +564,27 @@ pub fn layer_strip<'a>(
     let mut layers_row = row![text("Слой").size(13).style(theme::muted_style)]
         .spacing(6)
         .align_y(iced::Alignment::Center);
-    for l in &profile.layers {
-        layers_row = layers_row.push(chip(
-            l.name.clone(),
-            l.name == layer_name,
-            LayoutMessage::SelectLayer(l.name.clone()),
-        ));
+    for (i, l) in profile.layers.iter().enumerate() {
+        // Цветовая точка слоя (редизайн: Base — циан, Shift 1–4 —
+        // палитра theme::layer_color) слева от чипа слоя.
+        layers_row = layers_row.push(
+            row![
+                icon::dot(theme::layer_color(i), 8.0),
+                chip(
+                    l.name.clone(),
+                    l.name == layer_name,
+                    LayoutMessage::SelectLayer(l.name.clone()),
+                ),
+            ]
+            .spacing(4)
+            .align_y(iced::Alignment::Center),
+        );
     }
     let is_first = profile.layers.first().map(|l| l.name.as_str()) == Some(layer_name);
     let mut strip = column![layers_row.wrap()].spacing(6);
     let mut manage = row![
         text_input("имя нового слоя", new_layer_name)
+            .style(theme::text_input_style)
             .on_input(LayoutMessage::NewLayerNameChanged)
             .width(Length::Fixed(160.0)),
         button(text("Создать слой").size(13))
@@ -595,6 +620,348 @@ fn nf<'a>(
         LayoutMessage::NumberTextChanged,
         LayoutMessage::NumberSubmitted,
     )
+}
+
+/// Одна цель Комбо привязки активатора: тип + цель + удаление.
+fn binding_chord_target_row<'a>(
+    bi: usize,
+    i: usize,
+    mapping: &'a str,
+    device_kind: &str,
+) -> Element<'a, LayoutMessage> {
+    let kind = ChordTargetKind::from_mapping(mapping);
+    let code = input_engine::profile::parse_target(mapping)
+        .map(|(_, c)| c)
+        .unwrap_or(mapping);
+    let kind_picker = pick_list(
+        vec![
+            ChordTargetKind::Key,
+            ChordTargetKind::Button,
+            ChordTargetKind::Mouse,
+        ],
+        Some(kind),
+        move |k| LayoutMessage::BindingChordTargetKindChanged(bi, i, k),
+    );
+    let target_picker: Element<'a, LayoutMessage> = match kind {
+        ChordTargetKind::Key => {
+            let choices = key_choices(code);
+            let current = choices.iter().find(|c| c.value == code).cloned();
+            pick_list(choices, current, move |c| {
+                LayoutMessage::BindingChordTargetChanged(bi, i, c.value)
+            })
+            .into()
+        }
+        ChordTargetKind::Button => {
+            let options = options_with_current(button_names_for_kind(device_kind), code);
+            pick_list(options, Some(code.to_string()), move |v| {
+                LayoutMessage::BindingChordTargetChanged(bi, i, v)
+            })
+            .into()
+        }
+        ChordTargetKind::Mouse => {
+            let choices = mouse_choices(code);
+            let current = choices.iter().find(|c| c.value == code).cloned();
+            row![
+                icon::mouse(icon::MousePart::from_code(code), 26.0),
+                pick_list(choices, current, move |c| {
+                    LayoutMessage::BindingChordTargetChanged(bi, i, c.value)
+                }),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center)
+            .into()
+        }
+    };
+    row![
+        kind_picker,
+        target_picker,
+        button(text("Удалить").size(12))
+            .style(theme::danger_style_button)
+            .padding([4, 10])
+            .on_press(LayoutMessage::BindingDeleteChordTarget(bi, i)),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center)
+    .wrap()
+    .into()
+}
+
+/// Редактор действия одной привязки активатора: тип действия
+/// (без None/Shift), его цель и частота Turbo.
+fn binding_action_editor<'a>(
+    profile: &'a Profile,
+    bi: usize,
+    action: &'a Action,
+    device_kind: &str,
+    number_edit: Option<&'a NumberEdit>,
+) -> Element<'a, LayoutMessage> {
+    let kind = ActionKindChoice::from_action(Some(action));
+    let mut kind_row = row![text("Действие").size(13).style(theme::muted_style)]
+        .spacing(6)
+        .align_y(iced::Alignment::Center);
+    for k in [
+        ActionKindChoice::Button,
+        ActionKindChoice::Key,
+        ActionKindChoice::MouseButton,
+        ActionKindChoice::Chord,
+        ActionKindChoice::Turbo,
+        ActionKindChoice::Toggle,
+        ActionKindChoice::Combo,
+        ActionKindChoice::Radial,
+        ActionKindChoice::GyroToggle,
+        ActionKindChoice::GyroOn,
+        ActionKindChoice::GyroOff,
+    ] {
+        kind_row = kind_row.push(chip(
+            k.label().to_string(),
+            kind == k,
+            LayoutMessage::BindingActionKind(bi, k),
+        ));
+    }
+    let mut col = column![
+        kind_row.wrap(),
+        text(format!("Текущее: {}", action_label(action)))
+            .size(13)
+            .style(theme::muted_style),
+    ]
+    .spacing(8);
+    let target = action_target(action);
+    match action {
+        Action::Button { .. } | Action::Turbo { .. } | Action::Toggle { .. } => {
+            let options = options_with_current(
+                button_names_for_kind(device_kind),
+                short_button_name(&target),
+            );
+            col = col.push(
+                row![
+                    text("Кнопка пада").size(13),
+                    pick_list(
+                        options,
+                        Some(short_button_name(&target).to_string()),
+                        move |v| { LayoutMessage::BindingTargetChanged(bi, v) }
+                    ),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            );
+        }
+        Action::Key { .. } => {
+            let choices = key_choices(&target);
+            let current = choices.iter().find(|c| c.value == target).cloned();
+            col = col.push(
+                row![
+                    text("Клавиша").size(13),
+                    pick_list(choices, current, move |c| {
+                        LayoutMessage::BindingTargetChanged(bi, c.value)
+                    }),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            );
+        }
+        Action::MouseButton { .. } => {
+            let choices = mouse_choices(&target);
+            let current = choices.iter().find(|c| c.value == target).cloned();
+            col = col.push(
+                row![
+                    text("Кнопка мыши").size(13),
+                    icon::mouse(icon::MousePart::from_code(&target), 26.0),
+                    pick_list(choices, current, move |c| {
+                        LayoutMessage::BindingTargetChanged(bi, c.value)
+                    }),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            );
+        }
+        Action::Combo { .. } => {
+            let options = options_with_current(
+                profile.combos.iter().map(|c| c.name.clone()).collect(),
+                &target,
+            );
+            col = col.push(
+                row![
+                    text("Макрос").size(13),
+                    pick_list(options, Some(target.clone()), move |v| {
+                        LayoutMessage::BindingTargetChanged(bi, v)
+                    }),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            );
+        }
+        Action::Radial { .. } => {
+            let options = options_with_current(
+                profile
+                    .radial_menus
+                    .iter()
+                    .map(|m| m.name.clone())
+                    .collect(),
+                &target,
+            );
+            col = col.push(
+                row![
+                    text("Radial-меню").size(13),
+                    pick_list(options, Some(target.clone()), move |v| {
+                        LayoutMessage::BindingTargetChanged(bi, v)
+                    }),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            );
+        }
+        Action::GyroToggle | Action::GyroOn | Action::GyroOff => {
+            col = col.push(
+                text("Действие гироскопа без цели: срабатывает по активатору привязки.")
+                    .size(12)
+                    .style(theme::muted_style),
+            );
+        }
+        Action::Chord { targets } => {
+            col = col.push(
+                text("Комбо — одновременное нажатие целей по активатору привязки.")
+                    .size(12)
+                    .style(theme::muted_style),
+            );
+            for (i, t) in targets.iter().enumerate() {
+                col = col.push(binding_chord_target_row(bi, i, t, device_kind));
+            }
+            let mut add = button(text("Добавить цель").size(13))
+                .style(theme::secondary_style)
+                .padding([5, 12]);
+            if targets.len() < input_engine::profile::MAX_CHORD_TARGETS {
+                add = add.on_press(LayoutMessage::BindingAddChordTarget(bi));
+            }
+            col = col.push(add);
+        }
+        Action::Shift { .. } => {
+            col = col.push(
+                text("Shift в привязке активатора не поддерживается.")
+                    .size(12)
+                    .style(theme::muted_style),
+            );
+        }
+    }
+    if let Action::Turbo { rate_hz, .. } = action {
+        col = col.push(
+            row![
+                text(format!("Частота: {rate_hz} Гц")).size(13),
+                slider(1.0..=50.0, *rate_hz as f32, move |v| {
+                    LayoutMessage::BindingTurboRateChanged(bi, v)
+                })
+                .style(theme::slider_style)
+                .step(1.0_f32)
+                .on_release(LayoutMessage::SliderReleased),
+                nf(
+                    NumberTarget::BindingTurboRate(bi),
+                    format!("{rate_hz}"),
+                    number_edit,
+                ),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    col.into()
+}
+
+/// Одна дополнительная привязка активатора: вид активатора,
+/// его параметры и редактор действия.
+fn binding_editor<'a>(
+    profile: &'a Profile,
+    bi: usize,
+    binding: &'a input_engine::profile::ActivatorBinding,
+    device_kind: &str,
+    number_edit: Option<&'a NumberEdit>,
+) -> Element<'a, LayoutMessage> {
+    let mut kind_row = row![].spacing(6);
+    for k in [
+        ActivatorKind::Single,
+        ActivatorKind::Double,
+        ActivatorKind::Triple,
+        ActivatorKind::Long,
+        ActivatorKind::Release,
+    ] {
+        kind_row = kind_row.push(chip(
+            activator_label(k).to_string(),
+            binding.kind == k,
+            LayoutMessage::BindingActivatorKind(bi, k),
+        ));
+    }
+    let mut col = column![
+        row![
+            text(format!(
+                "{}: {}",
+                activator_label(binding.kind),
+                action_label(&binding.action)
+            ))
+            .size(13),
+            button(text("Удалить привязку").size(12))
+                .style(theme::danger_style_button)
+                .padding([4, 10])
+                .on_press(LayoutMessage::DeleteActivatorBinding(bi)),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center)
+        .wrap(),
+        kind_row.wrap(),
+    ]
+    .spacing(8);
+    if matches!(
+        binding.kind,
+        ActivatorKind::Single | ActivatorKind::Double | ActivatorKind::Triple
+    ) {
+        col = col.push(
+            row![
+                text(format!("Окно: {} мс", binding.window_ms)).size(13),
+                slider(50.0..=5000.0, binding.window_ms as f32, move |v| {
+                    LayoutMessage::BindingWindow(bi, v)
+                })
+                .style(theme::slider_style)
+                .step(50.0_f32)
+                .on_release(LayoutMessage::SliderReleased),
+                nf(
+                    NumberTarget::BindingWindow(bi),
+                    format!("{}", binding.window_ms),
+                    number_edit,
+                ),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    if binding.kind == ActivatorKind::Long {
+        col = col.push(
+            row![
+                text(format!("Порог: {} мс", binding.long_ms)).size(13),
+                slider(100.0..=10000.0, binding.long_ms as f32, move |v| {
+                    LayoutMessage::BindingLong(bi, v)
+                })
+                .style(theme::slider_style)
+                .step(100.0_f32)
+                .on_release(LayoutMessage::SliderReleased),
+                nf(
+                    NumberTarget::BindingLong(bi),
+                    format!("{}", binding.long_ms),
+                    number_edit,
+                ),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    col = col.push(binding_action_editor(
+        profile,
+        bi,
+        &binding.action,
+        device_kind,
+        number_edit,
+    ));
+    container(col)
+        .style(theme::card_style)
+        .padding(10)
+        .width(Length::Fill)
+        .into()
 }
 
 /// Инспектор кнопки: действие и цель по умолчанию, активаторы —
@@ -794,7 +1161,9 @@ pub fn button_inspector<'a>(
                 row![
                     text(format!("Частота: {rate_hz} Гц")).size(13),
                     slider(1.0..=50.0, *rate_hz as f32, LayoutMessage::TurboRateChanged)
-                        .step(1.0_f32),
+                        .style(theme::slider_style)
+                        .step(1.0_f32)
+                        .on_release(LayoutMessage::SliderReleased),
                     nf(NumberTarget::TurboRate, format!("{rate_hz}"), number_edit),
                 ]
                 .spacing(8)
@@ -858,7 +1227,14 @@ pub fn button_inspector<'a>(
                 LayoutMessage::ActivatorKind(k),
             ));
         }
-        let mut adv = column![act_row.wrap()].spacing(8);
+        let mut adv = column![
+            text("Активатор основного действия").size(13),
+            act_row.wrap(),
+            text("Start — основное действие при нажатии; другой вид — основное действие срабатывает только по этому активатору.                   Ниже можно добавить ещё привязок на эту же кнопку, каждую со своим действием.")
+                .size(12)
+                .style(theme::muted_style),
+        ]
+        .spacing(8);
         if cfg.kind == ActivatorKind::Single {
             adv = adv.push(
                 text("Single срабатывает после истечения окна: при отпускании + window_ms")
@@ -878,7 +1254,9 @@ pub fn button_inspector<'a>(
                         cfg.window_ms as f32,
                         LayoutMessage::ActivatorWindow
                     )
-                    .step(50.0_f32),
+                    .style(theme::slider_style)
+                    .step(50.0_f32)
+                    .on_release(LayoutMessage::SliderReleased),
                     nf(
                         NumberTarget::ActivatorWindow,
                         format!("{}", cfg.window_ms),
@@ -898,7 +1276,9 @@ pub fn button_inspector<'a>(
                         cfg.long_ms as f32,
                         LayoutMessage::ActivatorLong
                     )
-                    .step(100.0_f32),
+                    .style(theme::slider_style)
+                    .step(100.0_f32)
+                    .on_release(LayoutMessage::SliderReleased),
                     nf(
                         NumberTarget::ActivatorLong,
                         format!("{}", cfg.long_ms),
@@ -917,6 +1297,35 @@ pub fn button_inspector<'a>(
                     .on_press(LayoutMessage::ClearActivator),
             );
         }
+        // Дополнительные привязки: несколько активаторов на одну кнопку.
+        let mut bindings_col = column![
+            text("Дополнительные действия по активаторам").size(13),
+            text("Каждая привязка — свой вид активатора и своё действие. Один вид активатора на кнопку занят только одной привязкой (включая основное действие выше).")
+                .size(12)
+                .style(theme::muted_style),
+        ]
+        .spacing(8);
+        for (bi, binding) in layer
+            .activator_bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.button == name)
+        {
+            bindings_col = bindings_col.push(binding_editor(
+                profile,
+                bi,
+                binding,
+                device_kind,
+                number_edit,
+            ));
+        }
+        bindings_col = bindings_col.push(
+            button(text("Добавить активатор").size(13))
+                .style(theme::secondary_style)
+                .padding([5, 12])
+                .on_press(LayoutMessage::AddActivatorBinding),
+        );
+        adv = adv.push(bindings_col);
         col = col.push(
             container(adv)
                 .style(theme::card_style)
@@ -928,11 +1337,14 @@ pub fn button_inspector<'a>(
 }
 
 /// Список биндов слоя с поиском, предупреждениями и пресетами.
+/// `hidden_buttons` — источники, отсутствующие на входном устройстве
+/// (способности подключённого геймпада, напр. C/Z у Apex 4): они не
+/// показываются, чтобы нельзя было назначить несуществующую кнопку.
 pub fn bindings_list<'a>(
     profile: &'a Profile,
     layer_name: &str,
     search: &'a str,
-    device_kind: &str,
+    hidden_buttons: &[&str],
 ) -> Element<'a, LayoutMessage> {
     let layer = profile
         .layers
@@ -940,15 +1352,14 @@ pub fn bindings_list<'a>(
         .find(|l| l.name == layer_name)
         .or(profile.layers.first());
     let mut col = column![text_input("поиск: кнопка или цель (Ctrl+K)", search)
+        .style(theme::text_input_style)
         .id(iced::widget::text_input::Id::new("layout-search"))
         .on_input(LayoutMessage::SearchChanged),]
     .spacing(8);
     let query = search.to_lowercase();
     if let Some(layer) = layer {
         for (name, _) in ALL_BUTTONS {
-            if (device_kind == "xinput" && is_xinput_hidden(name))
-                || (device_kind == "switch-pro" && is_switch_hidden(name))
-            {
+            if hidden_buttons.contains(&name) {
                 continue;
             }
             let label = layer
@@ -979,6 +1390,18 @@ pub fn bindings_list<'a>(
                             .style(theme::muted_style),
                     );
                 }
+            }
+            let binding_count = layer
+                .activator_bindings
+                .iter()
+                .filter(|b| b.button == name)
+                .count();
+            if binding_count > 0 {
+                r = r.push(
+                    text(format!("+{binding_count} активатор(ов)"))
+                        .size(12)
+                        .style(theme::muted_style),
+                );
             }
             col = col.push(r);
         }

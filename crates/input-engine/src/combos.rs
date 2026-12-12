@@ -32,7 +32,7 @@ impl Side {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ComboStep {
     PressButton {
         code: String,
@@ -121,6 +121,7 @@ fn default_repeat() -> u32 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Combo {
     pub name: String,
     pub steps: Vec<ComboStep>,
@@ -239,7 +240,7 @@ impl ComboPlayer {
         }
         while self.running {
             if self.index >= self.combo.steps.len() {
-                self.completed_loops += 1;
+                self.completed_loops = self.completed_loops.saturating_add(1);
                 if self.combo.repeat != 0 && self.completed_loops >= self.combo.repeat {
                     self.running = false;
                     break;
@@ -280,7 +281,7 @@ impl ComboPlayer {
                 }),
                 ComboStep::Pause { ms } => {
                     if *ms > 0 {
-                        self.wait_until = Some(now_ms + *ms);
+                        self.wait_until = Some(now_ms.saturating_add(*ms));
                         break;
                     }
                 }
@@ -299,7 +300,7 @@ impl ComboPlayer {
                         duration_ms: *duration_ms,
                     });
                     if *duration_ms > 0 {
-                        self.wait_until = Some(now_ms + *duration_ms);
+                        self.wait_until = Some(now_ms.saturating_add(*duration_ms));
                         break;
                     }
                 }

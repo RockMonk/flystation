@@ -84,31 +84,65 @@ pub struct DeviceOpRunner {
     write_blob: Vec<u8>,
     backup_dir: PathBuf,
     result: Option<Result<String, String>>,
+    /// Журнал намерения записан (backup на диске до первой записи в
+    /// устройство): падение посреди записи восстанавливается следующей
+    /// сессией откатом из журнала (аудит 2026-12-10, этап 2).
+    journal_written: bool,
+    backup_path_str: Option<String>,
+    /// Последний прочитанный блоб (кэш для GetDeviceBlob).
+    last_blob: Vec<u8>,
 }
 
 impl DeviceOpRunner {
     pub fn new(op: DeviceConfigOp, now: Instant) -> Self {
-        let led = !matches!(op, DeviceConfigOp::ReadDevice);
-        let phase = if matches!(op, DeviceConfigOp::ReadLed | DeviceConfigOp::ReadDevice) {
-            Phase::ReadInfo
-        } else {
-            Phase::ReadBackup
+        let led = op.is_led();
+        // Аварийный откат (Rollback*): бэкап уже на руках — сразу запись.
+        let (phase, backup, journal_written) = match &op {
+            DeviceConfigOp::RollbackLed { backup }
+            | DeviceConfigOp::RollbackDeviceConfig { backup } => {
+                (Phase::WriteNew, backup.clone(), true)
+            }
+            DeviceConfigOp::ReadLed | DeviceConfigOp::ReadDevice => {
+                (Phase::ReadInfo, Vec::new(), false)
+            }
+            _ => (Phase::ReadBackup, Vec::new(), false),
         };
+        let is_rollback = phase == Phase::WriteNew;
         Self {
+            reader: ConfigReader::new(led),
+            write_blob: if is_rollback {
+                backup.clone()
+            } else {
+                Vec::new()
+            },
+            new_blob: if is_rollback {
+                backup.clone()
+            } else {
+                Vec::new()
+            },
             op,
             led,
             phase,
+            backup,
+            journal_written,
+            backup_path_str: None,
+            last_blob: Vec::new(),
             stage: Stage::Drain,
             deadline: now + DRAIN,
             attempt: 0,
-            reader: ConfigReader::new(led),
             session: None,
             acked: false,
-            backup: Vec::new(),
-            new_blob: Vec::new(),
-            write_blob: Vec::new(),
             backup_dir: default_backup_dir(),
             result: None,
+        }
+    }
+
+    /// Последний прочитанный блоб (для кэша GetDeviceBlob в демоне).
+    pub fn read_blob(&self) -> Option<&[u8]> {
+        if self.last_blob.is_empty() {
+            None
+        } else {
+            Some(&self.last_blob)
         }
     }
 
@@ -146,7 +180,24 @@ impl DeviceOpRunner {
 
     /// Шаг операции: отправить пакет/запрос, проверить дедлайны.
     /// Some(result) — операция завершена (успех-сводка или ошибка).
+    /// На терминале с подтверждённым итогом журнал намерения очищается;
+    /// при неподтверждённом откате журнал остаётся для следующей сессии.
     pub fn tick(&mut self, io: &mut impl ConfigIo, now: Instant) -> Option<Result<String, String>> {
+        let result = self.tick_inner(io, now);
+        if let Some(res) = &result {
+            let verified_rollback = matches!(res, Err(e) if e.contains("проверенный откат"));
+            if res.is_ok() || verified_rollback {
+                self.clear_journal();
+            }
+        }
+        result
+    }
+
+    fn tick_inner(
+        &mut self,
+        io: &mut impl ConfigIo,
+        now: Instant,
+    ) -> Option<Result<String, String>> {
         if self.result.is_some() {
             return self.result.take();
         }
@@ -175,8 +226,20 @@ impl DeviceOpRunner {
                     if self.attempt >= MAX_READ_ATTEMPTS {
                         let msg = "устройство не прислало все пакеты конфига за 3 попытки";
                         match self.phase {
+                            // Аудит 2026-12-10: несобранный read-back после
+                            // записи раньше завершался ошибкой без отката —
+                            // в устройстве оставался новый/частичный блоб.
+                            // Теперь read-back-таймаут — тоже повод для отката.
                             Phase::ReadBack => {
-                                self.fail(format!("LED записан, но read-back не удался: {msg}"))
+                                tracing::warn!(
+                                    "read-back после записи не собрался за {MAX_READ_ATTEMPTS} попытки, откат к бэкапу"
+                                );
+                                self.write_blob = self.backup.clone();
+                                self.phase = Phase::RollbackWrite;
+                                self.session = None;
+                                self.attempt = 0;
+                                self.stage = Stage::Drain;
+                                self.deadline = now + DRAIN;
                             }
                             Phase::RollbackRead => {
                                 self.fail(format!("откат не подтверждён чтением: {msg}"))
@@ -253,7 +316,15 @@ impl DeviceOpRunner {
 
     fn begin_or_resume_write(&mut self, io: &mut impl ConfigIo, now: Instant) {
         if self.session.is_none() {
-            self.session = Some(ConfigWriteSession::new(&self.write_blob, 0, self.led));
+            match ConfigWriteSession::try_new(&self.write_blob, 0, self.led) {
+                Ok(session) => {
+                    self.session = Some(session);
+                }
+                Err(e) => {
+                    self.fail(format!("конфиг не помещается в протокол записи: {e}"));
+                    return;
+                }
+            }
         }
         self.acked = false;
         self.send_current_packet(io, now);
@@ -292,6 +363,7 @@ impl DeviceOpRunner {
     }
 
     fn on_read_done(&mut self, blob: Vec<u8>, now: Instant) {
+        self.last_blob = blob.clone();
         match self.phase {
             Phase::ReadInfo => {
                 let summary = if self.led {
@@ -304,6 +376,11 @@ impl DeviceOpRunner {
             Phase::ReadBackup => {
                 self.backup = blob;
                 let prepared = (|| -> Result<Vec<u8>, String> {
+                    match &self.op {
+                        DeviceConfigOp::SetLedBlob { blob } => return Ok(blob.clone()),
+                        DeviceConfigOp::SetDeviceConfig { blob } => return Ok(blob.clone()),
+                        _ => {}
+                    }
                     let mut cfg = parse_led_config(&self.backup)?;
                     match &self.op {
                         DeviceConfigOp::SetLedSteady { rgb, brightness } => {
@@ -323,12 +400,24 @@ impl DeviceOpRunner {
                             .and_then(|_| std::fs::write(&path, &self.backup))
                         {
                             self.fail(format!(
-                                "не удалось сохранить бэкап LED {}: {e}",
+                                "не удалось сохранить бэкап {}: {e}",
                                 path.display()
                             ));
                             return;
                         }
-                        tracing::info!(path = %path.display(), bytes = self.backup.len(), "бэкап LED перед записью");
+                        tracing::info!(path = %path.display(), bytes = self.backup.len(), "бэкап перед записью");
+                        // Журнал намерения ДО первой записи в устройство:
+                        // падение/отключение посреди записи восстановит
+                        // откат из этого бэкапа в следующей сессии.
+                        if let Err(e) = self.write_journal(&path) {
+                            self.fail(format!(
+                                "не удалось записать журнал операции {}: {e}; запись отменена",
+                                self.journal_path().display()
+                            ));
+                            return;
+                        }
+                        self.journal_written = true;
+                        self.backup_path_str = Some(path.display().to_string());
                         self.new_blob = new_blob.clone();
                         self.write_blob = new_blob;
                         self.phase = Phase::WriteNew;
@@ -337,15 +426,22 @@ impl DeviceOpRunner {
                         self.stage = Stage::Drain;
                         self.deadline = now + DRAIN;
                     }
-                    Err(e) => self.fail(format!("разбор LED-конфига не удался: {e}")),
+                    Err(e) => self.fail(format!("разбор конфига для записи не удался: {e}")),
                 }
             }
             Phase::ReadBack => {
                 if config_blobs_match(&self.new_blob, &blob) {
-                    self.result =
-                        Some(parse_led_config(&blob).map(|cfg| led_summary(&cfg, blob.len())));
+                    let summary = if self.led {
+                        parse_led_config(&blob).map(|cfg| led_summary(&cfg, blob.len()))
+                    } else {
+                        parse_config(&blob).map(|cfg| device_summary(&cfg))
+                    };
+                    self.result = Some(summary.map(|s| match &self.backup_path_str {
+                        Some(p) => format!("{s}\nбэкап: {p}"),
+                        None => s,
+                    }));
                 } else {
-                    tracing::warn!("read-back LED не совпал, откат к бэкапу");
+                    tracing::warn!("read-back не совпал с записанным, откат к бэкапу");
                     self.write_blob = self.backup.clone();
                     self.phase = Phase::RollbackWrite;
                     self.session = None;
@@ -355,17 +451,20 @@ impl DeviceOpRunner {
                 }
             }
             Phase::RollbackRead => {
-                if config_blobs_match(&self.backup, &blob) {
-                    tracing::info!("откат LED подтверждён read-back");
-                    self.fail(
-                        "read-back не совпал с записанным LED-блобом; выполнен проверенный откат к бэкапу"
-                            .to_string(),
-                    );
+                let kind = if self.led {
+                    "LED-блобом"
                 } else {
-                    self.fail(
-                        "read-back не совпал с записанным LED-блобом; откат не подтверждён: read-back после отката не совпал с бэкапом"
-                            .to_string(),
-                    );
+                    "конфигом"
+                };
+                if config_blobs_match(&self.backup, &blob) {
+                    tracing::info!("откат подтверждён read-back");
+                    self.fail(format!(
+                        "read-back не совпал с записанным {kind}; выполнен проверенный откат к бэкапу"
+                    ));
+                } else {
+                    self.fail(format!(
+                        "read-back не совпал с записанным {kind}; откат не подтверждён: read-back после отката не совпал с бэкапом"
+                    ));
                 }
             }
             _ => self.fail("внутренняя ошибка: неожиданная фаза чтения".into()),
@@ -400,8 +499,83 @@ impl DeviceOpRunner {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        self.backup_dir.join(format!("led-{stamp}.bin"))
+        let prefix = if self.led { "led" } else { "config" };
+        self.backup_dir.join(format!("{prefix}-{stamp}.bin"))
     }
+
+    fn journal_path(&self) -> PathBuf {
+        self.backup_dir.join(JOURNAL_FILE_NAME)
+    }
+
+    fn write_journal(&self, backup_path: &std::path::Path) -> std::io::Result<()> {
+        let text = format!(
+            "kind={}\nbackup_path={}\nbackup_len={}\n",
+            if self.led { "led" } else { "config" },
+            backup_path.display(),
+            self.backup.len()
+        );
+        std::fs::write(self.journal_path(), text)
+    }
+
+    fn clear_journal(&mut self) {
+        if self.journal_written {
+            let _ = std::fs::remove_file(self.journal_path());
+            self.journal_written = false;
+        }
+    }
+}
+
+/// Файл журнала намерения записи в каталоге бэкапов.
+pub const JOURNAL_FILE_NAME: &str = "pending-device-write.txt";
+
+/// Операция аварийного отката из журнала намерения в дальнейшей сессии.
+/// None — журнала нет или он битый (битый журнал удаляется с предупреждением,
+/// чтобы не зацикливаться на старте каждой сессии).
+pub fn recovery_op_from_journal(backup_dir: &std::path::Path) -> Option<DeviceConfigOp> {
+    let journal = backup_dir.join(JOURNAL_FILE_NAME);
+    let text = std::fs::read_to_string(&journal).ok()?;
+    let mut kind: Option<String> = None;
+    let mut backup_path: Option<PathBuf> = None;
+    let mut backup_len: Option<usize> = None;
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            match k.trim() {
+                "kind" => kind = Some(v.trim().to_string()),
+                "backup_path" => backup_path = Some(PathBuf::from(v.trim())),
+                "backup_len" => backup_len = v.trim().parse().ok(),
+                _ => {}
+            }
+        }
+    }
+    let invalid = |why: &str| {
+        tracing::warn!(
+            journal = %journal.display(),
+            "журнал незавершённой записи битый ({why}), удаляю"
+        );
+        let _ = std::fs::remove_file(&journal);
+        None
+    };
+    let (Some(kind), Some(path)) = (kind, backup_path) else {
+        return invalid("нет kind/backup_path");
+    };
+    let Ok(backup) = std::fs::read(&path) else {
+        return invalid("файл бэкапа не читается");
+    };
+    if let Some(len) = backup_len {
+        if backup.len() != len {
+            return invalid("длина бэкапа не совпадает с журналом");
+        }
+    }
+    match kind.as_str() {
+        "led" => Some(DeviceConfigOp::RollbackLed { backup }),
+        "config" => Some(DeviceConfigOp::RollbackDeviceConfig { backup }),
+        _ => invalid("неизвестный kind"),
+    }
+}
+
+/// Восстановление незавершённой записи из штатного каталога бэкапов.
+pub fn recovery_op() -> Option<DeviceConfigOp> {
+    recovery_op_from_journal(&default_backup_dir())
 }
 
 fn default_backup_dir() -> PathBuf {
@@ -471,7 +645,9 @@ pub fn device_summary(cfg: &flydigi_proto::config::DeviceConfig) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flydigi_proto::config::{serialize_led_write_blob, LED_BLOB_LEN};
+    use flydigi_proto::config::{
+        parse_config, serialize_config, serialize_led_write_blob, CONFIG_BLOB_LEN, LED_BLOB_LEN,
+    };
 
     #[derive(Default)]
     struct MockIo {
@@ -509,11 +685,15 @@ mod tests {
     }
 
     fn ack_packet(idx: u8) -> [u8; 32] {
+        ack_packet_for(idx, true)
+    }
+
+    fn ack_packet_for(idx: u8, led: bool) -> [u8; 32] {
         let mut p = [0u8; 32];
         p[0] = 0x04;
         p[1] = 0xFF;
         p[3] = idx;
-        p[15] = 231; // CMD_WRITE_LED_CONFIG
+        p[15] = if led { 231 } else { 234 }; // CMD_WRITE_LED/DEVICE_CONFIG
         p
     }
 
@@ -576,10 +756,14 @@ mod tests {
 
     /// Прокрутить запись блоба с ACK на каждый пакет.
     fn drive_write(io: &mut MockIo, r: &mut DeviceOpRunner, t: &mut Instant) {
+        drive_write_for(io, r, t, true)
+    }
+
+    fn drive_write_for(io: &mut MockIo, r: &mut DeviceOpRunner, t: &mut Instant, led: bool) {
         advance(io, r, t); // заголовок
         let mut idx: u8 = 255; // ACK заголовка
         loop {
-            r.feed(&ack_packet(idx));
+            r.feed(&ack_packet_for(idx, led));
             *t += Duration::from_millis(1);
             if r.tick(io, *t).is_some() {
                 panic!("запись не должна завершиться ошибкой");
@@ -708,6 +892,149 @@ mod tests {
         }
         // Read-back совпал — потерянный ACK не считается провалом.
         assert!(r.tick(&mut io, t).unwrap().is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn readback_timeout_rolls_back_to_backup() {
+        // Аудит 2026-12-10: несобранный read-back раньше завершался
+        // ошибкой без отката — в устройстве оставался новый блоб.
+        let dir = tmp_dir("rbtimeout");
+        let now = Instant::now();
+        let mut r = DeviceOpRunner::new(
+            DeviceConfigOp::SetLedSteady {
+                rgb: [255, 0, 0],
+                brightness: Some(100),
+            },
+            now,
+        )
+        .with_backup_dir(dir.clone());
+        let mut io = MockIo::default();
+        let mut t = now;
+        advance(&mut io, &mut r, &mut t);
+        let backup_blob = steady_blob([0, 0, 255]);
+        for p in read_packets(&backup_blob, true) {
+            r.feed(&p);
+        }
+        r.tick(&mut io, t);
+        drive_write(&mut io, &mut r, &mut t);
+        assert_eq!(r.phase, Phase::ReadBack);
+        // Read-back не приходит: 3 попытки с таймаутом.
+        advance(&mut io, &mut r, &mut t);
+        for attempt in 0..3 {
+            t += READ_TIMEOUT + Duration::from_millis(1);
+            let res = r.tick(&mut io, t);
+            if attempt < 2 {
+                assert!(res.is_none());
+                t += SETTLE;
+                advance(&mut io, &mut r, &mut t);
+            } else {
+                assert!(res.is_none(), "терминальной ошибки нет — идёт откат");
+            }
+        }
+        assert_eq!(r.phase, Phase::RollbackWrite);
+        // Откат записью бэкапа + подтверждение.
+        drive_write(&mut io, &mut r, &mut t);
+        assert_eq!(r.phase, Phase::RollbackRead);
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&backup_blob, true) {
+            r.feed(&p);
+        }
+        let err = r.tick(&mut io, t).unwrap().unwrap_err();
+        assert!(err.contains("проверенный откат"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn journal_recovers_interrupted_write() {
+        // Аудит 2026-12-10: падение посреди записи раньше теряло бэкап.
+        // Журнал пишется до первой записи; следующая сессия откатывает.
+        let dir = tmp_dir("journal");
+        let now = Instant::now();
+        let backup_blob = steady_blob([0, 0, 255]);
+        {
+            let mut r = DeviceOpRunner::new(
+                DeviceConfigOp::SetLedSteady {
+                    rgb: [255, 0, 0],
+                    brightness: Some(100),
+                },
+                now,
+            )
+            .with_backup_dir(dir.clone());
+            let mut io = MockIo::default();
+            let mut t = now;
+            advance(&mut io, &mut r, &mut t);
+            for p in read_packets(&backup_blob, true) {
+                r.feed(&p);
+            }
+            assert!(r.tick(&mut io, t).is_none());
+            assert_eq!(r.phase, Phase::WriteNew);
+            let journal = std::fs::read_to_string(dir.join(JOURNAL_FILE_NAME)).unwrap();
+            assert!(journal.contains("kind=led"), "{journal}");
+            assert!(journal.contains("backup_path="), "{journal}");
+            // "Падение" — раннер просто бросаем здесь.
+        }
+        let op = recovery_op_from_journal(&dir).expect("операция отката из журнала");
+        let DeviceConfigOp::RollbackLed { backup } = op else {
+            panic!("ожидался RollbackLed, получено {op:?}");
+        };
+        assert!(config_blobs_match(&backup, &backup_blob));
+        // Recovery выполняет откат и чистит журнал по подтверждении.
+        let mut r = DeviceOpRunner::new(DeviceConfigOp::RollbackLed { backup }, Instant::now())
+            .with_backup_dir(dir.clone());
+        let mut io = MockIo::default();
+        let mut t = Instant::now();
+        drive_write(&mut io, &mut r, &mut t);
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&backup_blob, true) {
+            r.feed(&p);
+        }
+        let res = r.tick(&mut io, t).unwrap().unwrap();
+        assert!(res.contains("LED-конфиг"));
+        assert!(!dir.join(JOURNAL_FILE_NAME).exists(), "журнал очищен");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn set_device_config_full_cycle() {
+        // Сырая запись основного конфига через демона (этап 2): тот же
+        // safety-цикл, что у LED, но blob и сводка — device-сторона.
+        let dir = tmp_dir("devcycle");
+        let now = Instant::now();
+        let mut raw = vec![0u8; CONFIG_BLOB_LEN];
+        raw[0] = 1; // версия 1.x принимается parse_config (0.0 — нет)
+        let base_cfg = parse_config(&raw).unwrap();
+        let backup_blob = serialize_config(&base_cfg);
+        let mut new_cfg = base_cfg.clone();
+        new_cfg.left_curve.curve_type = 2;
+        let new_blob = serialize_config(&new_cfg);
+        let mut r = DeviceOpRunner::new(
+            DeviceConfigOp::SetDeviceConfig {
+                blob: new_blob.clone(),
+            },
+            now,
+        )
+        .with_backup_dir(dir.clone());
+        let mut io = MockIo::default();
+        let mut t = now;
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&backup_blob, false) {
+            r.feed(&p);
+        }
+        assert!(r.tick(&mut io, t).is_none());
+        assert_eq!(r.phase, Phase::WriteNew);
+        drive_write_for(&mut io, &mut r, &mut t, false);
+        assert_eq!(r.phase, Phase::ReadBack);
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&new_blob, false) {
+            r.feed(&p);
+        }
+        assert!(r
+            .tick(&mut io, t)
+            .unwrap()
+            .unwrap()
+            .contains("Основной конфиг"));
+        assert!(!dir.join(JOURNAL_FILE_NAME).exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

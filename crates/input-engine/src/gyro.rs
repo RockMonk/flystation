@@ -15,6 +15,7 @@ pub enum GyroTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FlickStickSettings {
     #[serde(default)]
     pub enabled: bool,
@@ -73,6 +74,7 @@ pub enum VirtualGyroSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VirtualGyroSettings {
     #[serde(default)]
     pub enabled: bool,
@@ -123,6 +125,7 @@ pub enum GyroActivationMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GyroSettings {
     #[serde(default)]
     pub enabled: bool,
@@ -215,6 +218,18 @@ impl GyroSettings {
     }
 }
 
+/// Санитайз одного входа gyro: не-finite → 0, конечный лимит ±5000 °/с
+/// (физически достижимые значения на порядок меньше; лимит нужен, чтобы
+/// `sx*sx` и counts не уходили в Inf на битом входе). Аудит 2026-12-10:
+/// один кадр NaN отравлял smoothed-состояние навсегда.
+fn sanitize_axis(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(-5000.0, 5000.0)
+    } else {
+        0.0
+    }
+}
+
 fn apply_deadzone(value: f32, deadzone: f32) -> f32 {
     let a = value.abs();
     if a <= deadzone {
@@ -272,8 +287,22 @@ impl GyroProcessor {
             return out;
         }
         let dt_s = dt_ms.clamp(0.0, 100.0) / 1000.0;
-        let pitch = apply_deadzone(gyro[0], settings.deadzone_dps);
-        let yaw = apply_deadzone(gyro[1], settings.deadzone_dps);
+        // Страховка от уже отравленного состояния (напр., кадр до санитайза):
+        // не-finite smoothed/remainder сбрасывается, а не живёт вечно.
+        if !self.smoothed_pitch.is_finite() {
+            self.smoothed_pitch = 0.0;
+        }
+        if !self.smoothed_yaw.is_finite() {
+            self.smoothed_yaw = 0.0;
+        }
+        if !self.remainder_x.is_finite() {
+            self.remainder_x = 0.0;
+        }
+        if !self.remainder_y.is_finite() {
+            self.remainder_y = 0.0;
+        }
+        let pitch = apply_deadzone(sanitize_axis(gyro[0]), settings.deadzone_dps);
+        let yaw = apply_deadzone(sanitize_axis(gyro[1]), settings.deadzone_dps);
         let alpha = 1.0 - settings.smoothing.clamp(0.0, 0.95);
         self.smoothed_pitch += (pitch - self.smoothed_pitch) * alpha;
         self.smoothed_yaw += (yaw - self.smoothed_yaw) * alpha;
@@ -294,8 +323,10 @@ impl GyroProcessor {
                 && now_ms >= self.flick_until_ms
             {
                 self.flick_dir = (sx / mag, sy / mag);
-                self.flick_until_ms = now_ms + settings.flick.duration_ms;
-                self.flick_cooldown_until_ms = self.flick_until_ms + settings.flick.cooldown_ms;
+                self.flick_until_ms = now_ms.saturating_add(settings.flick.duration_ms);
+                self.flick_cooldown_until_ms = self
+                    .flick_until_ms
+                    .saturating_add(settings.flick.cooldown_ms);
             }
             if now_ms < self.flick_until_ms {
                 let m = settings.flick.magnitude.clamp(0.0, 1.0) * 32767.0;
@@ -309,8 +340,12 @@ impl GyroProcessor {
         }
         match settings.target {
             GyroTarget::Mouse => {
+                // Не-finite counts (напр., sensitivity=Inf в ручном профиле)
+                // не должны отравлять remainder: такой кадр даёт 0 counts.
                 let counts_x = sx * dt_s * settings.sensitivity_x + self.remainder_x;
                 let counts_y = sy * dt_s * settings.sensitivity_y + self.remainder_y;
+                let counts_x = if counts_x.is_finite() { counts_x } else { 0.0 };
+                let counts_y = if counts_y.is_finite() { counts_y } else { 0.0 };
                 out.mouse_dx = counts_x.trunc() as i32;
                 out.mouse_dy = counts_y.trunc() as i32;
                 self.remainder_x = counts_x - out.mouse_dx as f32;
@@ -448,6 +483,27 @@ mod tests {
         assert_eq!(g[0], 0.0);
         let off = VirtualGyroSettings::default();
         assert_eq!(virtual_gyro(&off, 0, 0, 32767, 0), [0.0; 3]);
+    }
+
+    #[test]
+    fn nan_and_inf_frames_do_not_poison_processor() {
+        // Аудит 2026-12-10: кадр NaN отравлял smoothed навсегда, Inf давал
+        // dx=i32::MAX. После битого кадра валидный ввод обязан работать.
+        let s = mouse_settings();
+        let mut p = GyroProcessor::new();
+        let out = p.process(&s, [f32::NAN, f32::NAN, 0.0], 16.0, 0, true);
+        assert_eq!(out.mouse_dx, 0);
+        assert_eq!(out.mouse_dy, 0);
+        let out = p.process(&s, [0.0, f32::INFINITY, 0.0], 16.0, 16, true);
+        assert!(out.mouse_dx.abs() < 10_000);
+        // Валидный кадр после битых снова двигает мышь и не залипает в NaN.
+        let mut total = 0;
+        for frame in 0..4 {
+            total += p
+                .process(&s, [0.0, 10.0, 0.0], 16.0, 32 + frame * 16, true)
+                .mouse_dx;
+        }
+        assert_eq!(total, 1);
     }
 
     #[test]

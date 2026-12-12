@@ -158,6 +158,7 @@ pub fn view<'a>(params: ProfilesView<'a>) -> Element<'a, ProfilesMessage> {
             text("Новый профиль").size(14),
             row![
                 text_input("имя нового профиля", new_name)
+                    .style(theme::text_input_style)
                     .on_input(ProfilesMessage::NewNameChanged),
                 button(text("Создать").size(13))
                     .style(theme::primary_style)
@@ -168,6 +169,7 @@ pub fn view<'a>(params: ProfilesView<'a>) -> Element<'a, ProfilesMessage> {
             text("Экспорт активного профиля").size(14),
             row![
                 text_input("/path/to/profile.toml", export_path)
+                    .style(theme::text_input_style)
                     .on_input(ProfilesMessage::ExportPathChanged),
                 button(text("Экспортировать").size(13))
                     .style(theme::secondary_style)
@@ -178,6 +180,7 @@ pub fn view<'a>(params: ProfilesView<'a>) -> Element<'a, ProfilesMessage> {
             text("Импорт профиля").size(14),
             row![
                 text_input("/path/to/profile.toml", import_path)
+                    .style(theme::text_input_style)
                     .on_input(ProfilesMessage::ImportPathChanged),
                 button(text("Импортировать").size(13))
                     .style(theme::secondary_style)

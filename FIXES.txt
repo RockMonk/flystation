@@ -1630,3 +1630,232 @@ V4P, затем Switch Pro), по выбору пользователя.
   - cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
   - cargo test --workspace — 262 passed, 0 failed (flydigi-proto 44 + 10 property, flystation-ipc 7, flystation-ui 78, flystationd 13, input-engine 89, platform 20, vdev 1). Новые тесты: hid_visibility (игровой интерфейс — только input0, имена устройств Flydigi V1, native = bound / виртуальные = unbound) и output_device native в profile.
   - cargo build --release — OK. Установка помощника и sudoers требует пароля sudo (вручную: sudo install -m 0755 contrib/helper/flystation-hid-switch /usr/local/bin/ && sudo install -m 0440 contrib/sudoers.d/flystation-hid /etc/sudoers.d/); живая проверка bind/unbind на геймпаде — за пользователем.
+
+2026-12-10 — Аудит 2026-12-10, этап 0: P0-буфер LinuxPad, потеря переходов при ошибке emit, STOP-вибрация при старте, неблокирующий hid_visibility
+Файлы:
+  - crates/platform/src/linux.rs, crates/platform/src/lib.rs
+  - crates/flystationd/src/hid_visibility.rs
+  - AUDIT-2026-12-10.md (полный аудит и план из 6 этапов)
+Изменения:
+  - P0 (падение демона): буфер событий LinuxPad был жёстким [InputEvent; 27], а BUTTON_MAP содержит 20 кнопок плюс 8 осей = 28 событий максимум за кадр — кадр «все кнопки и оси изменились одновременно» (переподключение с удержанными кнопками/стиками) писал ev[27] за границу и паниковал. Сборка кадра вынесена в чистую collect_pad_events с размером MAX_PAD_EVENTS = BUTTON_MAP.len() + 8; добавлены тесты pad_events_all_buttons_and_axes_fit_buffer (ровно максимум) и pad_events_unchanged_state_is_empty.
+  - P1 (залипшая кнопка/ось): LinuxPad обновлял last/last_axes ДО emit — при ошибке записи (EINTR/ENODEV) переход терялся навсегда. Теперь last/last_axes обновляются только после успешного emit; при ошибке следующий кадр переотправляет тот же дифф.
+  - P1 (замёрзший виртуальный Switch): LinuxSwitchPad глотал ошибки uhid (send всегда Ok, warn на каждую ошибку) — при мёртвом fd пад замирал без реконнекта и флудил лог. send_input/handle_output_report/drain_events теперь возвращают io::Result, VirtualPad::send/poll_ff пробрасывают ошибку в сессию (реконнект), last_body/last_sent обновляются только после успешной записи.
+  - P1 (остаточная вибрация): RumbleMixer при старте сессии на тишине возвращал None никогда не отправлял STOP — если предыдущий демон умер посреди FF, пад продолжал вибрировать до следующего FF от игры. Добавлен флаг stop_pending: первый poll при тихом миксе отдаёт один STOP-пакет; при активной вибрации уходит она сама. Тесты mixer_idle_sends_nothing_after_initial_stop и mixer_first_poll_with_active_ff_sends_ff_not_stop.
+  - P1 (sysfs на частоте кадров + блокирующий sudo): HidVisibility::sync вызывался из горячего цикла V1-сессии, сканировал /sys/bus/hid/devices ДО проверки троттлинга (при отсутствующем помощнике applied никогда не выставлялся — скан в каждом кадре ~1000 Гц) и ждал sudo через Command::output() без таймаута. Теперь: троттлинг retry_due() стоит до скана (скан не чаще 5 с); sudo запускается в отдельном потоке run_helper с потолком HELPER_TIMEOUT=5 с (kill по истечении), результат забирается следующим sync через канал — горячий цикл не блокируется никогда. Тесты retry_due_gates_sysfs_scan, sync_throttles_before_scan, sync_processes_pending_helper_outcome_without_blocking.
+Проверка:
+  - cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo test --workspace — 268 passed, 0 failed (было 262; +2 pad_events, +1 mixer, +3 hid_visibility). Живая проверка на геймпаде — за пользователем (переподключение с удержанными кнопками, native-переключение режима выхода).
+
+2026-12-10 — Аудит 2026-12-10, этап 1: семантика input-engine (владельцы с источником, порядок событий, комбо-кнопки, Shift-цепочка, строгий профиль, NaN/монотонное время)
+Файлы:
+  - crates/input-engine/src/engine.rs, profile.rs, layers.rs, gyro.rs, stick_mouse.rs, clock.rs, activators.rs, combos.rs, analog.rs
+Изменения:
+  - Владельцы кодов с источником: Owner::Layer стал Owner::Layer(idx) с индексом источника в ALL_BUTTONS — раньше M1->KEY_W и M2->KEY_W отпускались вместе при отпускании одного (Owner без индекса + дедуп владельца). Смена слоя отпускает всех Layer-владельцев одним проходом release_layer_owners.
+  - Порядок событий: press_held/release_held/release_owner/drain_held пишут KeyEvent/MouseEvent прямо в выходной список через trait HeldEvent в момент генерации; раздельные pressed/released списки удалены. Сценарий «смена слоя отпускает KEY_R, зона в том же кадре жмёт KEY_R» теперь даёт [release, press], а не [press, release] с мёртвым кодом.
+  - Комбо-кнопки пада удерживаются состоянием combo_held_buttons (комбо, флаг): PressButton без ReleaseButton больше не пропадает на Pause; завершившееся в кадре комбо показывает кнопку в этом кадре и снимает в следующем. release_held останавливает плееры, сбрасывает аналоговые переопределения и удержанные кнопки.
+  - release_held — полный стоп (mute при записи макроса): турбо-источники блокируются до физического отпускания (turbo_blocked), активные зоны не пережмут (фронтовая логика зон через zone_prev_active — раньше зоны были уровневыми и жали код каждый кадр после дренажа владельцев), turbo-маппинги зон подавлены до выхода из зоны (zone_suppressed), импульсы активаторов погашены.
+  - Set_profile больше не сбрасывает prev_buttons и сеет детекторы шорткатов/слотов текущим физическим состоянием (seed): удержанная хорда при смене профиля не срабатывает повторно. Удержанная кнопка переприменяется в новом слое при его смене в кадре (eff_was=false для не-активаторных действий).
+  - Shift: активный слой вычисляется проходом цепочки от базового каждый кадр (вложенные Shift из сдвинутых слоёв работают; отпускание вложенного откатывается в предыдущий слой без мерцания; циклы Shift отсекаются visited). Shift-источники слоёв цепочки/активного подавляются в выходном паде — раньше кнопка Shift протекала в виртуальный пад в сдвинутом слое.
+  - Turbo/Toggle работают от эффективного нажатия (с активатором): Double+Turbo больше не стартует с первого клика. Активатор на действии Shift запрещён валидацией (импульсная семантика к удержанию неприменима).
+  - Строгий профиль: deny_unknown_fields на всех структурах профиля/настроек; Profile::from_toml нормализует алиасы источников к каноническим именам (BTN_SOUTH -> A; конфликт алиасов — ошибка, карта не теряется при ошибке) и выполняет validate() при загрузке (новый вариант ProfileError::Validation). Engine::new/set_profile нормализуют алиасы best-effort. Валидация дополнена: пустое имя слоя, дубли номеров слотов, slot:N вне 1..=4 в действиях шорткатов, дублирующиеся источники после нормализации. Движок и IPC-потребители from_toml получают ошибку вместо тихого боя.
+  - NaN/Inf: санитайз gyro/accel на границе движка и в GyroProcessor (не-finite -> 0, кламп ±5000 °/с, сброс отравленных smoothed/remainder, не-finite counts -> 0); stick_to_mouse — не-finite counts сбрасывают remainder; диагональный scaled клампится к 1.0, MouseToStick клампит dt (отрицательный dt раньше уводил стик от центра).
+  - Время: SystemClock переведён с SystemTime на монотонный Instant; движок клампит now_ms к предыдущему кадру и dt к 0..=100 (не-finite dt -> 0); все дедлайны — saturating_add (активаторы, комбо, gyro flick, radial, импульсы), VirtualClock::advance насыщается, completed_loops — saturating_add.
+Проверка:
+  - cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo test --workspace — 291 passed, 0 failed (было 268; input-engine 89 -> 112: +23 теста — владельцы двух источников, порядок release/press в кадре, комбо через Pause, Double×Turbo/Toggle, вложенный Shift и подавление в паде, переприменение в слое, seed детекторов, release_held с зонами/турбо, алиасы из TOML и конфликт, NaN на границе движка и в gyro, монотонный кламп времени, строгий from_toml (неизвестные поля/невалидные значения/дубли слотов/активатор-на-Shift), slot-грамматика шортката, seed детекторов, диагональ stick→mouse, отрицательный dt mouse→stick, насыщение VirtualClock, монотонность SystemClock). Живая проверка на геймпаде — за пользователем.
+
+2026-12-10 — Аудит 2026-12-10, этап 2: журнал намерения записи, TTL/no-stale операций, fail-closed IPC, атомарные профили, CLI только через демона
+Файлы:
+  - crates/flystationd/src/device_op.rs, ipc.rs, main.rs
+  - crates/flystation-ipc/src/lib.rs
+  - crates/flystation-cli/src/main.rs
+Изменения:
+  - Журнал намерения (device_op): перед первой записью в устройство раннер пишет pending-device-write.txt (kind/backup_path/backup_len) рядом с бэкапом; при ошибке записи журнала операция отменяется до касания устройства. Терминал с подтверждённым итогом (успех или проверенный откат) чистит журнал; неподтверждённый откат оставляет журнал для следующей сессии. Старт V1-сессии проверяет журнал (recovery_op) и первым делом выполняет аварийный откат RollbackLed/RollbackDeviceConfig. Несобранный read-back после записи теперь тоже ведёт в откат (раньше — голая ошибка с новым блобом в устройстве). Раннер обобщён на сырые блобы: SetLedBlob/SetDeviceConfig (prepared = готовый блоб), сводки по виду конфига; последний прочитанный блоб кэшируется в SharedState (led_blob/device_blob) для GetDeviceBlob.
+  - Очередь операций: TTL 10 с (DEVICE_OP_TTL, device_op_expired/expire_pending_device_op в IPC-диспетче и при подборе сессией) — протухшая операция отменяется с явной ошибкой вместо выполнения при следующем подключении. Постановка только при подключённом Flydigi V1 (гейт device_op_gate_error в Get/Set-ветках). Ошибки разделены: led_op_error / device_cfg_error + busy_device_op_is_led для маршрутизации при отключении посреди операции.
+  - IPC-сервер: каталог runtime создаётся 0700, сокет — явный chmod 0600; fallback runtime_dir без XDG_RUNTIME_DIR — per-uid подкаталог temp_dir (flystation-<uid>), а не общий /tmp. Peercred fail-closed: ошибка getsockopt или чужой uid — отказ (раньше пропуск/подмена uid). Чтение запроса — с общим дедлайном 5 с (slow-loris по байту больше не держит слот). Счётчик соединений — RAII-guard (декремент при панике), dispatch обёрнут в catch_unwind с ошибкой в ответе; lock_state возвращает явную ошибку при poison вместо тихих дефолтов, status логирует poison.
+  - IPC-клиент (flystation-ipc): запрос кодируется и проверяется по лимиту ДО connect; ответ читается capped (MAX_RESPONSE_BYTES=4 МиБ) с общим дедлайном = timeout вызывающего. Новые варианты протокола: GetDeviceBlob{led,force}/SetDeviceBlob{led,blob} + Response.device_blob.
+  - Профили: запись атомарна (write_file_atomic: tmp в том же каталоге → fsync → rename → fsync каталога) под глобальным локом сохранения между IPC-потоками; чтение/перечисление файлов профилей с капом размера 1 МиБ.
+  - CLI: прямые записи конфига удалены (apply_blob_safely/write_blob_to/blobs_match) — led steady/streamlined, stick-curve set, device-config restore идут только через демона (SetDeviceBlob + поллинг сводки, daemon_write_blob); чтения блобов — через GetDeviceBlob (daemon_get_blob), прямой HID только при отсутствующем сокете демона или --force-direct. Параметр --backup у пишущих команд сохранён для совместимости, но игнорируется с предупреждением (бэкап делает демон; путь — в сводке итога). Info/Rumble: прямой fallback только когда сокета демона нет; при живом сокете и мёртвом IPC — отказ (был TOCTOU-обход guard). Rumble через демона честно показывает кламп 10 с. Все ошибки команд (status/profiles/current-profile/settings/device-config/led/stick-curve/info) завершаются exit != 0 (раньше println + exit 0, включая backup); паники expect/unwrap_or_else(panic) на ответах демона заменены ошибками. Реализована команда logs (хвост последнего лога демона, без паники на broken pipe).
+Проверка:
+  - cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo test --workspace — 298 passed, 0 failed (было 291; +2 flystation-ipc: кап/дедлайн клиентского чтения и roundtrip blob-запросов, fallback-каталог; +5 flystationd: TTL протухания, атомарная запись без tmp-остатков, read-back-таймаут→откат, журнал+recovery, полный цикл SetDeviceConfig).
+  - Вживую (старый демон на машине не перезапускался — нужен рестарт сервиса для нового бинарника): новый CLI против работающего демона — status/settings отвечают exit 0; с XDG_RUNTIME_DIR на пустой каталог — status/settings/profiles завершаются exit 1; logs печатает хвост и не паникует при пайпе в head. Живая проверка записи LED/конфига через демона новым бинарником — за пользователем после рестарта сервиса.
+
+2026-12-10 — Аудит 2026-12-10, этап 3: тотальные парсеры, ConfigReader resync и ACK-схема, FF delay/повторы, hotplug-дедуп, аллокации горячего пути
+Файлы:
+  - crates/flydigi-proto/src/v1.rs, switch.rs, config.rs, discovery.rs, state.rs, tests/parser_fuzz.rs
+  - crates/platform/src/lib.rs, linux.rs
+  - crates/input-engine/src/engine.rs (кнопка FN в ALL_BUTTONS/parse_button)
+  - crates/flystationd/src/device_op.rs (try_new), crates/flystation-ui/src/widgets/pad_diagram.rs (FN-зона)
+Изменения:
+  - Тотальность парсеров: публичные функции V1 (parse_buttons/parse_hat/decode_yaw/gyro_raw/accel_raw/parse_gyro/parse_accel/parse_device_info) больше не индексируют без проверок — отсутствующие байты дают нули (byte_at/i16_at). Switch: stick_raw/i16_le/battery_level на get(); normalize_axis на saturating_mul. Fuzz-диапазоны расширены до 0..=64 байт (был пропуск коротких входов — именно на них падали парсеры), добавлен prop-тест gyro/accel на любом входе.
+  - Switch parse_input_calibrated отклоняет репорты короче стандартных 49 байт целиком (раньше принимал с молча занулённым IMU при 12..49). Использование только последнего из 3 IMU-сэмплов задокументировано как осознанный выбор (как SDL, без фильтрации/латентности усреднения).
+  - BIT_PLUS (V1 байт 8 бит 0): протоколом не верифицирован как кнопка (в PROTOCOL-V4P — «+»/gyro-toggle), поэтому сохранён отдельным флагом Buttons::FN (бит 24), а не слит с START (тот подтверждён байтом 10). FN добавлен в ALL_BUTTONS/parse_button движка, скрыт в XInput/Switch-видах UI, с клик-зоной на схеме пада (точное физическое место на диаграмме не верифицировано).
+  - ConfigReader: feed возвращает FeedOutcome (Accepted/Duplicate/Invalid/OutOfOrder{expected,got}); дубли игнорируются без сброса, пропуск пакетов сбрасывает аккумулятор для resync следующим полным чтением (раньше чтение стопорилось навсегда до внешнего reset). build_write_parcels возвращает Result — >255 пакетов теперь ошибка вместо молчаливого u8-truncate; ConfigWriteSession::new заменён на try_new (демон при ошибке завершает операцию ошибкой, не паникой).
+  - ACK-схема записи фиксируется по первому data-ACK сессии (Index: ack==index / Chunk: ack+1==index): смешанные схемы и дублирующиеся ACK предыдущего пакета больше не подтверждают текущий преждевременно. Заголовок по-прежнему принимает 0/255. attempts — saturating_add.
+  - FF-трекер: дедлайн эффекта = replay.delay + length × повторы (ev.value() из UI_FF_PLAY теперь передаётся в play), суммарно капнут MAX 10 с; бесконечный эффект по-прежнему режется DEFAULT 3 с (задокументированный safety-tradeoff). upload принимает delay.
+  - Hotplug: HotplugEvent несёт path интерфейса; classify фильтрует is_supported_known (V1/Switch/XInput — V2-PID Connected больше не шлёт); UdevHotplug дедуплицирует интерфейсы одного устройства (Connected — первый интерфейс, Disconnected — последний).
+  - Горячий путь без аллокаций: LinuxPad::poll_ff и XInputPad::poll_timeout переиспользуют буферы событий полей; LinuxSwitchPad держит постоянный uhid read-буфер (был vec![4116] на каждый drain из send/poll_ff) и собирает uhid-репорт в стековой подложке вместо vec на репорт. HidRaw::write — write_all (short write больше не теряется). XInput-инит: ошибки чтения начальных кнопок/осей — явный warn вместо молчаливого «всё отпущено». PlatformError получил Io-вариант с сохранением ErrorKind (17 мест в linux.rs переведены с Other(String)); VirtualMouse::move_by/wheel по умолчанию — явная ошибка вместо тихого Ok.
+Проверка:
+  - cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo test --workspace — 305 passed, 0 failed (было 298; +4 flydigi-proto: короткие репорты тотальны, BIT_PLUS→FN, resync/дубли ConfigReader, >255 пакетов отказ; +1 fuzz: gyro/accel любой вход; +2 platform: FF delay×повторы, hotplug дедуп). Живая проверка (FF-отклик, hotplug переподключения, Switch IMU) — за пользователем после рестарта сервиса.
+
+2026-12-10 — Аудит 2026-12-10, этап 4: UI (черновик, сервис, поллинг, макросы, ошибки IPC, слайдеры)
+Файлы:
+  - crates/flystation-ui/src/app.rs, app/tests.rs, draft.rs, service.rs, ipc_client.rs, macro_recorder.rs
+  - crates/flystation-ui/src/pages/layout.rs, analog.rs, motion.rs, combos.rs (on_release слайдеров)
+Изменения:
+  - Черновик не теряется от сервисных операций (п.25): ServiceOpDone/DaemonStarted при dirty-черновике пропускают перезагрузку профиля (тост «не перезагружен»), а ProfileLoaded при dirty вообще не затирает current/undo (только обновляет имя + тост). ProfileApplied теперь зовёт mark_saved() — «Сбросить» после Apply откатывает к применённому профилю, а не к до-применённому baseline.
+  - systemd-юнит (п.26): путь демона в ExecStart экранируется systemd_quote_path (всегда в двойных кавычках, `\`/`"` экранированы, `%` → `%%`; относительные пути и control-символы/newline отклоняются). install() сначала атомарно пишет unit (tmp в том же каталоге create_new → fsync → rename → fsync каталога; rename не следует симлинкам) и делает daemon-reload, и только потом останавливает демон — ошибка записи больше не оставляет систему без сервиса.
+  - Поллинг (п.27): in-flight guard + монотонный seq для snapshot/live/motion/profile/profiles/led/device/macro-events/button-events. Тик при уже летящем запросе не стартует второй; ответ со старым seq (после force-перезапуска) игнорируется целиком. SnapshotLoaded не затирает свежий live от LiveTick пустотой снапшота (мерцание убрано). Явный Refresh/сервисные перезагрузки идут force и вытесняют летящие.
+  - Макросы (п.27): Navigate в любой раздел и SetPanel мимо «Макросов» отменяют запись; отмена захвата кнопки (навигация/панель/Delete шагов) теперь всегда снимает mute явно через cancel_button_capture. Кап длительности записи MAX_RECORDING_MS = 120 с — по истечении запись завершается как усечённая, mute не продлевается бессрочно. Глобальный индикатор «Вывод заглушён (запись)» в сайдбаре (output_muted подтверждается ответом демона MacroMuteSet Ok).
+  - Захват кнопки (п.27): hotkeys_suppressed() — при активном combo_button_capture или записи макроса подписка клавиш уходит в no_keys_event: Ctrl+S/Ctrl+Z посреди захвата не срабатывают.
+  - Ошибки IPC различимы (п.28): load_snapshot пробрасывает ошибки CurrentProfile/DeviceInfo отдельными полями snapshot_profile_error/snapshot_device_info_error (шапка профиля показывает текст ошибки вместо лживого «не применён», диагностика дополнена). wait_led_write_done прерывается после 4 транспортных ошибок подряд (смерть демона = ~2 с вместо 60 с). Текстовые поля motion (mouse-to-stick): только finite + clamp 0.0001..=0.1 и decay ≤ 10000 (nan/inf/-5 больше не проходят). Невалидный HEX: ColorChanged ставит led_error, ApplySteady отклоняется с тостом вместо молчаливой записи старого цвета.
+  - Слайдеры (п.29): draft.edit_transient + commit_transient по on_release слайдера — серия перетаскивания = один шаг undo вместо клона профиля на каждый шаг драга. Transient: deadzone/exponent/точки кривой/зоны/gyro-flick/virtual (analog), turbo/активаторы (layout), gyro/stick-mouse и текстовые поля motion, repeat/шаги комбо; ручной ввод чисел коммитит сразу (обёртки NumberSubmitted). Точка кривой на canvas коммитится лениво следующей дискретной правкой/undo. is_dirty() — O(1) по счётчикам версий (синхронизация с baseline при undo/redo/replace сохраняет точную семантику), полного сравнения на каждый кадр больше нет.
+Проверка:
+  - cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo test --workspace — 321 passed, 0 failed (было 305; +16 flystation-ui: transient-серии черновика ×3, quote/atomic-write юнита ×3, кап записи макроса, dirty-preservation на ServiceOpDone/ProfileLoaded, mark_saved после Apply, snapshot live-merge + stale-seq, отмена записи навигацией, suppression хоткеев, драг слайдера одним undo, HEX-блок ApplySteady, clamp текстовых полей motion). Release-сборка flystation-ui — OK. Живая проверка UI (перетаскивание, запись макроса, установка сервиса из каталога с пробелами) — за пользователем; старый демон на машине не перезапускался.
+
+2026-12-10 — Аудит 2026-12-10, этап 5: архитектурная чистка и инфраструктура
+Файлы:
+  - Cargo.toml, crates/*/Cargo.toml, Cargo.lock, deny.toml, .github/workflows/ci.yml, LICENSE
+  - crates/flydigi-proto/src/{lib,state,xinput,driver}.rs, crates/input-engine/src/engine.rs
+  - crates/platform/src/{lib,linux}.rs, crates/vdev/src/lib.rs, crates/flystation-cli/src/main.rs
+  - crates/flystationd/src/main.rs
+  - crates/flystation-ui/src/service.rs
+  - contrib/{systemd/flystationd.service,udev/70-flystation.rules,sudoers.d/flystation-hid,helper/flystation-hid-switch,environment.d/flystation.conf}
+  - README.md, PLAN.md, docs/{PROFILES,UI_CONCEPT}.md
+Изменения:
+  - DeviceDriver (п.30): неиспользуемая абстракция удалена вместе с реестром — три реальные сессии (hidraw V1, hidraw Switch, evdev XInput) задокументированы в lib.rs/PLAN/README. Чтобы дублирование не росло, V1-цикл переведён на общие помощники кадра, которыми уже пользовались Switch/XInput: record_macro_input, publish_live_state, poll_ipc_rumble, publish_metrics, send_release_batch. Единый цикл с тремя «источниками кадров» отложен: переписывание 1400 строк без живого железа дало бы риск больше пользы.
+  - Дубли (п.31): ALL_BUTTONS/parse_button/canonical_button_name перенесены в flydigi-proto::state (input_engine::engine реэкспортирует — старые пути живы). Hat-маппинг централизован в state: Hat::name/Display (daemon/IPC/CLI), Hat::from_xy (xinput ABS_HAT0X/Y и DPAD-флаги), Hat::xy (platform); локальные hat_xy/hat_name/hat_from_xy удалены.
+  - Мёртвый код (п.32): удалены vdev::Axis, platform::HidDevice, platform::ForegroundApp (не использовались и не имели реализаций). Зарезервированные PadModel::XboxOne/DualShock4 оставлены осознанно — на них ссылается контракт бэкендов.
+  - Workspace/CI (п.33): rust-version = 1.88; [workspace.lints] (unsafe_op_in_unsafe_fn, dbg_macro/todo/unimplemented) + [lints] workspace = true во всех крейтах; nix/tokio вынесены в [workspace.dependencies]. CI: permissions contents: read, экшены запинены по SHA (checkout v4.4.0, rust-toolchain stable, rust-cache v2, taiki-e/install-action v2.90.9, cargo-deny-action v2.1.5), добавлены job'ы cargo audit и cargo deny. deny.toml: allow-лицензии (GPL-3.0-or-later и периферия), запрет unknown registry/git. Cargo.lock обновлён: устранены RUSTSEC-2026-0649/0650/0659 (serde_json) и yanked serde/serde_derive/serde_core/pin-project-lite.
+  - Упаковка (п.34): добавлен LICENSE (GPL-3.0, лицензия проекта уже была объявлена в Cargo.toml). sudoers — шаблон на группу %flystation вместо жёсткого monkz (groupadd/usermod в инструкции). helper flystation-hid-switch получил режим unbind-one <0003:VID:PID.XXXX> с проверкой VID/PID и iface 0; udev RUN больше не запускает /bin/sh -c, а вызывает helper напрямую; у правила 04b4 уточнён idProduct=2412. systemd: StartLimitIntervalSec=30/Burst=5, ProtectSystem=strict, PrivateTmp, RestrictAddressFamilies=AF_UNIX AF_NETLINK (netlink нужен udev-монитору), LockPersonality; NoNewPrivileges намеренно не включён — он ломает sudo-помощник native-режима (комментарий в unit). environment.d: список ignore-устройств приведён к факту (04b4:2412, 37d7:3001, 057e:2009, через запятую), комментарий про SDL_JOYSTICK_HIDAPI_FLYDIGI исправлен. PKGBUILD отложен: нет адреса апстрима.
+Проверка:
+  - cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK.
+  - cargo test --workspace — 323 passed, 0 failed (было 321; +2: Hat::name/Display/from_xy, hardening/StartLimit юнита). Release-сборка flystationd и flystation-ui — OK.
+  - cargo deny check — advisories/bans/licenses/sources OK (после обновления lock); udevadm verify, visudo -cf, systemd-analyze verify, sh -n helper — OK.
+  - Живая проверка udev-отвязки/helper и перезапуск сервиса — за пользователем; старый демон на машине не перезапускался.
+
+2026-12-11 — Аудит 2026-12-10, этап 6: Windows-честность cfg-гейтинга
+Файлы:
+  - crates/platform/src/{lib,windows}.rs
+  - crates/flystation-ipc/src/lib.rs
+  - crates/flystationd/src/main.rs, crates/flystationd/Cargo.toml
+  - crates/flystation-ui/src/{main,app}.rs
+  - crates/flystation-cli/src/main.rs
+  - README.md
+Изменения:
+  - Матрица CI (ubuntu + windows) теперь реально собирается на Windows: весь workspace проходит `cargo check/clippy --target x86_64-pc-windows-gnu --all-targets` (проверено локально с llvm-mingw; CI windows-job идёт на MSVC-target).
+  - flystationd: реализация целиком под cfg(target_os = "linux") (uvdev/uinput-сессии, Unix-IPC, device_op с impl HidRaw, hid_visibility с sysfs/sudo); на прочих ОС main после инициализации лога завершается явной ошибкой «автономно поддерживается только на Linux (Windows — Фаза 9)». Прежние не-linux заглушки run_session/run_switch_session/run_xinput_session удалены вместе с не-linux find_xinput_path; хелперы сессий (publish_metrics и др. с platform::linux в сигнатурах) гейтятся атрибутом. libc в flystationd — только linux-target dependency.
+  - flystation-ui: unix-only daemon_launch (process_group, exec-bit) гейтится cfg(unix), systemd-only service — cfg(target_os = "linux"); на остальных ОС инлайн-заглушки с той же публичной API возвращают явные ошибки («автономно на Windows не поддерживается», «только на Linux (systemd)»). Домашний каталог в app.rs — home_dir(): HOME на unix, USERPROFILE на Windows.
+  - flystation-ipc: не-unix request/request_at (добавлен отсутствовавший request_at) возвращают Io Unsupported «named pipes — Фаза 9; автономно на Windows не поддерживается» вместо generic-текста; импорт Instant гейтится cfg(unix) (иначе unused-warning на Windows); fallback_runtime_dir помечен allow(dead_code) для не-unix сборки.
+  - platform::windows: честная заглушка поверх полного OutputBackend — все четыре create_* возвращают PlatformError::Io(ErrorKind::Unsupported), добавлен WindowsHotplug (next_event всегда None до WM_DEVICECHANGE Фазы 9). Трейт-дефолты в platform::lib (create_keyboard/mouse/physical_mouse, VirtualMouse::move_by/wheel) переведены с Other(String) на Io(Unsupported) через unsupported_here — «не реализовано» различимо вызывающим.
+  - CLI: passthrough через общий run_passthrough<B: OutputBackend> (Linux и Windows бэкенды cfg-ом; на прочих ОС явный bail вместо ветки без backend); fftest вне Linux — anyhow-ошибка с ненулевым exit code вместо «успешного» println.
+  - README: таблица архитектуры и CI приведены к факту (Windows — заглушка Фазы 9, демон автономно только на Linux, named pipes позже).
+Проверка:
+  - cargo fmt --all -- --check — OK; cargo clippy --workspace --all-targets -- -D warnings — OK (Linux и windows-gnu).
+  - cargo test --workspace — 323 passed, 0 failed (как после этапа 5; новые тесты windows.rs ×2 и не-unix IPC ×1 компилируются и бегут только на Windows CI).
+  - cargo check + clippy --target x86_64-pc-windows-gnu --all-targets — OK локально (llvm-mingw из /tmp/opencode, без sudo). Линковка windows-gnu бинарей локально не проверена: clang-тулчейн не даёт -lgcc_eh, которые ждёт rustc gnu-target; в CI windows-job использует MSVC.
+  - Живая проверка на Windows — за пользователем/CI; старый демон на этой машине не перезапускался.
+
+2026-12-11 — UI-редизайн на iced 0.13 (M1 каркас/адаптер + усиления M2–M7; карта в docs/UI_REDESIGN_MAP.md)
+Файлы:
+  - docs/UI_REDESIGN_MAP.md (новый): аудит публичных API всех крейтов, карта «возможность → экран» со статусами E/P/A (firmware-update, polling-сеттер, per-app автопрофили, drag-reorder и jitter макросов, swap L/R, hair-trigger поле, адаптивные триггеры DualSense, onboarding-слоты памяти устройства — capability-driven отсутствие, а не выдуманные контролы)
+  - crates/flystation-ui/src/adapter.rs (новый): trait DeviceBackend (object-safe BoxFuture) + DaemonBackend поверх ipc_client + MockBackend на реальных типах (FLYSTATION_UI_MOCK=1); все 28 вызовов IPC в app.rs переведены на state.backend; capabilities_for(kind) для capability-driven секций
+  - crates/flystation-ui/src/i18n.rs (новый): словарь RU/EN оболочки (t(), apply_changes_label с плюрализацией), мгновенное переключение в Настройках
+  - crates/flystation-ui/src/theme.rs: полная замена палитры на токены макета (#0B0E14/#12161F/#22D3EE/#7C5CFF/семантика/слои Shift 1–4), layer_color(i), MONO/UI_FONT, шкала типографики, размеры каркаса (sidebar 232/topbar 56/statusbar 28/rail 64), кастомные scrollable/slider/text_input/ghost/overlay стили; все слайдеры/скроллы/поля UI стилизованы (47 точек)
+  - crates/flystation-ui/assets/fonts/: Inter + JetBrains Mono (OFL) встроены через Application::font/default_font; окно 1440×900, min 1024×720
+  - crates/flystation-ui/src/app.rs: топбар (устройство→профиль pick_list→индикатор изменений→Undo/Redo→Тестер→пауза вывода→Ctrl+K), capability-сайдбар с бейджами (dirty •/конфликт !/счётчик макросов) и rail <900px, заголовок секции+описание, hero-карточки устройства + онбординг при отсутствии демона, apply-bar с ProfileDraft::diff_count (новый метод в draft.rs), тосты справа снизу с видами/действиями (удаление профиля с undo через сохранённый TOML, 10 с), командная палитра Ctrl+K (Esc — закрытие), навигация геймпадом по UI (фронты D-pad/A/B из LiveState; отключена при записи/захвате/radial), панель «Тестер» (raw-сетка кнопок, оси/gyro mono, Hz/latency, дрейф, запись 10 с → CSV), адаптивность <1200px (инспектор вниз), подписка на ресайз окна
+  - crates/flystation-ui/src/widgets/icon.rs: новые Lucide-style значки (Buttons/Sticks/Triggers/Gyro/Macros/Rumble/Tester/Pause/Search), stroke 1.5
+  - crates/flystation-ui/src/widgets/pad_diagram.rs: бейджи назначений цветом активного слоя (theme::layer_color) + mono-шрифт, hover-тултип «A → Space» у элемента рендера
+  - crates/flystation-ui/src/pages/layout.rs: цветные точки слоёв в полосе слоёв; pages/settings.rs: язык + уменьшить движение (AppSettings расширен, roundtrip-тест)
+  - Cargo.toml (workspace): tokio + macros (нужен #[tokio::test] адаптера)
+Проверка:
+  - cargo test --workspace — 336 passed, 0 failed (было 323; +7 дизайн-система/адаптер/i18n, +5 app: палитра, gamepad-навигация, ресайз, тестер, тост-действие; +1 draft diff_count)
+  - cargo clippy --workspace --all-targets -- -D warnings — OK; cargo fmt --check — OK; cargo check -p flystation-ui --target x86_64-pc-windows-gnu — OK (llvm-mingw локально)
+  - GUI вживую не запускалась (не перезапускать живой демон без разрешения; mock-режим — FLYSTATION_UI_MOCK=1)
+
+2026-12-11 — Правки UI по замечаниям: polling rate, подсветка вкладок, разделение «Устройство»/«Профили»
+Файлы:
+  - crates/flystation-ipc/src/lib.rs (POLLING_RATES_HZ, polling_rate_valid, Request::SetPollingRate, DaemonStatus.polling_rate_hz с serde-default + тест roundtrip/совместимости)
+  - crates/flystationd/src/ipc.rs (SharedState.polling_rate_hz, статус, обработчик SetPollingRate с валидацией)
+  - crates/flystationd/src/main.rs (сессии V1 и XInput: пейсинг сна до периода, drain очереди периода с обработкой только последнего входного репорта (V1) / дренированного состояния (XInput); пакеты конфига — все; авто-режим без изменений)
+  - crates/flystation-ui/src/{adapter,ipc_client}.rs (Capabilities.polling_rates_hz/polling_mutable: V1 и XInput — 125/250/500/1000, Switch — нет; DeviceBackend::set_polling_rate Daemon+Mock)
+  - crates/flystation-ui/src/pages/settings.rs (карточка «Частота опроса геймпада»: сегмент Авто/частоты при capability, измеренный Hz, честное пояснение для фиксированных подключений; PollingView, SettingsMessage::PollingRate)
+  - crates/flystation-ui/src/app.rs (Page::Profiles отдельная страница; «Устройство» — hero+чистый живой рендер без profile_info_row/layer_strip/бейджей; информация о профиле/слоях осталась на «Профилях» и в маппинге; section_is_active строго по странице; activate_nav_section синхронизирует nav_focus при клике мышью — регрессия «залипшей» подсветки; PollingRateDone тосты; hero-подпись цели опроса)
+  - crates/flystation-cli/src/main.rs (status показывает установленную частоту опроса)
+Проверка:
+  - cargo test --workspace — 339 passed, 0 failed (было 336; +IPC polling, +UI: раздельные вкладки/подсветка, тост polling)
+  - cargo clippy --workspace --all-targets -- -D warnings — OK; cargo fmt --check — OK
+  - Release пересобран, демон перезапущен; polling проверен живым IPC (SetPollingRate 250 → frames ~250 Гц, затем авто)
+
+2026-12-11 — Строка профиля: устранено сжимание в вертикальную полосу; профиль/слои только на вкладке «Профили»
+Файлы:
+  - crates/flystation-ui/src/app.rs (profile_info_row: имя/«не применён» с FillPortion и wrap() строки, текст ошибки — отдельной приглушённой строкой на всю ширину; карточка пада в маппинге и предпросмотр в «Профилях» без profile_info_row/layer_strip/баннера над рисунком; баннер предпросмотра, слои превью, profile_info_row и layer_strip переехали в правую колонку вкладки «Профили»; из инспектора маппинга полоса слоёв также убрана — выбранный слой переключается на вкладке «Профили» и общий для редактора)
+Проверка:
+  - cargo test --workspace — 339 passed, 0 failed; clippy -D warnings (flystation-ui) — OK; fmt --check — OK
+  - Release UI пересобран; демон не менялся и не перезапускался
+
+2026-12-11 — Зоны стиков/триггеров: все действия кнопок в маппингах зон
+Файлы:
+  - crates/input-engine/src/analog.rs (parse_zone_action/parse_zone_target/zone_target_valid: turbo/toggle/chord/combo/shift/radial/gyro_* рядом со старыми key/button/mouse; валидация всех форматов, chord 2..=4 целей)
+  - crates/input-engine/src/profile.rs (кросс-валидация ссылок зон: shift→слой, combo→комбо, radial→меню должны существовать)
+  - crates/input-engine/src/engine.rs (зоны исполняют все режимы кнопок: удержание/chord по фронту, turbo как раньше, toggle-защёлки zone_toggle с удержанием вне зоны и сбросом в release_held/set_profile, макрос по входу, gyro по входу, radial открыт в зоне и стреляет при выходе, shift зоны влияет на активный слой того же кадра поверх цепочки кнопок; импульс radial вынесен в apply_radial_pulse)
+  - crates/flystation-ui/src/pages/analog.rs (ZoneMappingKind расширен всеми режимами кнопок; редактор маппинга зоны: пикер типа, подтип+цель для Turbo/Toggle, частота Turbo, вложенный редактор целей Комбо, списки макросов/слоёв/Radial, gyro без цели; parse/build всех форматов)
+  - crates/flystation-ui/src/{app.rs,number_edit.rs} (обработчики смены типа с сохранением цели/частоты, тосты при отсутствии макросов/Radial, подтип Turbo/Toggle, частота, цели Комбо зоны, ручной ввод частоты)
+  - docs/PROFILES.md (форматы маппингов зон и семантика)
+Проверка:
+  - cargo test --workspace — 350 passed, 0 failed (было 339; +движок: toggle key/button, chord, макрос, shift, radial, gyro; +валидация ссылок зон; +UI roundtrip и редактор всех режимов)
+  - cargo clippy --workspace --all-targets -- -D warnings — OK; cargo fmt --check — OK
+
+2026-12-11 — «Стик в мышь» перенесён из «Gyro и мышь» в редактор стика, настройки независимы по стикам
+Файлы:
+  - crates/input-engine/src/stick_mouse.rs (StickToMouseSideSettings без source; StickToMouseSettings = left+right независимо + legacy-поля только для миграции migrate_legacy в сторону source, идемпотентно, в сериализации пропускаются; процессор суммирует вклады обоих стиков с отдельными остатками)
+  - crates/input-engine/src/profile.rs + engine.rs (миграция при from_toml и в Engine::new/set_profile до валидации/использования; тест legacy→миграция→roundtrip и deny_unknown_fields)
+  - crates/flystation-ui/src/pages/motion.rs (блок и сообщения StickMouse убраны из «Gyro и мышь»)
+  - crates/flystation-ui/src/pages/analog.rs (блок «Стик в мышь» в редакторе выбранного стика: вкл, инверсии, чувствительности X/Y, мёртвая зона; хелперы stick_mouse_side(_mut); у триггеров блока нет)
+  - crates/flystation-ui/src/{app.rs,number_edit.rs} (AnalogMessage::StickMouse* с выбором стороны по выбранному стику, NumberTarget::StickMouse*(AnalogControl) маршрутизирует в Analog; motion-обработчики stickmouse удалены)
+  - crates/flystation-cli/src/main.rs (флаги --stick-mouse-left-*/--stick-mouse-right-* вместо общих; печать по двум сторонам)
+  - crates/flystation-ipc/src/lib.rs (тест на right-сторону), profiles/advanced.toml (новый вложенный формат), docs/PROFILES.md, docs/UI_REDESIGN_MAP.md
+Проверка:
+  - cargo test --workspace — 354 passed, 0 failed (было 350; +сумма вкладов стиков, миграция legacy, TOML roundtrip/миграция, per-stick редактор)
+  - cargo clippy --workspace --all-targets -- -D warnings — OK; cargo fmt --check — OK
+
+2026-12-11 — Несколько действий на одну кнопку по разным активаторам
+Файлы:
+  - crates/input-engine/src/profile.rs (Layer.activator_bindings: ActivatorBinding{button,kind,window_ms,long_ms,action}; канонизация кнопки; валидация: обязательно действие в map, kind != Start, без Shift, параметры 1..=5000/1..=10000, вид не повторяет legacy-активатор и другие привязки той же кнопки; validate_action вынесен из цикла map и общий для обоих)
+  - crates/input-engine/src/engine.rs (исполнение действий вынесено в execute_action с ActionExecState на источник — Turbo/Toggle больше не делят состояние между действиями одной кнопки; BindingState на привязку: свой детектор активатора, импульс 50 мс, prev_effective, Owner::Binding/RadialSource::Binding; сброс при смене слоя, импульсов/турбо при release_held, полный при set_profile; поведение legacy-активатора основного действия не изменилось)
+  - crates/flystation-ui/src/pages/layout.rs (в «Дополнительно: активаторы» — заголовок основного активатора + список дополнительных привязок выбранной кнопки: вид, окно/порог, редактор действия со всеми типами кроме None/Shift, Turbo-частота, Комбо-цели; кнопка добавления; счётчик привязок в списке биндов)
+  - crates/flystation-ui/src/{app.rs,number_edit.rs} (Add/Delete/BindingActivatorKind с защитой от дублей вида, BindingWindow/Long, BindingActionKind/Target/TurboRate/Chord*; legacy ActivatorKind не даст занять вид привязки; NumberTarget::Binding*)
+  - docs/PROFILES.md (activator_bindings: формат, правила и пример)
+Проверка:
+  - cargo test --workspace — 359 passed, 0 failed (было 354; +движок: тап/дабл/лонг — разные действия, Toggle-привязка, макрос по даблу; +валидация привязок; +UI-сценарий добавления/правки/дублей/удаления)
+  - cargo clippy --workspace --all-targets -- -D warnings — OK; cargo fmt --check — OK
+
+2026-12-11 — Диагностика макросов: шумовой префикс записи и спам grab в горячем цикле
+Файлы:
+  - crates/flystation-ui/src/macro_recorder.rs (FIRST_SAMPLE_STICK_EPS = 256: первый аналоговый снимок записи даёт Stick-шаг только при отклонении оси сильнее порога; порог совпадает с deadband демона 256, поэтому шум покоя ±сотни единиц больше не превращается в мусорные ведущие Stick-шаги)
+  - crates/platform/src/linux.rs (HidRaw, XInputPad, SwitchEvdevGrab: новое поле grab_unsupported; после первой неудачи grab/ungrab ioctl больше не вызывается и warn не пишется на каждый кадр сессии; сброса нет до переоткрытия устройства)
+Изменение:
+  - Причина раздувания лога: set_grabbed вызывается из горячего цикла сессии, а на ядре 7.x HIDIOCGRAB для hidraw не поддерживается; каждый кадр повторялся неудачный ioctl и писался warn (~500 строк/с, лог доходил до ~509 МБ/сутки).
+  - Причина мусорного префикса макросов: первый снимок аналога при записи сравнивался с нулём, а живой стик в покое даёт ±129..±сотни единиц; в запись попадали два лишних Stick-шага до первого реального действия.
+  - Воспроизведение макроса на живом профиле подтвердило, что проигрыватель работает: Z → «макрос2» выдаёт A/B/Y/X/LT/RB/LB с записанными таймингами; правки касаются только качества новой записи и шума лога.
+Проверка:
+  - cargo test --workspace — 360 passed, 0 failed (было 359; +first_sample_rest_noise_gives_no_stick_steps: шум ±129 не даёт шагов, отклонение 5000 даёт Stick-шаг)
+  - cargo clippy --workspace --all-targets -- -D warnings — OK; cargo fmt --all -- --check — OK
+  - живой лог: после защёлки — одна строка warn вместо ~500/с; старый лог усечён
+
+2026-12-12 — Поддержка Flydigi Apex 4 и Vader 3 Pro (V1, experimental, без железа)
+Файлы:
+  - crates/flydigi-proto/src/v1.rs (V1Model: from_device_type 84=Apex 4, 80/81=Vader 3 Pro, 85/91/105=Vader 4 Pro; has_cz (нет у Apex 4), has_trigger_rumble (только V4P), has_digital_trigger_bits (у Apex 4 биты 10.4/10.5 — hair-trigger, игнорируются), config_writable (только V4P/Unknown); parse_buttons_model/parse_gyro_model/parse_accel_model/parse_input_model; parse_input/parse_buttons/parse_gyro/parse_accel сохраняют прежнее V4P-поведение; масштабы SDL: Apex 4 accel 1/800 g, gyro +12750/+12750/-3500 °/с; Vader 3 Pro — прежние 1/256 и 72000/72000/1200 с минусами)
+  - crates/input-engine/src/{lib.rs,profile.rs} (реэкспорт V1Model; device = "apex4"/"vader3pro": connected_kind_of → "flydigi-v1", подписи device_label, device_for_v1_model; новая профиль-дефолт выбирает модель подключённого устройства)
+  - crates/flystationd/src/{main.rs,ipc.rs} (модель из ответа 0xEC переключает per-model разбор; триггерные каналы rumble обнуляются моделям без моторов триггеров; device_op_write_gate_error: запись config/LED для Apex 4/Vader 3 Pro и до ответа device info отклоняется с ошибкой, чтение доступно)
+  - crates/flystation-ui/src/{adapter.rs,app.rs} (capabilities_for(kind, device_type): hidden_buttons C/Z для Apex 4, has_trigger_rumble/config_writable по модели; DeviceBackend::capabilities получил device_type; подписи модели в чип топбара, статус-баре, hero-карточках, диагностике и polling; PadDiagram.has_cz во всех конструкциях, превью apex4-профиля скрывает C/Z; bindings_list фильтрует источники по hidden_buttons входного устройства)
+  - crates/flystation-ui/src/pages/{rumble.rs,device.rs} (ползунки LT/RT скрыты при отсутствии моторов триггеров с пояснением; кнопки применения LED неактивны при led_writable=false с пояснением, чтение сохранено)
+  - crates/flystation-cli/src/main.rs (info печатает model= по DeviceType, через демон и напрямую)
+  - README.md (Apex 4/Vader 3 Pro в списке поддерживаемых как experimental; счётчик тестов)
+Непроверено на железе (явно помечено в коде/README): карта кнопок M1–M4 у Apex 4 (принята как byte 7 bits 2–5 по SDL/padctl), ориентация осей сенсоров Apex 4 (только масштабы из SDL), любая запись config/LED для новых моделей. Стик-порядок 17/19=L, 21/22=R взят из SDL/padctl (padctl PR #480 проверен на реальном Apex 4); противоречащие подписи в apex4_PROTOCOL.md признаны ошибкой документа.
+Проверка:
+  - cargo test --workspace — 368 passed, 0 failed (было 360; +v1: модель по DeviceType, способности, кнопки Apex 4 без C/Z и hair-trigger, масштабы сенсоров, эквивалентность legacy-обёрток; +profile: device apex4/vader3pro; +adapter: capabilities по device_type; +ipc: гейт записи блокирует Apex 4/V3P и отсутствие device info, чтение не блокирует)
+  - cargo clippy --workspace --all-targets -- -D warnings — OK; cargo fmt --check — OK

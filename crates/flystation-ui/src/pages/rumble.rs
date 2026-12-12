@@ -39,6 +39,9 @@ pub struct RumbleViewState<'a> {
     pub level: f32,
     pub xinput: bool,
     pub switch_pro: bool,
+    /// Есть ли на входной модели отдельные моторы триггеров
+    /// (у Apex 4 / Vader 3 Pro их нет — ползунки LT/RT скрываем).
+    pub has_trigger_rumble: bool,
     pub number_edit: Option<&'a NumberEdit>,
 }
 
@@ -69,7 +72,9 @@ fn motor_row<'a>(
         text(format!("{label}: {value:.0}"))
             .size(13)
             .width(Length::Fixed(200.0)),
-        slider(0.0..=255.0, value, on_change).step(1.0_f32),
+        slider(0.0..=255.0, value, on_change)
+            .style(theme::slider_style)
+            .step(1.0_f32),
         nf(target, format!("{value:.0}"), edit),
     ]
     .spacing(8)
@@ -87,6 +92,7 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
         level,
         xinput,
         switch_pro,
+        has_trigger_rumble,
         number_edit,
     } = state;
     let mut col = column![text("Виброотклик").size(15)].spacing(10);
@@ -100,7 +106,9 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
             text(format!("Общий уровень вибрации: {level:.0} %"))
                 .size(13)
                 .width(Length::Fixed(200.0)),
-            slider(0.0..=100.0, level, RumbleMessage::LevelChanged).step(1.0_f32),
+            slider(0.0..=100.0, level, RumbleMessage::LevelChanged)
+                .style(theme::slider_style)
+                .step(1.0_f32),
             nf(
                 NumberTarget::RumbleLevel,
                 format!("{level:.0}"),
@@ -136,20 +144,33 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
     } else {
         "Правый триггер RT"
     };
-    col = col.push(motor_row(
-        lt_label,
-        left_trigger,
-        NumberTarget::RumbleLeftTrigger,
-        number_edit,
-        RumbleMessage::LeftTriggerChanged,
-    ));
-    col = col.push(motor_row(
-        rt_label,
-        right_trigger,
-        NumberTarget::RumbleRightTrigger,
-        number_edit,
-        RumbleMessage::RightTriggerChanged,
-    ));
+    // В XInput/Switch Pro отдельных моторов триггеров нет, но LT/RT при
+    // проверке добавляются к основным моторам — ползунки оставляем.
+    // У Apex 4 / Vader 3 Pro каналов триггеров нет вовсе (демон обнуляет
+    // их в V1-команде), поэтому ползунки скрываем и поясняем текстом.
+    let show_triggers = has_trigger_rumble || xinput || switch_pro;
+    if show_triggers {
+        col = col.push(motor_row(
+            lt_label,
+            left_trigger,
+            NumberTarget::RumbleLeftTrigger,
+            number_edit,
+            RumbleMessage::LeftTriggerChanged,
+        ));
+        col = col.push(motor_row(
+            rt_label,
+            right_trigger,
+            NumberTarget::RumbleRightTrigger,
+            number_edit,
+            RumbleMessage::RightTriggerChanged,
+        ));
+    } else {
+        col = col.push(
+            text("У этой модели нет отдельных моторов вибрации триггеров: проверка LT/RT недоступна, доступна только вибрация ручек геймпада.")
+                .size(12)
+                .style(theme::muted_style),
+        );
+    }
     if xinput {
         col = col.push(
             text("У XInput-геймпадов отдельных моторов триггеров нет: LT добавляется к левому мотору, RT — к правому, поэтому проверка триггеров ощущается в ручках геймпада.")
@@ -169,7 +190,9 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
             text(format!("Длительность: {duration_ms:.0} мс"))
                 .size(13)
                 .width(Length::Fixed(200.0)),
-            slider(100.0..=5000.0, duration_ms, RumbleMessage::DurationChanged).step(50.0_f32),
+            slider(100.0..=5000.0, duration_ms, RumbleMessage::DurationChanged)
+                .style(theme::slider_style)
+                .step(50.0_f32),
             nf(
                 NumberTarget::RumbleDuration,
                 format!("{duration_ms:.0}"),

@@ -104,6 +104,7 @@ fn connected_status() -> DaemonStatus {
         device_path: None,
         device_kind: "flydigi-v1".into(),
         frames_hz: 0,
+        polling_rate_hz: 0,
         latency_p50_us: 0,
         latency_p95_us: 0,
         latency_max_us: 0,
@@ -181,7 +182,7 @@ fn stop_recording_finalizes_into_draft_combo() {
             analog: None,
         },
     ];
-    let _ = update(&mut state, Message::MacroEventsLoaded(Ok(events)));
+    let _ = update(&mut state, Message::MacroEventsLoaded(2, Ok(events)));
     assert!(state.macro_recording.is_none());
     let draft = state.draft.as_ref().unwrap();
     assert_eq!(draft.current().combos.len(), 1);
@@ -200,7 +201,7 @@ fn stop_recording_finalizes_into_draft_combo() {
 fn empty_recording_does_not_create_combo() {
     let mut state = recording_state();
     let _ = update(&mut state, Message::Combos(CombosMessage::StopRecording));
-    let _ = update(&mut state, Message::MacroEventsLoaded(Ok(vec![])));
+    let _ = update(&mut state, Message::MacroEventsLoaded(2, Ok(vec![])));
     assert!(state.macro_recording.is_none());
     assert!(state.draft.as_ref().unwrap().current().combos.is_empty());
     assert!(state.toasts.iter().any(|t| t.text.contains("запись пуста")));
@@ -219,7 +220,7 @@ fn recording_error_stops_and_toasts() {
     let mut state = recording_state();
     let _ = update(
         &mut state,
-        Message::MacroEventsLoaded(Err("сервис недоступен".into())),
+        Message::MacroEventsLoaded(1, Err("сервис недоступен".into())),
     );
     assert!(state.macro_recording.is_none());
     assert!(state
@@ -280,26 +281,32 @@ fn combo_button_capture_writes_step_code() {
     assert!(!state.combo_button_armed);
     let _ = update(
         &mut state,
-        Message::ComboButtonEventsLoaded(Ok(vec![InputEvent {
-            seq: 5,
-            timestamp_ms: 100,
-            button: "B".into(),
-            pressed: true,
-            analog: None,
-        }])),
+        Message::ComboButtonEventsLoaded(
+            1,
+            Ok(vec![InputEvent {
+                seq: 5,
+                timestamp_ms: 100,
+                button: "B".into(),
+                pressed: true,
+                analog: None,
+            }]),
+        ),
     );
     assert!(state.combo_button_armed);
     assert_eq!(state.combo_button_seq, 5);
     // Новое нажатие после armed записывает кнопку в шаг.
     let _ = update(
         &mut state,
-        Message::ComboButtonEventsLoaded(Ok(vec![InputEvent {
-            seq: 6,
-            timestamp_ms: 200,
-            button: "A".into(),
-            pressed: true,
-            analog: None,
-        }])),
+        Message::ComboButtonEventsLoaded(
+            1,
+            Ok(vec![InputEvent {
+                seq: 6,
+                timestamp_ms: 200,
+                button: "A".into(),
+                pressed: true,
+                analog: None,
+            }]),
+        ),
     );
     assert!(state.combo_button_capture.is_none());
     match &state.draft.as_ref().unwrap().current().combos[0].steps[3] {
@@ -351,6 +358,103 @@ fn chord_editor_adds_changes_and_deletes_targets() {
         Message::Layout(LayoutMessage::DeleteChordTarget(0)),
     );
     assert_eq!(targets(&state).len(), 2);
+    assert!(state.draft.as_ref().unwrap().current().validate().is_ok());
+}
+
+#[test]
+fn activator_bindings_add_edit_guard_and_delete() {
+    use input_engine::activators::ActivatorKind;
+    let mut p = Profile::default();
+    p.layers[0].map.insert(
+        "M1".into(),
+        Action::Key {
+            code: "KEY_A".into(),
+        },
+    );
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(p)),
+        layout_selected: Some("M1".into()),
+        ..Default::default()
+    };
+    let bindings = |state: &FlyStation| {
+        state.draft.as_ref().unwrap().current().layers[0]
+            .activator_bindings
+            .clone()
+    };
+    // Добавление: первый свободный вид — Single, действие по умолчанию KEY_A.
+    let _ = update(
+        &mut state,
+        Message::Layout(LayoutMessage::AddActivatorBinding),
+    );
+    assert_eq!(bindings(&state).len(), 1);
+    assert_eq!(bindings(&state)[0].kind, ActivatorKind::Single);
+    assert_eq!(
+        bindings(&state)[0].action,
+        Action::Key {
+            code: "KEY_A".into()
+        }
+    );
+    // Действие привязки: Button B + Turbo-частота через смену типа.
+    let _ = update(
+        &mut state,
+        Message::Layout(LayoutMessage::BindingActionKind(
+            0,
+            ActionKindChoice::Button,
+        )),
+    );
+    let _ = update(
+        &mut state,
+        Message::Layout(LayoutMessage::BindingTargetChanged(0, "B".into())),
+    );
+    assert_eq!(
+        bindings(&state)[0].action,
+        Action::Button { code: "B".into() }
+    );
+    let _ = update(
+        &mut state,
+        Message::Layout(LayoutMessage::BindingActivatorKind(
+            0,
+            ActivatorKind::Double,
+        )),
+    );
+    let _ = update(
+        &mut state,
+        Message::Layout(LayoutMessage::BindingWindow(0, 400.0)),
+    );
+    assert_eq!(bindings(&state)[0].kind, ActivatorKind::Double);
+    assert_eq!(bindings(&state)[0].window_ms, 400);
+    // Вторая привязка получит следующий свободный вид (Single).
+    let _ = update(
+        &mut state,
+        Message::Layout(LayoutMessage::AddActivatorBinding),
+    );
+    assert_eq!(bindings(&state).len(), 2);
+    assert_eq!(bindings(&state)[1].kind, ActivatorKind::Single);
+    // Дубль вида запрещён: попытка вернуть вторую в Double — тост, без изменений.
+    let toasts_before = state.toasts.len();
+    let _ = update(
+        &mut state,
+        Message::Layout(LayoutMessage::BindingActivatorKind(
+            1,
+            ActivatorKind::Double,
+        )),
+    );
+    assert_eq!(bindings(&state)[1].kind, ActivatorKind::Single);
+    assert!(state.toasts.len() > toasts_before);
+    // Legacy-активатор основного действия тоже не даст занять Double.
+    let _ = update(
+        &mut state,
+        Message::Layout(LayoutMessage::ActivatorKind(ActivatorKind::Double)),
+    );
+    assert!(state.toasts.iter().any(|t| t.text.contains("уже назначен")));
+    assert!(state.draft.as_ref().unwrap().current().validate().is_ok());
+    // Удаление привязки.
+    let _ = update(
+        &mut state,
+        Message::Layout(LayoutMessage::DeleteActivatorBinding(0)),
+    );
+    assert_eq!(bindings(&state).len(), 1);
+    assert_eq!(bindings(&state)[0].kind, ActivatorKind::Single);
     assert!(state.draft.as_ref().unwrap().current().validate().is_ok());
 }
 
@@ -500,15 +604,56 @@ fn service_op_done_clears_busy_and_toasts() {
 }
 
 #[test]
-fn navigate_overview_clears_profiles_error() {
+fn navigate_profiles_clears_profiles_error() {
     let mut state = FlyStation {
         profiles_error: Some("сервис недоступен".into()),
         page: Page::Settings,
         ..Default::default()
     };
-    let _ = update(&mut state, Message::Navigate(Page::Overview));
-    assert_eq!(state.page, Page::Overview);
+    let _ = update(&mut state, Message::Navigate(Page::Profiles));
+    assert_eq!(state.page, Page::Profiles);
     assert!(state.profiles_error.is_none());
+}
+
+#[test]
+fn device_and_profiles_are_separate_tabs_with_single_highlight() {
+    // Регрессия редизайна: «Устройство» и «Профили» раньше делили
+    // один Page::Overview, и подсветка зависела от nav_focus —
+    // одна вкладка оставалась подсвеченной при выборе другой.
+    let mut state = FlyStation::default();
+    let _ = update(&mut state, Message::ActivateSection(NavSection::Profiles));
+    assert_eq!(state.page, Page::Profiles);
+    assert!(section_is_active(&state, NavSection::Profiles));
+    assert!(!section_is_active(&state, NavSection::Device));
+    // Фокус-кольцо следует за кликом мышью.
+    let sections = nav_sections(&state);
+    assert_eq!(
+        sections[state.nav_focus],
+        NavSection::Profiles,
+        "nav_focus должен следовать за выбранной секцией"
+    );
+    let _ = update(&mut state, Message::ActivateSection(NavSection::Device));
+    assert_eq!(state.page, Page::Overview);
+    assert!(section_is_active(&state, NavSection::Device));
+    assert!(!section_is_active(&state, NavSection::Profiles));
+}
+
+#[test]
+fn polling_rate_done_toasts_result() {
+    let mut state = FlyStation::default();
+    let _ = update(&mut state, Message::PollingRateDone(Ok(())));
+    assert!(state
+        .toasts
+        .iter()
+        .any(|t| t.text.contains("Частота опроса")));
+    let _ = update(
+        &mut state,
+        Message::PollingRateDone(Err("отказ демона".into())),
+    );
+    assert!(state
+        .toasts
+        .iter()
+        .any(|t| t.text.contains("не изменилась")));
 }
 
 #[test]
@@ -629,6 +774,281 @@ fn zone_mapping_editor_builds_engine_strings() {
 }
 
 #[test]
+fn stick_to_mouse_is_per_stick_in_analog_editor() {
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        analog_control: AnalogControl::LeftStick,
+        ..Default::default()
+    };
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::StickMouseEnabled(true)),
+    );
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::StickMouseSensitivityX(2000.0)),
+    );
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::SelectControl(AnalogControl::RightStick)),
+    );
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::StickMouseSensitivityY(3000.0)),
+    );
+    let draft = state.draft.as_ref().unwrap().current().clone();
+    assert!(draft.stick_to_mouse.left.enabled);
+    assert_eq!(draft.stick_to_mouse.left.sensitivity_x, 2000.0);
+    assert_eq!(draft.stick_to_mouse.left.sensitivity_y, 1000.0);
+    assert!(!draft.stick_to_mouse.right.enabled);
+    assert_eq!(draft.stick_to_mouse.right.sensitivity_x, 1000.0);
+    assert_eq!(draft.stick_to_mouse.right.sensitivity_y, 3000.0);
+    // Триггер stick→мышь не трогает.
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::SelectControl(AnalogControl::LeftTrigger)),
+    );
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::StickMouseEnabled(true)),
+    );
+    let draft = state.draft.as_ref().unwrap().current();
+    assert!(!draft.stick_to_mouse.right.enabled);
+    assert!(draft.validate().is_ok());
+}
+
+#[test]
+fn zone_mapping_editor_all_button_modes() {
+    use input_engine::combos::Combo;
+    use input_engine::profile::{Layer, RadialMenu, RadialSector};
+    let mut p = Profile::default();
+    p.layers.push(Layer {
+        name: "aim".into(),
+        map: Default::default(),
+        activators: Default::default(),
+        activator_bindings: Vec::new(),
+    });
+    p.combos.push(Combo {
+        name: "reload".into(),
+        steps: vec![input_engine::combos::ComboStep::PressKey {
+            code: "KEY_R".into(),
+        }],
+        repeat: 1,
+    });
+    p.radial_menus.push(RadialMenu {
+        name: "menu1".into(),
+        sectors: vec![
+            RadialSector {
+                label: "a".into(),
+                target: "key:KEY_A".into(),
+            },
+            RadialSector {
+                label: "b".into(),
+                target: "key:KEY_B".into(),
+            },
+        ],
+    });
+    p.analog
+        .left_stick
+        .zones
+        .push(input_engine::analog::AnalogZone {
+            name: "z1".into(),
+            min: 0.2,
+            max: 0.8,
+            mappings: vec![],
+            direction: input_engine::analog::ZoneDirection::Any,
+        });
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(p)),
+        analog_control: AnalogControl::LeftStick,
+        ..Default::default()
+    };
+    let mappings = |state: &FlyStation| {
+        state
+            .draft
+            .as_ref()
+            .unwrap()
+            .current()
+            .analog
+            .left_stick
+            .zones[0]
+            .mappings
+            .clone()
+    };
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::AddZoneMapping(0)),
+    );
+    assert_eq!(mappings(&state), vec!["key:KEY_A".to_string()]);
+    // Turbo: цель сохраняется при смене режима, подтип и частота правятся.
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneMappingKindChanged(
+            0,
+            0,
+            analog::ZoneMappingKind::Turbo,
+        )),
+    );
+    assert_eq!(mappings(&state), vec!["turbo:10:key:KEY_A".to_string()]);
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneMappingTargetChanged(
+            0,
+            0,
+            "KEY_R".into(),
+        )),
+    );
+    assert_eq!(mappings(&state), vec!["turbo:10:key:KEY_R".to_string()]);
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneMappingSubKindChanged(
+            0,
+            0,
+            analog::ZoneMappingKind::Button,
+        )),
+    );
+    assert_eq!(mappings(&state), vec!["turbo:10:button:A".to_string()]);
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneMappingTargetChanged(0, 0, "B".into())),
+    );
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneTurboRateChanged(0, 0, 20.0)),
+    );
+    assert_eq!(mappings(&state), vec!["turbo:20:button:B".to_string()]);
+    // Toggle сохраняет внутреннюю цель Turbo.
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneMappingKindChanged(
+            0,
+            0,
+            analog::ZoneMappingKind::Toggle,
+        )),
+    );
+    assert_eq!(mappings(&state), vec!["toggle:button:B".to_string()]);
+    // Комбо: дефолтная пара, правка/добавление/удаление целей.
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneMappingKindChanged(
+            0,
+            0,
+            analog::ZoneMappingKind::Chord,
+        )),
+    );
+    assert_eq!(
+        mappings(&state),
+        vec!["chord:key:KEY_LEFTCTRL+key:KEY_C".to_string()]
+    );
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneChordTargetChanged(
+            0,
+            0,
+            1,
+            "KEY_V".into(),
+        )),
+    );
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneAddChordTarget(0, 0)),
+    );
+    assert_eq!(
+        mappings(&state),
+        vec!["chord:key:KEY_LEFTCTRL+key:KEY_V+key:KEY_A".to_string()]
+    );
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneDeleteChordTarget(0, 0, 0)),
+    );
+    assert_eq!(
+        mappings(&state),
+        vec!["chord:key:KEY_V+key:KEY_A".to_string()]
+    );
+    // Именованные действия: первый существующий макрос/слой/меню.
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneMappingKindChanged(
+            0,
+            0,
+            analog::ZoneMappingKind::Combo,
+        )),
+    );
+    assert_eq!(mappings(&state), vec!["combo:reload".to_string()]);
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneMappingKindChanged(
+            0,
+            0,
+            analog::ZoneMappingKind::Shift,
+        )),
+    );
+    assert_eq!(mappings(&state), vec!["shift:aim".to_string()]);
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneMappingKindChanged(
+            0,
+            0,
+            analog::ZoneMappingKind::Radial,
+        )),
+    );
+    assert_eq!(mappings(&state), vec!["radial:menu1".to_string()]);
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneMappingKindChanged(
+            0,
+            0,
+            analog::ZoneMappingKind::GyroToggle,
+        )),
+    );
+    assert_eq!(mappings(&state), vec!["gyro_toggle".to_string()]);
+    assert!(
+        state.draft.as_ref().unwrap().current().validate().is_ok(),
+        "{:?}",
+        state.draft.as_ref().unwrap().current().validate()
+    );
+
+    // Без макросов в профиле режим «Макрос» не выбирается (тост).
+    let mut p2 = Profile::default();
+    p2.analog
+        .left_stick
+        .zones
+        .push(input_engine::analog::AnalogZone {
+            name: "z1".into(),
+            min: 0.2,
+            max: 0.8,
+            mappings: vec!["key:KEY_A".into()],
+            direction: input_engine::analog::ZoneDirection::Any,
+        });
+    let mut state2 = FlyStation {
+        draft: Some(ProfileDraft::new(p2)),
+        analog_control: AnalogControl::LeftStick,
+        ..Default::default()
+    };
+    let _ = update(
+        &mut state2,
+        Message::Analog(AnalogMessage::ZoneMappingKindChanged(
+            0,
+            0,
+            analog::ZoneMappingKind::Combo,
+        )),
+    );
+    assert_eq!(
+        state2
+            .draft
+            .as_ref()
+            .unwrap()
+            .current()
+            .analog
+            .left_stick
+            .zones[0]
+            .mappings,
+        vec!["key:KEY_A".to_string()]
+    );
+    assert!(!state2.toasts.is_empty());
+}
+
+#[test]
 fn number_edit_routes_to_analog_device_and_motion() {
     let mut state = FlyStation {
         draft: Some(ProfileDraft::new(Profile::default())),
@@ -714,4 +1134,325 @@ fn number_edit_turbo_rate_clamps_to_engine_limit() {
         Action::Turbo { rate_hz, .. } => assert_eq!(*rate_hz, 50),
         other => panic!("ожидался Turbo, получен {other:?}"),
     }
+}
+
+#[test]
+fn service_op_done_preserves_dirty_draft() {
+    // Аудит этап 4 (п.25): сервисная операция не должна молча терять
+    // несохранённые правки черновика перезагрузкой профиля.
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        service_busy: true,
+        ..Default::default()
+    };
+    let original = state.draft.as_ref().unwrap().current().gyro.sensitivity_x;
+    state
+        .draft
+        .as_mut()
+        .unwrap()
+        .edit(|p| p.gyro.sensitivity_x = original + 7.0);
+    assert!(state.draft.as_ref().unwrap().is_dirty());
+    let _ = update(
+        &mut state,
+        Message::ServiceOpDone(Ok("сервис установлен и запущен".into())),
+    );
+    let draft = state.draft.as_ref().unwrap();
+    assert!(
+        draft.is_dirty(),
+        "правка черновика потеряна сервисной операцией"
+    );
+    assert_eq!(draft.current().gyro.sensitivity_x, original + 7.0);
+    assert!(state
+        .toasts
+        .iter()
+        .any(|t| t.text.contains("не перезагружен")));
+}
+
+#[test]
+fn profile_loaded_never_overwrites_dirty_draft() {
+    // Даже прямой ответ загрузки профиля не затирает dirty-черновик.
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        ..Default::default()
+    };
+    state
+        .draft
+        .as_mut()
+        .unwrap()
+        .edit(|p| p.gyro.sensitivity_x = 9.0);
+    let mut other = Profile::default();
+    other.gyro.sensitivity_x = 3.0;
+    let toml = other.to_toml().unwrap();
+    // seq 0 == текущий profile_seq свежего состояния.
+    let _ = update(
+        &mut state,
+        Message::ProfileLoaded(0, Ok(("other".into(), toml))),
+    );
+    let draft = state.draft.as_ref().unwrap();
+    assert!(draft.is_dirty());
+    assert_eq!(draft.current().gyro.sensitivity_x, 9.0);
+}
+
+#[test]
+fn profile_applied_marks_draft_saved() {
+    // Аудит этап 4 (п.25): после Apply черновик чист, Revert не откатит
+    // к baseline до применения при живом профиле в демоне.
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        ..Default::default()
+    };
+    state
+        .draft
+        .as_mut()
+        .unwrap()
+        .edit(|p| p.gyro.sensitivity_x = 11.0);
+    assert!(state.draft.as_ref().unwrap().is_dirty());
+    let _ = update(&mut state, Message::ProfileApplied(Ok("default".into())));
+    let draft = state.draft.as_ref().unwrap();
+    assert!(!draft.is_dirty());
+    assert!(!draft.can_undo());
+    assert_eq!(draft.current().gyro.sensitivity_x, 11.0);
+}
+
+fn sample_live() -> LiveState {
+    LiveState {
+        buttons: vec!["A".into()],
+        hat: "center".into(),
+        lx: 0,
+        ly: 0,
+        rx: 0,
+        ry: 0,
+        lt: 0,
+        rt: 0,
+        gyro: [0.0; 3],
+        accel: [0.0; 3],
+        battery: None,
+        active_layer: "base".into(),
+        timestamp_ms: 1,
+        radial_menu: None,
+    }
+}
+
+#[test]
+fn snapshot_does_not_clobber_fresh_live_with_none() {
+    // Аудит этап 4 (п.27): пустой live в снапшоте не затирает свежий
+    // live от LiveTick (мерцание), а устаревший seq игнорируется.
+    let mut state = FlyStation {
+        live_state: Some(sample_live()),
+        ..Default::default()
+    };
+    let snap = DaemonSnapshot {
+        status: Some(connected_status()),
+        ..Default::default()
+    };
+    let _ = update(&mut state, Message::SnapshotLoaded(0, Box::new(snap)));
+    assert!(
+        state.live_state.is_some(),
+        "SnapshotLoaded затёр свежий live"
+    );
+    assert_eq!(
+        state.live_state.as_ref().unwrap().buttons,
+        vec!["A".to_string()]
+    );
+
+    // Устаревший ответ (seq ниже текущего) не применяется вообще.
+    state.snapshot_seq = 5;
+    let stale = DaemonSnapshot {
+        error: Some("сервис недоступен".into()),
+        ..Default::default()
+    };
+    let _ = update(&mut state, Message::SnapshotLoaded(4, Box::new(stale)));
+    assert!(state.status.is_some(), "устаревший snapshot применился");
+    assert!(state.error.is_none());
+}
+
+#[test]
+fn navigate_cancels_macro_recording() {
+    // Аудит этап 4 (п.27): навигация отменяет запись макроса.
+    let mut state = recording_state();
+    assert!(state.macro_recording.is_some());
+    let _ = update(&mut state, Message::Navigate(Page::Settings));
+    assert!(state.macro_recording.is_none());
+    assert!(state.toasts.iter().any(|t| t.text.contains("отменена")));
+}
+
+#[test]
+fn hotkeys_suppressed_during_button_capture_and_recording() {
+    // Аудит этап 4 (п.27): во время захвата хоткеи UI отключены.
+    let mut state = FlyStation {
+        combo_button_capture: Some((0, 0)),
+        ..Default::default()
+    };
+    assert!(hotkeys_suppressed(&state));
+    state.combo_button_capture = None;
+    assert!(!hotkeys_suppressed(&state));
+    state.macro_recording = Some(MacroRecording::new(0));
+    assert!(hotkeys_suppressed(&state));
+}
+
+#[test]
+fn analog_slider_drag_is_single_undo_step() {
+    // Аудит этап 4 (п.29): серия драга слайдера — transient, коммит
+    // по отпусканию даёт один шаг undo на всё перетаскивание.
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        analog_control: AnalogControl::LeftStick,
+        ..Default::default()
+    };
+    let original = state
+        .draft
+        .as_ref()
+        .unwrap()
+        .current()
+        .analog
+        .left_stick
+        .deadzone;
+    for v in [0.3, 0.45, 0.6] {
+        let _ = update(
+            &mut state,
+            Message::Analog(AnalogMessage::DeadzoneChanged(v)),
+        );
+    }
+    let draft = state.draft.as_ref().unwrap();
+    assert!((draft.current().analog.left_stick.deadzone - 0.6).abs() < 1e-6);
+    assert!(draft.is_dirty());
+    assert!(!draft.can_undo(), "драг ещё не закоммичен");
+    let _ = update(&mut state, Message::Analog(AnalogMessage::SliderReleased));
+    assert!(state.draft.as_ref().unwrap().can_undo());
+    let _ = update(&mut state, Message::DraftUndo);
+    let draft = state.draft.as_ref().unwrap();
+    assert!(!draft.is_dirty());
+    assert!((draft.current().analog.left_stick.deadzone - original).abs() < 1e-6);
+}
+
+#[test]
+fn invalid_hex_blocks_led_apply_and_marks_error() {
+    // Аудит этап 4 (п.28): невалидный HEX не записывает молча старый цвет.
+    let mut state = FlyStation {
+        led_color_text: "ZZZZZZ".into(),
+        led_rgb: [255, 0, 0],
+        ..Default::default()
+    };
+    let _ = update(&mut state, Message::Device(DeviceMessage::ApplySteady));
+    assert!(
+        !state.device_busy,
+        "LED-запись стартовала при невалидном HEX"
+    );
+    assert!(state.led_error.is_some());
+    assert!(state.toasts.iter().any(|t| t.text.contains("HEX")));
+}
+
+#[test]
+fn motion_text_fields_reject_non_finite_and_clamp() {
+    // Аудит этап 4 (п.28): текстовые поля motion — finite + clamp.
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        motion: Some(MotionSettings::from(&Profile::default())),
+        ..Default::default()
+    };
+    let before = state.motion.as_ref().unwrap().mouse_to_stick.sensitivity;
+    let _ = update(
+        &mut state,
+        Message::Motion(MotionMessage::MouseStickSensitivity("nan".into())),
+    );
+    let m = state.motion.as_ref().unwrap();
+    assert!(m.mouse_to_stick.sensitivity.is_finite());
+    assert_eq!(m.mouse_to_stick.sensitivity, before);
+    let _ = update(
+        &mut state,
+        Message::Motion(MotionMessage::MouseStickSensitivity("5".into())),
+    );
+    assert_eq!(
+        state.motion.as_ref().unwrap().mouse_to_stick.sensitivity,
+        0.1
+    );
+    let _ = update(
+        &mut state,
+        Message::Motion(MotionMessage::MouseStickDecay("999999".into())),
+    );
+    assert_eq!(
+        state.motion.as_ref().unwrap().mouse_to_stick.decay_ms,
+        10_000
+    );
+}
+
+#[test]
+fn palette_toggle_and_run_navigates() {
+    let mut state = FlyStation::default();
+    assert!(!state.palette_open);
+    let _ = update(&mut state, Message::TogglePalette);
+    assert!(state.palette_open);
+    let _ = update(&mut state, Message::PaletteQuery("настр".into()));
+    assert_eq!(state.palette_query, "настр");
+    let _ = update(&mut state, Message::PaletteRun(PaletteAction::GoSettings));
+    assert!(!state.palette_open);
+    assert_eq!(state.page, Page::Settings);
+}
+
+#[test]
+fn gamepad_dpad_moves_focus_and_a_activates_section() {
+    let mut state = FlyStation::default();
+    let mut live = sample_live();
+    live.buttons = vec!["DPAD_DOWN".into()];
+    let _ = update(&mut state, Message::LiveStateLoaded(0, Ok(live.clone())));
+    assert_eq!(state.nav_focus, 1);
+    // Пустой кадр: фронт отпускает, фокус не прыгает.
+    live.buttons = Vec::new();
+    let _ = update(&mut state, Message::LiveStateLoaded(0, Ok(live.clone())));
+    assert_eq!(state.nav_focus, 1);
+    live.buttons = vec!["DPAD_DOWN".into()];
+    let _ = update(&mut state, Message::LiveStateLoaded(0, Ok(live.clone())));
+    assert_eq!(state.nav_focus, 2);
+    // A выбирает секцию 2 (Стики → панель Analog).
+    live.buttons = vec!["A".into()];
+    let _ = update(&mut state, Message::LiveStateLoaded(0, Ok(live)));
+    assert_eq!(state.page, Page::Mapping);
+    assert_eq!(state.mapping_panel, MappingPanel::Analog);
+}
+
+#[test]
+fn window_resized_tracks_breakpoints() {
+    let mut state = FlyStation::default();
+    let _ = update(&mut state, Message::WindowResized(800.0));
+    assert_eq!(state.window_width, 800.0);
+    let _ = update(&mut state, Message::WindowResized(1440.0));
+    assert_eq!(state.window_width, 1440.0);
+}
+
+#[test]
+fn tester_records_samples_and_stops() {
+    let mut state = FlyStation {
+        backend: std::sync::Arc::new(crate::adapter::MockBackend::new()),
+        ..Default::default()
+    };
+    let _ = update(&mut state, Message::TesterToggleRecord);
+    assert!(state.tester_recording);
+    let _ = update(&mut state, Message::LiveStateLoaded(0, Ok(sample_live())));
+    assert_eq!(state.tester_samples.len(), 1);
+    assert!(
+        state.tester_samples[0].starts_with("1,A,center"),
+        "{}",
+        state.tester_samples[0]
+    );
+    let _ = update(&mut state, Message::TesterToggleRecord);
+    assert!(!state.tester_recording);
+    assert!(state.tester_samples.is_empty());
+}
+
+#[test]
+fn toast_action_unmute_dismisses_toast() {
+    let mut state = FlyStation {
+        backend: std::sync::Arc::new(crate::adapter::MockBackend::new()),
+        ..Default::default()
+    };
+    push_toast_kind(
+        &mut state,
+        ToastKind::Warning,
+        "пауза".into(),
+        TOAST_TTL_DEFAULT_MS,
+        Some(ToastAction::UnmuteOutput),
+    );
+    assert_eq!(state.toasts.len(), 1);
+    let _ = update(&mut state, Message::ToastActionPressed(0));
+    assert!(state.toasts.is_empty());
 }

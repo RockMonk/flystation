@@ -36,6 +36,16 @@ pub fn is_flydigi(vid: u16, pid: u16) -> bool {
     is_flydigi_v1(vid, pid) || (vid == FLYDIGI_V2_VID && matches!(pid, 0x2501 | 0x2502 | 0x2401))
 }
 
+/// Устройство, которое реально умеет открыть одна из сессий демона:
+/// Flydigi V1, Switch Pro или XInput-пад. Аудит 2026-12-10: hotplug
+/// раньше слал Connected для V2-PID, которые ни одна сессия открыть
+/// не может (discovery шире драйверов).
+pub fn is_supported_known(vid: u16, pid: u16) -> bool {
+    is_flydigi_v1(vid, pid)
+        || crate::switch::is_switch_pro(vid, pid)
+        || crate::xinput::is_xinput(vid, pid)
+}
+
 /// Устройство — vendor-интерфейс V1: совпал VID/PID и usage page 0xFFA0.
 pub fn is_vendor_device(d: &FoundDevice) -> bool {
     is_flydigi_v1(d.vid, d.pid) && d.usage_page == VENDOR_USAGE_PAGE

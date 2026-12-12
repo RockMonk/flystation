@@ -126,7 +126,7 @@ fn normalize_axis(raw: u16, center: u16, below: u16, above: u16) -> i16 {
     if extent == 0 {
         return 0;
     }
-    (delta * 32767 / i32::from(extent)).clamp(-32768, 32767) as i16
+    (delta.saturating_mul(32767) / i32::from(extent)).clamp(-32768, 32767) as i16
 }
 
 /// Сырой 12-битный стик в i16. Ось Y инвертируется: у Switch вверх —
@@ -138,8 +138,11 @@ pub fn normalize_stick(raw: (u16, u16), cal: &StickCalibration) -> (i16, i16) {
 }
 
 fn stick_raw(data: &[u8]) -> (u16, u16) {
-    let x = u16::from(data[0]) | ((u16::from(data[1]) & 0x0f) << 8);
-    let y = (u16::from(data[1]) >> 4) | (u16::from(data[2]) << 4);
+    let b0 = u16::from(data.first().copied().unwrap_or(0));
+    let b1 = u16::from(data.get(1).copied().unwrap_or(0));
+    let b2 = u16::from(data.get(2).copied().unwrap_or(0));
+    let x = b0 | ((b1 & 0x0f) << 8);
+    let y = (b1 >> 4) | (b2 << 4);
     (x, y)
 }
 
@@ -155,7 +158,10 @@ pub struct ImuSample {
 }
 
 fn i16_le(data: &[u8], offset: usize) -> i16 {
-    i16::from_le_bytes([data[offset], data[offset + 1]])
+    i16::from_le_bytes([
+        data.get(offset).copied().unwrap_or(0),
+        data.get(offset + 1).copied().unwrap_or(0),
+    ])
 }
 
 /// Три IMU-сэмпла стандартного репорта 0x30 (байты 13..49):
@@ -193,7 +199,7 @@ fn remap_imu(sample: ImuSample) -> ([f32; 3], [f32; 3]) {
 }
 
 fn battery_level(report: &[u8]) -> Option<u8> {
-    let level = report[2] >> 4;
+    let level = report.get(2).copied().unwrap_or(0) >> 4;
     if level % 2 == 1 {
         // Нечётный уровень — зарядка; конвенция DeviceState: 6.
         return Some(6);
@@ -212,12 +218,14 @@ pub fn parse_input(report: &[u8]) -> Option<DeviceState> {
 
 /// Разбор репорта 0x30: кнопки, крестовина, стики, цифровые
 /// триггеры ZL/ZR, батарея и последний IMU-сэмпл.
+/// Аудит 2026-12-10: репорт короче стандартных 49 байт отклоняется
+/// целиком (раньше принимался с молча занулённым IMU при 12..49).
 pub fn parse_input_calibrated(
     report: &[u8],
     left_cal: &StickCalibration,
     right_cal: &StickCalibration,
 ) -> Option<DeviceState> {
-    if report.len() < 12 || report[0] != REPORT_STANDARD {
+    if report.len() < 49 || report[0] != REPORT_STANDARD {
         return None;
     }
     let (right, shared, left) = (report[3], report[4], report[5]);
@@ -260,6 +268,9 @@ pub fn parse_input_calibrated(
     buttons |= hat.buttons();
     let (lx, ly) = normalize_stick(stick_raw(&report[6..9]), left_cal);
     let (rx, ry) = normalize_stick(stick_raw(&report[9..12]), right_cal);
+    // Берём только последний (самый свежий) из трёх сэмплов — как SDL:
+    // усреднение добавило бы фильтрацию/латентность gyro→mouse пути,
+    // а интеграторы углов на 60 Гц получают выборку каждые ~16 мс.
     let (accel, gyro) = parse_imu_samples(report)
         .map(|samples| remap_imu(samples[2]))
         .unwrap_or(([0.0; 3], [0.0; 3]));

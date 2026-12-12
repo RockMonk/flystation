@@ -24,6 +24,24 @@ pub enum Icon {
     Light,
     /// Ползунки (навигация «Настройки»).
     Settings,
+    /// Кнопки ABXY (навигация «Кнопки»).
+    Buttons,
+    /// Стик: окружность, точка центра и риски (навигация «Стики»).
+    Sticks,
+    /// Триггеры: два вертикальных бара (навигация «Триггеры»).
+    Triggers,
+    /// Гироскоп: окружность со стрелкой (навигация «Гироскоп»).
+    Gyro,
+    /// Макросы: молния (навигация «Макросы»).
+    Macros,
+    /// Вибрация: концентрические дуги (навигация «Вибрация»).
+    Rumble,
+    /// Тестер: линия активности (навигация «Тестер»).
+    Tester,
+    /// Пауза: две вертикальные черты (топбар).
+    Pause,
+    /// Поиск (командная палитра Ctrl+K).
+    Search,
 }
 
 /// Цвет значка из палитры темы.
@@ -136,7 +154,7 @@ impl<Message> canvas::Program<Message> for IconCanvas {
     ) -> Vec<Geometry> {
         let color = tone_color(self.tone, &theme.palette());
         let mut frame = scaled_frame(renderer, bounds);
-        let s = stroke(color, 2.0);
+        let s = stroke(color, 1.5);
         match self.icon {
             Icon::Undo => {
                 let tail = Path::new(|b| {
@@ -230,6 +248,85 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                     });
                     frame.stroke(&ray, s);
                 }
+            }
+            Icon::Buttons => {
+                for (x, y) in [(12.0, 5.0), (18.0, 12.0), (12.0, 19.0), (6.0, 12.0)] {
+                    frame.stroke(&Path::circle(Point::new(x, y), 2.6), s);
+                }
+                frame.fill(&Path::circle(Point::new(12.0, 12.0), 1.3), color);
+            }
+            Icon::Sticks => {
+                frame.stroke(&Path::circle(Point::new(12.0, 12.0), 8.5), s);
+                frame.fill(&Path::circle(Point::new(12.0, 12.0), 2.0), color);
+                for (x, y) in [(12.0, 2.6), (12.0, 21.4), (2.6, 12.0), (21.4, 12.0)] {
+                    frame.fill(&Path::circle(Point::new(x, y), 1.1), color);
+                }
+            }
+            Icon::Triggers => {
+                for (x, h) in [(7.0, 13.0), (16.0, 18.0)] {
+                    let bar = Path::new(|b| {
+                        b.move_to(Point::new(x, 21.0));
+                        b.line_to(Point::new(x, 21.0 - h));
+                    });
+                    frame.stroke(&bar, s);
+                    frame.fill(&Path::circle(Point::new(x, 21.0 - h), 2.4), color);
+                }
+            }
+            Icon::Gyro => {
+                frame.stroke(&Path::circle(Point::new(12.0, 12.0), 8.0), s);
+                let arrow = Path::new(|b| {
+                    b.move_to(Point::new(19.5, 8.5));
+                    b.line_to(Point::new(20.0, 12.0));
+                    b.line_to(Point::new(16.5, 11.0));
+                });
+                frame.stroke(&arrow, s);
+                frame.fill(&Path::circle(Point::new(12.0, 12.0), 1.6), color);
+            }
+            Icon::Macros => {
+                let bolt = Path::new(|b| {
+                    b.move_to(Point::new(13.0, 2.5));
+                    b.line_to(Point::new(5.5, 13.5));
+                    b.line_to(Point::new(10.5, 13.5));
+                    b.line_to(Point::new(9.0, 21.5));
+                    b.line_to(Point::new(18.5, 10.0));
+                    b.line_to(Point::new(13.5, 10.0));
+                    b.close();
+                });
+                frame.stroke(&bolt, s);
+            }
+            Icon::Rumble => {
+                for r in [3.5, 6.5, 9.5] {
+                    frame.stroke(&Path::circle(Point::new(12.0, 12.0), r), s);
+                }
+                frame.fill(&Path::circle(Point::new(12.0, 12.0), 1.8), color);
+            }
+            Icon::Tester => {
+                let wave = Path::new(|b| {
+                    b.move_to(Point::new(2.5, 12.0));
+                    b.line_to(Point::new(8.0, 12.0));
+                    b.line_to(Point::new(10.5, 5.0));
+                    b.line_to(Point::new(14.0, 19.0));
+                    b.line_to(Point::new(16.5, 12.0));
+                    b.line_to(Point::new(21.5, 12.0));
+                });
+                frame.stroke(&wave, s);
+            }
+            Icon::Pause => {
+                for x in [8.0, 14.5] {
+                    let bar = Path::new(|b| {
+                        b.move_to(Point::new(x, 5.0));
+                        b.line_to(Point::new(x, 19.0));
+                    });
+                    frame.stroke(&bar, s);
+                }
+            }
+            Icon::Search => {
+                frame.stroke(&Path::circle(Point::new(10.5, 10.5), 6.5), s);
+                let handle = Path::new(|b| {
+                    b.move_to(Point::new(15.5, 15.5));
+                    b.line_to(Point::new(21.0, 21.0));
+                });
+                frame.stroke(&handle, s);
             }
             Icon::Settings => {
                 for (y, knob) in [(6.0, 8.0), (12.0, 15.0), (18.0, 10.0)] {
