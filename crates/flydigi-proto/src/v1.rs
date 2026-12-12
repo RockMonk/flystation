@@ -73,6 +73,8 @@ pub enum V1Model {
     Vader4Pro,
     Apex4,
     Vader3Pro,
+    Vader2Pro,
+    Vader2,
     /// Неизвестный V1-геймпад: сохраняем прежнюю (Vader 4 Pro) логику,
     /// но не обещаем модель-специфичных возможностей в UI.
     Unknown,
@@ -80,13 +82,16 @@ pub enum V1Model {
 
 impl V1Model {
     /// Модель по байту `DeviceType` ответа device info.
-    /// 84 = Apex 4, 80/81 = Vader 3 Pro, 85/91/105 = Vader 4 Pro
+    /// 84 = Apex 4, 80/81 = Vader 3 Pro, 85/91/105 = Vader 4 Pro,
+    /// 22 = Vader 2 Pro, 20/21/23 = Vader 2
     /// (SDL `SDL_hidapi_flydigi.c`, flydigictl).
     pub fn from_device_type(device_type: u8) -> Self {
         match device_type {
             84 => Self::Apex4,
             80 | 81 => Self::Vader3Pro,
             85 | 91 | 105 => Self::Vader4Pro,
+            22 => Self::Vader2Pro,
+            20 | 21 | 23 => Self::Vader2,
             _ => Self::Unknown,
         }
     }
@@ -97,14 +102,25 @@ impl V1Model {
             Self::Vader4Pro => "Vader 4 Pro",
             Self::Apex4 => "Apex 4",
             Self::Vader3Pro => "Vader 3 Pro",
+            Self::Vader2Pro => "Vader 2 Pro",
+            Self::Vader2 => "Vader 2",
             Self::Unknown => "Unknown Flydigi V1",
         }
     }
 
     /// Есть ли физические кнопки C/Z (байт 7, биты 0/1).
-    /// У Apex 4 их нет; на Vader 3 Pro и Vader 4 Pro есть.
+    /// У Apex 4 их нет; на остальных моделях V1 есть (SDL: `has_cz`
+    /// у Vader 2/2 Pro/3/3 Pro/4 Pro).
     pub fn has_cz(self) -> bool {
         !matches!(self, Self::Apex4)
+    }
+
+    /// Отдаёт ли модель сенсоры (gyro/accel) в обычном режиме.
+    /// У Vader 2 / 2 Pro сенсоры сообщаются только при включённом на
+    /// самом паде gyro-mouse режиме, и SDL их не экспортирует
+    /// (`sensors_supported = false`); остальные V1-модели — отдают всегда.
+    pub fn has_sensors(self) -> bool {
+        !matches!(self, Self::Vader2Pro | Self::Vader2)
     }
 
     /// Есть ли отдельная вибрация триггеров. В V1-команде rumble байты
@@ -564,6 +580,10 @@ mod tests {
         for t in [85, 91, 105] {
             assert_eq!(V1Model::from_device_type(t), V1Model::Vader4Pro);
         }
+        assert_eq!(V1Model::from_device_type(22), V1Model::Vader2Pro);
+        for t in [20, 21, 23] {
+            assert_eq!(V1Model::from_device_type(t), V1Model::Vader2);
+        }
         assert_eq!(V1Model::from_device_type(28), V1Model::Unknown);
         assert_eq!(V1Model::from_device_type(0), V1Model::Unknown);
     }
@@ -582,6 +602,30 @@ mod tests {
         assert!(!V1Model::Apex4.config_writable());
         assert!(!V1Model::Vader3Pro.config_writable());
         assert!(V1Model::Vader4Pro.config_writable());
+        // Vader 2 / 2 Pro: тот же V1-протокол и C/Z, но без триггерных
+        // моторов, без записи конфига и без сенсоров в обычном режиме
+        // (SDL: sensors_supported только при gyro-mouse на самом паде).
+        for m in [V1Model::Vader2Pro, V1Model::Vader2] {
+            assert!(m.has_cz(), "{m:?}");
+            assert!(!m.has_trigger_rumble(), "{m:?}");
+            assert!(!m.has_digital_trigger_bits(), "{m:?}");
+            assert!(!m.config_writable(), "{m:?}");
+            assert!(!m.has_sensors(), "{m:?}");
+        }
+        assert!(V1Model::Vader4Pro.has_sensors());
+        assert!(V1Model::Apex4.has_sensors() && V1Model::Vader3Pro.has_sensors());
+    }
+
+    #[test]
+    fn vader2pro_buttons_use_same_v1_map_without_trigger_bits() {
+        let mut r = [0u8; 32];
+        r[OFF_EXTRA_BUTTONS] = BIT_C | BIT_Z | BIT_M1 | BIT_M4;
+        r[OFF_SHOULDER] = BIT_LT | BIT_RT | BIT_LB;
+        let b = parse_buttons_model(&r, V1Model::Vader2Pro);
+        assert!(b.contains(Buttons::C | Buttons::Z | Buttons::M1 | Buttons::M4 | Buttons::LB));
+        // Аппаратные биты триггеров для V2P не используются (как у Apex 4):
+        // остаётся только аналоговый порог в parse_input_model.
+        assert!(!b.intersects(Buttons::LT_DIGITAL | Buttons::RT_DIGITAL));
     }
 
     #[test]

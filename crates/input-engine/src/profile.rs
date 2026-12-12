@@ -33,6 +33,8 @@ pub const DEVICE_VADER4PRO: &str = "vader4pro";
 /// модели.
 pub const DEVICE_APEX4: &str = "apex4";
 pub const DEVICE_VADER3PRO: &str = "vader3pro";
+pub const DEVICE_VADER2PRO: &str = "vader2pro";
+pub const DEVICE_VADER2: &str = "vader2";
 pub const DEVICE_XINPUT: &str = "xinput";
 pub const DEVICE_SWITCH_PRO: &str = "switch-pro";
 
@@ -42,6 +44,8 @@ pub fn device_for_v1_model(model: flydigi_proto::v1::V1Model) -> &'static str {
     match model {
         flydigi_proto::v1::V1Model::Apex4 => DEVICE_APEX4,
         flydigi_proto::v1::V1Model::Vader3Pro => DEVICE_VADER3PRO,
+        flydigi_proto::v1::V1Model::Vader2Pro => DEVICE_VADER2PRO,
+        flydigi_proto::v1::V1Model::Vader2 => DEVICE_VADER2,
         _ => DEVICE_VADER4PRO,
     }
 }
@@ -51,7 +55,9 @@ pub fn device_for_v1_model(model: flydigi_proto::v1::V1Model) -> &'static str {
 /// `xinput` — «xinput». Неизвестное значение — None.
 pub fn connected_kind_of(device: &str) -> Option<&'static str> {
     match device {
-        "vader4pro" | "apex4" | "vader3pro" | "flydigi-v1" => Some("flydigi-v1"),
+        "vader4pro" | "apex4" | "vader3pro" | "vader2pro" | "vader2" | "flydigi-v1" => {
+            Some("flydigi-v1")
+        }
         "xinput" => Some("xinput"),
         "switch-pro" => Some("switch-pro"),
         _ => None,
@@ -125,6 +131,8 @@ pub fn device_label(device: &str) -> &'static str {
         DEVICE_VADER4PRO => "Vader 4 Pro",
         DEVICE_APEX4 => "Apex 4",
         DEVICE_VADER3PRO => "Vader 3 Pro",
+        DEVICE_VADER2PRO => "Vader 2 Pro",
+        DEVICE_VADER2 => "Vader 2",
         _ => match connected_kind_of(device) {
             Some("xinput") => "XInput Controller",
             Some("switch-pro") => "Switch Pro Controller",
@@ -1200,6 +1208,10 @@ mod tests {
         assert_eq!(device_label("vader4pro"), "Vader 4 Pro");
         assert_eq!(device_label("apex4"), "Apex 4");
         assert_eq!(device_label("vader3pro"), "Vader 3 Pro");
+        assert_eq!(device_label("vader2pro"), "Vader 2 Pro");
+        assert_eq!(device_label("vader2"), "Vader 2");
+        assert!(profile_matches_connected("vader2pro", "flydigi-v1"));
+        assert!(can_apply_to_connected("vader2pro", "flydigi-v1"));
         assert_eq!(device_label("xinput"), "XInput Controller");
         assert_eq!(device_label("switch-pro"), "Switch Pro Controller");
         assert_eq!(default_device_for_connected_kind("xinput"), "xinput");
@@ -1219,6 +1231,14 @@ mod tests {
         assert_eq!(
             device_for_v1_model(flydigi_proto::v1::V1Model::Vader4Pro),
             "vader4pro"
+        );
+        assert_eq!(
+            device_for_v1_model(flydigi_proto::v1::V1Model::Vader2Pro),
+            "vader2pro"
+        );
+        assert_eq!(
+            device_for_v1_model(flydigi_proto::v1::V1Model::Vader2),
+            "vader2"
         );
     }
 }

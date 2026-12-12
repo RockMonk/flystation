@@ -1859,3 +1859,14 @@ V4P, затем Switch Pro), по выбору пользователя.
 Проверка:
   - cargo test --workspace — 368 passed, 0 failed (было 360; +v1: модель по DeviceType, способности, кнопки Apex 4 без C/Z и hair-trigger, масштабы сенсоров, эквивалентность legacy-обёрток; +profile: device apex4/vader3pro; +adapter: capabilities по device_type; +ipc: гейт записи блокирует Apex 4/V3P и отсутствие device info, чтение не блокирует)
   - cargo clippy --workspace --all-targets -- -D warnings — OK; cargo fmt --check — OK
+
+2026-12-12 — Flydigi Vader 2 Pro и Vader 2: модели V1-протокола (experimental)
+Файлы:
+  - crates/flydigi-proto/src/v1.rs (V1Model::Vader2Pro по DeviceType 22 и Vader2 по 20/21/23; has_cz=true — как у V3P/V4P по SDL; has_trigger_rumble/has_digital_trigger_bits/config_writable=false; has_sensors()=false: у Vader 2/2 Pro сенсоры сообщаются только при включённом на самом паде gyro-mouse режиме, SDL их не экспортирует; масштабы сенсоров временно V4P-запасные и помечены непроверенными)
+  - crates/input-engine/src/profile.rs (device = "vader2pro"/"vader2" → connected_kind "flydigi-v1", подписи, device_for_v1_model)
+  - crates/flystation-ui/src/adapter.rs (has_gyro берётся из V1Model::has_sensors(); для V2/V2P секция gyro скрыта)
+  - crates/flystationd/src/ipc.rs (тест гейта записи дополнен типами 22 и 20)
+  - README.md (Vader 2/2 Pro в списке V1-моделей)
+Проверка:
+  - cargo test -p flydigi-proto -p input-engine -p flystation-ui -p flystationd — OK (+модель по DeviceType, способности V2/V2P, карта кнопок V2P без цифровых битов триггеров, capabilities по device_type, гейт записи)
+  - Живая проверка на реальном Vader 2 Pro владельца ещё впереди: подключение по проводу/донглу в DInput, flystation-cli info должен напечатать model=Vader 2 Pro
