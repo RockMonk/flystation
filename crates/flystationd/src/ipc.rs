@@ -1392,7 +1392,7 @@ mod tests {
         assert!(device_op_write_gate_error(&state_with_device_type(Some(105))).is_none());
         assert!(device_op_write_gate_error(&state_with_device_type(Some(28))).is_none());
         // Apex 4 и Vader 3 Pro: раскладка конфига не проверена — только чтение.
-        for t in [84u16, 80, 81] {
+        for t in [84u16, 80, 81, 22, 20] {
             let s = state_with_device_type(Some(t));
             assert!(
                 device_op_write_gate_error(&s).is_some(),
