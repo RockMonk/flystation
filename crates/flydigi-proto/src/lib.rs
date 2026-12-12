@@ -7,6 +7,7 @@
 pub mod config;
 pub mod discovery;
 pub mod error;
+pub mod sony;
 pub mod state;
 pub mod switch;
 pub mod v1;

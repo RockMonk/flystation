@@ -71,6 +71,28 @@ pub fn capabilities_for(connected_kind: &str, device_type: Option<u16>) -> Capab
             polling_rates_hz: &[],
             polling_mutable: false,
         },
+        // Sony через evdev (hid-playstation): gyro/accel с узла Motion
+        // Sensors есть, Flydigi-конфига и LED-подсветки нет, отдельных
+        // моторов триггеров нет. Лепестки M1–M4 — только у Edge.
+        "dualshock4" | "dualsense" | "dualsense-edge" => {
+            let edge = connected_kind == "dualsense-edge";
+            Capabilities {
+                device_kind: connected_kind.to_string(),
+                has_gyro: true,
+                has_led_config: false,
+                has_back_buttons: edge,
+                has_trigger_rumble: false,
+                config_writable: false,
+                hidden_buttons: if edge {
+                    &["C", "Z", "CAPTURE", "FN"]
+                } else {
+                    &["M1", "M2", "M3", "M4", "C", "Z", "CAPTURE", "FN"]
+                },
+                output_kinds: &["xinput", "switch-pro", "native"],
+                polling_rates_hz: &flystation_ipc::POLLING_RATES_HZ,
+                polling_mutable: true,
+            }
+        }
         _ => {
             let model = device_type
                 .map(|t| input_engine::V1Model::from_device_type(t as u8))
@@ -534,6 +556,19 @@ mod tests {
             assert!(!v2.has_led_config && !v2.config_writable, "device_type={t}");
             assert!(!v2.has_trigger_rumble, "device_type={t}");
         }
+        // Sony: gyro есть, конфига/триггерной вибрации нет; лепестки — только Edge.
+        let ds = capabilities_for("dualsense", None);
+        assert!(ds.has_gyro && !ds.has_led_config && !ds.has_trigger_rumble);
+        assert!(!ds.has_back_buttons);
+        assert!(ds.hidden_buttons.contains(&"M1") && ds.hidden_buttons.contains(&"FN"));
+        assert!(ds.polling_mutable);
+        let edge = capabilities_for("dualsense-edge", None);
+        assert!(edge.has_back_buttons);
+        assert!(!edge.hidden_buttons.contains(&"M1"));
+        assert!(edge.hidden_buttons.contains(&"C"));
+        let ds4 = capabilities_for("dualshock4", None);
+        assert_eq!(ds4.device_kind, "dualshock4");
+        assert!(ds4.has_gyro && !ds4.config_writable);
     }
 
     #[tokio::test]

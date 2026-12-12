@@ -89,6 +89,11 @@ fn run_daemon() -> anyhow::Result<()> {
             if let Err(e) = run_xinput_session(&p, &shutdown, &shared_state) {
                 tracing::warn!(error = %e, "сессия XInput завершена, переподключение...");
             }
+        } else if let Some((kind, p, motion)) = find_sony_path() {
+            if let Err(e) = run_sony_session(kind, &p, motion.as_deref(), &shutdown, &shared_state)
+            {
+                tracing::warn!(error = %e, "сессия Sony завершена, переподключение...");
+            }
         } else {
             tracing::debug!("устройство не найдено, ожидание...");
             std::thread::sleep(Duration::from_secs(1));
@@ -120,6 +125,17 @@ fn find_switch_path() -> Option<String> {
 #[cfg(target_os = "linux")]
 fn find_xinput_path() -> Option<std::path::PathBuf> {
     platform::linux::find_xinput_path()
+}
+
+/// Sony-контроллер (DS4/DualSense/Edge) среди evdev-узлов hid-playstation:
+/// (модель, gamepad-узел, узел Motion Sensors если есть).
+#[cfg(target_os = "linux")]
+fn find_sony_path() -> Option<(
+    flydigi_proto::sony::SonyKind,
+    std::path::PathBuf,
+    Option<std::path::PathBuf>,
+)> {
+    platform::linux::find_sony_paths()
 }
 
 /// Достаточно ли изменился аналог для записи нового снимка (deadband):
@@ -159,7 +175,35 @@ fn run_xinput_session(
     shutdown: &AtomicBool,
     shared_state: &Arc<Mutex<SharedState>>,
 ) -> anyhow::Result<()> {
-    let result = run_xinput_session_inner(path, shutdown, shared_state);
+    let result = (|| {
+        let pad = platform::linux::XInputPad::open(path)
+            .map_err(|e| anyhow::anyhow!("open XInput {}: {e}", path.display()))?;
+        run_evdev_session_inner(pad, "xinput", "XInput", path, shutdown, shared_state)
+    })();
+    clear_session_state(shared_state);
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn run_sony_session(
+    kind: flydigi_proto::sony::SonyKind,
+    path: &std::path::Path,
+    motion_path: Option<&std::path::Path>,
+    shutdown: &AtomicBool,
+    shared_state: &Arc<Mutex<SharedState>>,
+) -> anyhow::Result<()> {
+    let result = (|| {
+        let pad = platform::linux::SonyPad::open(path, motion_path)
+            .map_err(|e| anyhow::anyhow!("open Sony {}: {e}", path.display()))?;
+        run_evdev_session_inner(
+            pad,
+            kind.connected_kind(),
+            kind.name(),
+            path,
+            shutdown,
+            shared_state,
+        )
+    })();
     clear_session_state(shared_state);
     result
 }
@@ -1033,13 +1077,14 @@ fn run_switch_session_inner(
 }
 
 #[cfg(target_os = "linux")]
-fn run_xinput_session_inner(
+fn run_evdev_session_inner<P: platform::linux::EvdevGamepad>(
+    mut pad_in: P,
+    kind: &str,
+    label: &str,
     path: &std::path::Path,
     shutdown: &AtomicBool,
     shared_state: &Arc<Mutex<SharedState>>,
 ) -> anyhow::Result<()> {
-    let mut xpad = platform::linux::XInputPad::open(path)
-        .map_err(|e| anyhow::anyhow!("open XInput {}: {e}", path.display()))?;
     let backend = platform::linux::LinuxOutput;
     // Виртуальный пад создаётся sync_output_pad по output_device
     // применённого профиля; в родном режиме (native) его нет.
@@ -1070,7 +1115,7 @@ fn run_xinput_session_inner(
     if let Ok(mut s) = shared_state.lock() {
         s.device_connected = true;
         s.device_path = Some(path.display().to_string());
-        s.device_kind = "xinput".to_string();
+        s.device_kind = kind.to_string();
         s.device_info = None;
         s.led_summary = None;
         s.device_summary = None;
@@ -1080,7 +1125,7 @@ fn run_xinput_session_inner(
         s.device_cfg_error = None;
     }
     let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
-    tracing::info!(profile = %engine.profile().name, path = %path.display(), "XInput passthrough активен (evdev grab + виртуальный пад)");
+    tracing::info!(profile = %engine.profile().name, path = %path.display(), kind, "{label} passthrough активен (evdev grab + виртуальный пад)");
     const METRICS_INTERVAL: Duration = Duration::from_secs(1);
     const LIVE_INTERVAL: Duration = Duration::from_millis(33);
     const DEVICE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
@@ -1115,10 +1160,10 @@ fn run_xinput_session_inner(
             &mut output_attempt,
         );
         // Родной режим: физический геймпад виден играм, захват снят.
-        xpad.set_grabbed(!input_engine::profile::is_native_output(
+        pad_in.set_evdev_grabbed(!input_engine::profile::is_native_output(
             &engine.profile().output_device,
         ));
-        reject_pending_device_op(shared_state, "XInput");
+        reject_pending_device_op(shared_state, label);
         // Пейсинг хост-опроса (как в V1-сессии): частота из SharedState
         // раз в 100 мс, сон до следующего периода при заданной частоте.
         if poll_last_cfg
@@ -1148,23 +1193,24 @@ fn run_xinput_session_inner(
             }
             next_poll_at = Some(now + interval);
         }
-        xpad.poll_timeout(if throttled { 0 } else { 5 })
-            .map_err(|e| anyhow::anyhow!("чтение XInput {}: {e}", path.display()))?;
+        pad_in
+            .poll_evdev(if throttled { 0 } else { 5 })
+            .map_err(|e| anyhow::anyhow!("чтение {label} {}: {e}", path.display()))?;
         let frame_start = Instant::now();
         if last_device_check.elapsed() >= DEVICE_CHECK_INTERVAL {
             last_device_check = Instant::now();
             if !path.exists() {
-                anyhow::bail!("XInput-устройство отключено");
+                anyhow::bail!("{label}-устройство отключено");
             }
-            // XInput — event-driven: в простое событий нет, поэтому
+            // evdev — event-driven: в простое событий нет, поэтому
             // stall-таймаут на молчание здесь неприменим. Живость
             // проверяем ioctl-пробником; при ENODEV сессия завершается
             // и внешний цикл переоткроет устройство.
-            if let Err(e) = xpad.check_alive() {
-                anyhow::bail!("XInput-устройство недоступно: {e}");
+            if let Err(e) = pad_in.check_evdev_alive() {
+                anyhow::bail!("{label}-устройство недоступно: {e}");
             }
         }
-        let mut s = xpad.state();
+        let mut s = pad_in.evdev_state();
         s.timestamp_ms = now_wall_ms();
         record_macro_input(
             shared_state,
@@ -1267,8 +1313,8 @@ fn run_xinput_session_inner(
         }
         mixer.set_level(engine.profile().rumble_level);
         if let Some(cmd) = mixer.poll(Instant::now()) {
-            if let Err(e) = xpad.set_rumble(cmd) {
-                tracing::warn!(error = %e, "не удалось отправить вибрацию XInput");
+            if let Err(e) = pad_in.set_evdev_rumble(cmd) {
+                tracing::warn!(error = %e, "не удалось отправить вибрацию {label}");
             }
         }
         if last_metrics.elapsed() >= METRICS_INTERVAL {

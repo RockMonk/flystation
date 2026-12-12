@@ -37,13 +37,14 @@ pub fn is_flydigi(vid: u16, pid: u16) -> bool {
 }
 
 /// Устройство, которое реально умеет открыть одна из сессий демона:
-/// Flydigi V1, Switch Pro или XInput-пад. Аудит 2026-12-10: hotplug
+/// Flydigi V1, Switch Pro, XInput-пад или Sony (evdev). Аудит 2026-12-10: hotplug
 /// раньше слал Connected для V2-PID, которые ни одна сессия открыть
 /// не может (discovery шире драйверов).
 pub fn is_supported_known(vid: u16, pid: u16) -> bool {
     is_flydigi_v1(vid, pid)
         || crate::switch::is_switch_pro(vid, pid)
         || crate::xinput::is_xinput(vid, pid)
+        || crate::sony::sony_kind(vid, pid).is_some()
 }
 
 /// Устройство — vendor-интерфейс V1: совпал VID/PID и usage page 0xFFA0.
@@ -108,7 +109,11 @@ mod tests {
         assert!(is_flydigi(0x04b4, 0x2412));
         assert!(is_flydigi(0x37d7, 0x3001));
         assert!(is_flydigi(0x37d7, 0x2401));
-        assert!(!is_flydigi(0x054c, 0x05c4)); // Sony DS4
+        assert!(!is_flydigi(0x054c, 0x05c4)); // Sony DS4 — не Flydigi
+        assert!(is_supported_known(0x054c, 0x05c4)); // но сессия Sony его открывает
+        assert!(is_supported_known(0x054c, 0x0ce6));
+        assert!(is_supported_known(0x054c, 0x0df2));
+        assert!(!is_supported_known(0x054c, 0x0268)); // DualShock 3 не поддерживаем
     }
 
     fn dev(interface: i32, usage_page: u16, path: &str) -> FoundDevice {
