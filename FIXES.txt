@@ -2024,4 +2024,5 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
   - .github/workflows/ci.yml: шаг «Enable /dev/uinput for loopback tests» (modprobe uinput + chmod a+rw, Linux-only) — штатно тест на CI выполняется, а не пропускается.
   - Причина: репозиторий новый, CI ни разу не запускался; на раннере /dev/uinput root-only (PermissionDenied), локально ACL uaccess даёт доступ.
   - Второй прогон: uinput создался, но evdev-узел не появился за 500 мс (udev раннера медленный/не создаёт узел) — ожидание увеличено до 3 с (150×20 мс), при отсутствии узла тест вежливо пропускается (eprintln + return). На машине владельца выполняется полностью (0.34 с).
+  - Третий прогон: все 4 джоба CI зелёные (ubuntu test, windows test, audit, deny); loopback-тест на раннере ВЫПОЛНИЛСЯ полностью (3 с ожидания хватило, не пропущен).
   - Проверка: fmt/clippy чисто, platform 25 тестов зелёные (loopback выполнен, не пропущен).
