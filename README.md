@@ -61,7 +61,7 @@ talk to the daemon over a Unix-socket JSON IPC.
 | **Flydigi Vader 4 Pro** (2.4G dongle, DInput, V1 protocol `04b4:2412`) | All buttons incl. M1–M4/C/Z, sticks, triggers, gyro, D-pad; remapping, profiles, Shift layers, combos, zones, radial menu, gyro→mouse; LED & stick-curve writes, config backup/restore; macro recording |
 | **Vader 4 Pro in XInput mode** (dongle `045e:028e`, evdev/xpad) | Connection, buttons/sticks, Xbox layout, profile separation, rumble |
 | **Vader 4 Pro in Switch Pro mode over Bluetooth** (`057e:2009`) | Buttons, D-pad, sticks, HD rumble, IMU gyro→mouse (axis mapping confirmed), no double input |
-| **Flydigi Vader 2 / Vader 2 Pro** (`04b4:2412`, DeviceType 20/21/22/23) | Model detection via `0xEC` info response, packed 12-bit gyro parsing, **LED writes** (steady colors + off, hardware-verified); main config is read-only |
+| **Flydigi Vader 2 / Vader 2 Pro** (`04b4:2412`, DeviceType 20/21/22/23) | Model detection via `0xEC` info response, packed 12-bit gyro parsing, **LED writes** (steady colors + off, hardware-verified); full config writes enabled (the write path is hardware-verified by the LED patch) |
 
 ### 🧪 Experimental — implemented, NOT hardware-verified
 
