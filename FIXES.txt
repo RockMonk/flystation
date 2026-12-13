@@ -1905,3 +1905,9 @@ V4P, затем Switch Pro), по выбору пользователя.
   - cargo test --workspace — 379 passed, 0 failed (было 373; +packed gyro, +V1 parse/roundtrip, +reader merge, +device_op merge/stall/summary)
   - cargo clippy --workspace --all-targets -- -D warnings — OK; cargo fmt --check — OK
   - Живой пад: flystation-cli device-config show через демона — 520 байт, имя «我的默认配置», LED (mode 0, period 30, цвета 00 74 FF), roundtrip OK (бит-в-бит); stick-curve show V1 — кривые по умолчанию. Гироскоп в UI — на проверке владельцем.
+
+2026-12-13 — follow-up: цель gyro (мышь/стик) в essentials
+Владелец подтвердил: секция Gyro и живые значения работают, но «не вижу функции гиро в мышь» — выбор цели жил только в свёрнутом advanced-блоке профиля.
+  - crates/flystation-ui/src/pages/motion.rs: чипы «Цель gyro: мышь/стик» в essentials + MotionMessage::GyroTarget.
+  - crates/flystation-ui/src/app.rs: GyroTarget применяется и в MotionSettings, и в черновик профиля (тест gyro_target_chip_applies_to_motion_and_draft).
+Проверка: cargo test --workspace — 380 passed; clippy/fmt чистые.
