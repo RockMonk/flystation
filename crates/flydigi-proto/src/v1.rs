@@ -404,9 +404,20 @@ pub fn device_info_request() -> [u8; 12] {
     p
 }
 
-/// Пакет вибрации (V1): `[05 0F left right lt rt]` (0..255).
-pub fn rumble_packet(left: u8, right: u8, lt: u8, rt: u8) -> [u8; 6] {
-    [REPORT_ID_COMMAND, CMD_RUMBLE, left, right, lt, rt]
+/// Пакет вибрации (V1): `[05 0F left right lt rt 00×6]` (0..255).
+/// Командный канал V1 — 12-байтные репорты (как device-info и config);
+/// SDL шлёт 6 байт, и V4P это терпит, но прошивка Vader 2/2 Pro короткий
+/// репорт разбирает некорректно (минимальная вибрация при любых значениях,
+/// жалоба владельца 2026-12-13) — нулевой паддинг до полного размера.
+pub fn rumble_packet(left: u8, right: u8, lt: u8, rt: u8) -> [u8; 12] {
+    let mut p = [0u8; 12];
+    p[0] = REPORT_ID_COMMAND;
+    p[1] = CMD_RUMBLE;
+    p[2] = left;
+    p[3] = right;
+    p[4] = lt;
+    p[5] = rt;
+    p
 }
 
 /// Ответ на device info (поля измерены на Apex 4; для V4P сверяется в Фазе 0).
@@ -547,7 +558,16 @@ mod tests {
     #[test]
     fn packets() {
         assert_eq!(device_info_request()[0..2], [0x05, 0xEC]);
-        assert_eq!(rumble_packet(1, 2, 3, 4), [0x05, 0x0F, 1, 2, 3, 4]);
+        // Rumble — полный 12-байтный репорт командного канала (Vader 2/2 Pro
+        // не разбирает короткий 6-байтный, жалоба владельца 2026-12-13).
+        assert_eq!(
+            rumble_packet(1, 2, 3, 4),
+            [0x05, 0x0F, 1, 2, 3, 4, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            rumble_packet(0, 0, 0, 0),
+            [0x05, 0x0F, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
     }
 
     #[test]

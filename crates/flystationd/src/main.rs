@@ -723,12 +723,16 @@ fn run_session_inner(
             } else {
                 (0, 0)
             };
-            hid.write(&flydigi_proto::v1::rumble_packet(
-                (cmd.left >> 8) as u8,
-                (cmd.right >> 8) as u8,
+            let (l, r) = ((cmd.left >> 8) as u8, (cmd.right >> 8) as u8);
+            tracing::debug!(
+                left = l,
+                right = r,
                 lt,
                 rt,
-            ))?;
+                model = v1_model.name(),
+                "rumble → устройство (V1)"
+            );
+            hid.write(&flydigi_proto::v1::rumble_packet(l, r, lt, rt))?;
         }
         if last_metrics.elapsed() >= METRICS_INTERVAL {
             last_metrics = Instant::now();
