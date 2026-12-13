@@ -1884,3 +1884,24 @@ V4P, затем Switch Pro), по выбору пользователя.
 Проверка:
   - cargo test --workspace — 373 passed, 0 failed (было 369; +sony: kind по PID, стандартная карта кнопок, нормализация по диапазонам, hat и масштабы motion; +profile/adapter: Sony-значения и capabilities; +hotplug: классификация Sony)
   - cargo clippy --workspace --all-targets -- -D warnings — OK; cargo fmt --check — OK
+
+2026-12-13 — Vader 2 (DeviceType 20, «Vader 2 Pro» владельца): гироскоп, подсветка, чтение конфига
+Запрос: подключил Vader 2 Pro — нет настройки гироскопа и подсветки.
+Живая диагностика (донгл 2.4G, hidraw6): пад отдаёт DeviceType=20 (по SDL/flydigictl — Vader 2, не 22), fw 6155.
+Сырые захваты vendor-репорта (3 окна, вкл. направленные yaw/pitch-фазы с корреляцией REL_X/REL_Y мыши пада = 1.00):
+  - accel (11..16) всегда нули, gyro-поля V4P (26/18/29) — константы: у V2 другой формат сенсоров.
+  - Живые gyro-оси упакованы в байтах 4..6: yaw = int12(byte4 | (byte5&0xF)<<8), pitch = int12((byte5>>4) | byte6<<4) — активны в обычном режиме и в gyro-mouse; roll нет.
+  - Config-блоб версии 0.1 (поколение V1): имя GBK «我的默认配置» (2..14), Basic LED (14..24), ключи 32×1Б (24..56), JoyMapping (56..66), резерв (66..76), motion (76..83); раскладка — декомпилированный Space Station 1.0.5.6 + живые земельные метки. Отдельного LED-блоба (cmd 229) у поколения нет — пад молчит; подсветка = Basic LED основного конфига.
+  - Передача конфига 235 по донглу теряет ~15% пакетов в каждой попытке (отдельные редко): строго последовательный ридер flydigictl не собирается никогда; в Python слияние собрало блоб с 11-й передачи.
+Сделано:
+  - crates/flydigi-proto/src/config.rs: ConfigReader принимает пакеты в любом порядке и не сбрасывается между попытками; V1-парсер/сериализатор (parse_config_v1/serialize_config_v1, GBK-имя через encoding_rs), roundtrip побитово.
+  - crates/flystationd/src/device_op.rs: ретраи чтения без прогресса только 3 подряд (+потолок 20 суммарно); сводка device_summary_any диспетчит V1/V2 (подсветка видна на странице «Устройство»).
+  - crates/flydigi-proto/src/v1.rs: gyro_packed_raw + parse_gyro_model для V2/V2P (масштаб оценочный 2.0 °/с за LSB, знаки по направлению мыши пада), has_packed_gyro.
+  - crates/flystation-ui/src/adapter.rs: секция Gyro для V2/V2P включена (has_packed_gyro).
+  - crates/flystation-cli: device-config show и stick-curve show понимают V1-блоб.
+  - crates/flydigi-proto/Cargo.toml + Cargo.toml: зависимость encoding_rs 0.8 (GBK-имя профиля).
+Не включено сознательно: запись конфига/LED для V2 (config_writable=false как раньше) — раскладка теперь известна и roundtrip проверен на живом паде, но запись не тестировалась; после успешного живого теста записи можно поднять.
+Проверка:
+  - cargo test --workspace — 379 passed, 0 failed (было 373; +packed gyro, +V1 parse/roundtrip, +reader merge, +device_op merge/stall/summary)
+  - cargo clippy --workspace --all-targets -- -D warnings — OK; cargo fmt --check — OK
+  - Живой пад: flystation-cli device-config show через демона — 520 байт, имя «我的默认配置», LED (mode 0, period 30, цвета 00 74 FF), roundtrip OK (бит-в-бит); stick-curve show V1 — кривые по умолчанию. Гироскоп в UI — на проверке владельцем.

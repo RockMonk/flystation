@@ -59,30 +59,28 @@ pub fn write_ack(report: &[u8], led: bool) -> Option<u8> {
 /// Итог скармливания одного репорта `ConfigReader::feed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeedOutcome {
-    /// Валидный следующий пакет принят.
+    /// Валидный пакет принят (в том числе не по порядку).
     Accepted,
     /// Повтор уже принятого пакета — игнорируется без сброса состояния.
     Duplicate,
     /// Пакет не из этой передачи (эхо/маркер), состояние не тронуто.
     Invalid,
-    /// Пропуск пакетов (idx > expected): аккумулятор сброшен для resync —
-    /// следующее полное чтение (повтор запроса вызывающего) начнётся с нуля.
-    OutOfOrder {
-        /// Номер ожидавшегося пакета.
-        expected: usize,
-        /// Номер фактически пришедшего.
-        got: usize,
-    },
 }
 
-/// Аккумулятор пакетов чтения: пакеты принимаются строго по порядку,
-/// как в `internal.ConfigReader` flydigictl. Потеря пакета раньше
-/// стопорила чтение навсегда до внешнего reset — теперь feed сам
-/// сбрасывается на пропуске (resync), а вызывающий повторяет запрос.
+/// Аккумулятор пакетов чтения: пакеты складываются по индексу в любом
+/// порядке, чтение завершено, когда получены все. Живой Vader 2
+/// (DeviceType 20, донгл 2.4G) теряет ~15% пакетов передачи 235 в
+/// каждой попытке (команда 235, эхо в байте 15) — строго последовательный
+/// приём, как в `internal.ConfigReader` flydigictl, на нём не собирается
+/// никогда (нужны все 52 пакета подряд без единого пропуска); вызывающий
+/// при таймауте повторяет запрос и ДОСЫЛАЕТ недостающее в тот же ридер
+/// (см. ретраи в `DeviceOpRunner`), поэтому между попытками аккумулятор
+/// не сбрасывается.
 #[derive(Debug, Clone)]
 pub struct ConfigReader {
     total: usize,
     received: usize,
+    got: Vec<bool>,
     buf: Vec<u8>,
 }
 
@@ -92,35 +90,39 @@ impl ConfigReader {
         Self {
             total,
             received: 0,
+            got: vec![false; total],
             buf: vec![0; total * PARCEL_LEN],
         }
     }
     pub fn reset(&mut self) {
         self.received = 0;
+        self.got.iter_mut().for_each(|g| *g = false);
         self.buf.iter_mut().for_each(|b| *b = 0);
     }
-    /// Скормить репорт; итог — [`FeedOutcome`]. При пропуске пакетов
-    /// аккумулятор сбрасывается (resync повторным запросом вызывающего).
+    /// Скормить репорт; итог — [`FeedOutcome`]. Пакет с новым индексом
+    /// принимается независимо от порядка; повтор — `Duplicate`.
     pub fn feed(&mut self, report: &[u8], led: bool) -> FeedOutcome {
         if !is_config_packet(report, led) {
             return FeedOutcome::Invalid;
         }
         let idx = report[3] as usize;
-        if idx >= self.total {
-            return FeedOutcome::Invalid;
-        }
-        if idx < self.received {
-            return FeedOutcome::Duplicate;
-        }
-        if idx > self.received {
-            let expected = self.received;
-            self.reset();
-            return FeedOutcome::OutOfOrder { expected, got: idx };
+        if idx >= self.total || self.got[idx] {
+            return if idx < self.total {
+                FeedOutcome::Duplicate
+            } else {
+                FeedOutcome::Invalid
+            };
         }
         let start = idx * PARCEL_LEN;
         self.buf[start..start + PARCEL_LEN].copy_from_slice(&report[5..15]);
+        self.got[idx] = true;
         self.received += 1;
         FeedOutcome::Accepted
+    }
+    /// Сколько уникальных пакетов принято (прогресс между попытками
+    /// чтения у вызывающего: пакеты дособираются с разных передач).
+    pub fn received(&self) -> usize {
+        self.received
     }
     pub fn is_finished(&self) -> bool {
         self.received == self.total
@@ -623,6 +625,155 @@ pub fn serialize_config(cfg: &DeviceConfig) -> Vec<u8> {
     out
 }
 
+/// Motion-секция V1-конфига (7 байт, `MotionMappingBean` Space Station).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MotionConfigV1 {
+    pub map_type: u8,
+    pub open_key_id: u8,
+    pub open_map_method: u8,
+    pub zero: u8,
+    pub sensitivity: u8,
+    pub mode: u8,
+    pub open_key_ext_id: u8,
+}
+
+/// Основной config-блоб поколения V1 (версия 0.1): Vader 2 (DeviceType
+/// 20/21/23) и Vader 2 Pro (22). Раскладка — по живому дампу DeviceType 20
+/// (2026-12-12: имя GBK, LED `20 00 1e 00 00 74 ff…`, дефолтные кривые
+/// стиков `00 40 40 7f 7f`×2 легли ровно) и декомпилированному
+/// Space Station 1.0.5.6 (`ApexSpace.ConfigUtils.getConfigByListByte`);
+/// flydigictl этот формат отвергает как «can't parse config V1»:
+///
+/// ```text
+/// 0..2    версия «0.1»
+/// 2..14   имя профиля, 12 байт GBK (живой пад: «我的默认配置»)
+/// 14..24  Basic LED (тот же 10-байтовый блок, что в V2)
+/// 24..56  KeyMapping: 32 ключа × 1 байт (255 = без ремапа), НЕ тройки V2
+/// 56..66  JoyMapping: (zero, p0x, p0y, p1x, p1y) × 2 стика
+/// 66..76  резерв: официальный писатель дублирует туда JoyMapping,
+///         парсер пропускает; roundtrip обязан сохранять как есть
+/// 76..83  MotionMapping (7 байт, см. MotionConfigV1)
+/// 83      Motor level
+/// 84..86  Lunpan: type, rev
+/// 86..    макросы (count + заголовок + шаги) — сохраняются как есть
+/// ```
+///
+/// Отдельного LED-блоба (команда 229) у этого поколения нет: живой
+/// Vader 2 на 229 молчит — подсветка живёт в Basic LED основного блоба.
+/// Запись V1 не разрешена (`V1Model::config_writable` = false);
+/// сериализатор нужен для roundtrip-проверки и будущего LED-патча.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceConfigV1 {
+    pub version: [u8; 2],
+    /// Сырые байты имени профиля (12, GBK, дополнены нулями).
+    pub name_raw: [u8; 12],
+    pub led: BasicLed,
+    /// 32 ключа × 1 байт цели (255 = без ремапа).
+    pub keys: [u8; 32],
+    /// JoyMapping как на проводе: [zero, p0x, p0y, p1x, p1y] × 2 стика.
+    pub joy: [u8; 10],
+    /// Байты 66..76 — официальный парсер их пропускает, roundtrip хранит.
+    pub reserved_66_76: [u8; 10],
+    pub motion: MotionConfigV1,
+    pub motor_level: u8,
+    pub lunpan: [u8; 2],
+    /// Байты 86.. исходного блоба (макросы) — сохраняются как есть.
+    pub macro_tail: Vec<u8>,
+}
+
+/// Блоб поколения V1 (версия 0.1 и длина не меньше фиксированной части)?
+pub fn is_v1_config(data: &[u8]) -> bool {
+    data.len() >= 86 && data[0] == 0 && data[1] == 1
+}
+
+/// Имя профиля V1 из GBK-байт: хвостовые нули отрезаются, остальное
+/// декодируется GBK (официальное имя по умолчанию — «我的默认配置»).
+pub fn config_name_v1(name_raw: &[u8; 12]) -> String {
+    let end = name_raw
+        .iter()
+        .rposition(|b| *b != 0)
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let (s, _, _) = encoding_rs::GBK.decode(&name_raw[..end]);
+    s.trim_end_matches('\0').to_string()
+}
+
+pub fn parse_config_v1(data: &[u8]) -> Result<DeviceConfigV1, String> {
+    if data.len() < 86 {
+        return Err(format!(
+            "V1 config-блоб слишком короткий: {} < 86",
+            data.len()
+        ));
+    }
+    if !is_v1_config(data) {
+        return Err(format!("не V1-конфиг: версия {}.{}", data[0], data[1]));
+    }
+    let mut name_raw = [0u8; 12];
+    name_raw.copy_from_slice(&data[2..14]);
+    let mut keys = [0u8; 32];
+    keys.copy_from_slice(&data[24..56]);
+    let mut joy = [0u8; 10];
+    joy.copy_from_slice(&data[56..66]);
+    let mut reserved_66_76 = [0u8; 10];
+    reserved_66_76.copy_from_slice(&data[66..76]);
+    let led_d = &data[14..24];
+    Ok(DeviceConfigV1 {
+        version: [data[0], data[1]],
+        name_raw,
+        led: BasicLed {
+            header: led_d[0],
+            mode: led_d[1],
+            period: led_d[2],
+            light: led_d[3],
+            color0: [led_d[4], led_d[5], led_d[6]],
+            color1: [led_d[7], led_d[8], led_d[9]],
+        },
+        keys,
+        joy,
+        reserved_66_76,
+        motion: MotionConfigV1 {
+            map_type: data[76],
+            open_key_id: data[77],
+            open_map_method: data[78],
+            zero: data[79],
+            sensitivity: data[80],
+            mode: data[81],
+            open_key_ext_id: data[82],
+        },
+        motor_level: data[83],
+        lunpan: [data[84], data[85]],
+        macro_tail: data[86..].to_vec(),
+    })
+}
+
+/// Сериализация V1 в порядке официального `getDoubleListByConfig`;
+/// заголовок LED берётся из структуры (не хардкодим 32), чтобы roundtrip
+/// был побитовым на любом валидном входе.
+pub fn serialize_config_v1(cfg: &DeviceConfigV1) -> Vec<u8> {
+    let mut out = Vec::with_capacity(86 + cfg.macro_tail.len());
+    out.extend_from_slice(&cfg.version);
+    out.extend_from_slice(&cfg.name_raw);
+    out.extend_from_slice(&[cfg.led.header, cfg.led.mode, cfg.led.period, cfg.led.light]);
+    out.extend_from_slice(&cfg.led.color0);
+    out.extend_from_slice(&cfg.led.color1);
+    out.extend_from_slice(&cfg.keys);
+    out.extend_from_slice(&cfg.joy);
+    out.extend_from_slice(&cfg.reserved_66_76);
+    out.extend_from_slice(&[
+        cfg.motion.map_type,
+        cfg.motion.open_key_id,
+        cfg.motion.open_map_method,
+        cfg.motion.zero,
+        cfg.motion.sensitivity,
+        cfg.motion.mode,
+        cfg.motion.open_key_ext_id,
+    ]);
+    out.push(cfg.motor_level);
+    out.extend_from_slice(&cfg.lunpan);
+    out.extend_from_slice(&cfg.macro_tail);
+    out
+}
+
 /// LED-конфиг (`NewLedConfigBean`): заголовок 20 байт + группы RGB.
 /// flydigictl читает 15 групп по 10 юнитов — данных на 16 групп не хватает.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -863,24 +1014,13 @@ mod tests {
         }
         assert!(reader.is_finished());
         assert_eq!(reader.data().unwrap(), &blob[..]);
-        let mut reader = ConfigReader::new(false);
-        let mut r = [0u8; 32];
-        r[0] = 0x04;
-        r[3] = 1;
-        r[15] = CMD_READ_CONFIG;
-        assert_eq!(
-            reader.feed(&r, false),
-            FeedOutcome::OutOfOrder {
-                expected: 0,
-                got: 1
-            }
-        );
     }
 
     #[test]
-    fn reader_resyncs_after_gap_and_ignores_duplicates() {
-        // Аудит 2026-12-10: потерянный пакет раньше стопорил чтение
-        // навсегда до внешнего reset.
+    fn reader_buffers_out_of_order_and_merges_across_attempts() {
+        // Живой Vader 2 теряет пакеты передачи в каждой попытке —
+        // ридер обязан дособирать недостающее из повторных передач:
+        // пакеты принимаются в любом порядке, дубли не теряют принятое.
         let blob = sample_blob();
         let packet = |i: usize| {
             let mut r = [0u8; 32];
@@ -891,21 +1031,95 @@ mod tests {
             r
         };
         let mut reader = ConfigReader::new(false);
-        assert_eq!(reader.feed(&packet(0), false), FeedOutcome::Accepted);
-        assert_eq!(reader.feed(&packet(0), false), FeedOutcome::Duplicate);
-        assert_eq!(
-            reader.feed(&packet(2), false),
-            FeedOutcome::OutOfOrder {
-                expected: 1,
-                got: 2
-            }
-        );
-        // После сброса полная передача собирается заново.
-        for i in 0..CONFIG_PACKETS {
+        // «Попытка 1»: чётные пакеты + пропуск + дубль.
+        for i in (0..CONFIG_PACKETS).step_by(2) {
             assert_eq!(reader.feed(&packet(i), false), FeedOutcome::Accepted);
+        }
+        assert!(!reader.is_finished());
+        assert_eq!(reader.feed(&packet(0), false), FeedOutcome::Duplicate);
+        // «Попытка 2» (без reset): все пакеты заново — чётные дубли,
+        // нечётные дособирают блоб.
+        for i in 0..CONFIG_PACKETS {
+            let want = if i % 2 == 0 {
+                FeedOutcome::Duplicate
+            } else {
+                FeedOutcome::Accepted
+            };
+            assert_eq!(reader.feed(&packet(i), false), want, "packet {i}");
         }
         assert!(reader.is_finished());
         assert_eq!(reader.data().unwrap(), &blob[..]);
+        // Reset возвращает аккумулятор в исходное состояние.
+        reader.reset();
+        assert!(!reader.is_finished());
+        assert_eq!(reader.feed(&packet(1), false), FeedOutcome::Accepted);
+    }
+
+    /// Синтетический V1-блоб по земельным меткам живого Vader 2
+    /// (DeviceType 20, 2026-12-12): имя GBK «我的默认配置», LED
+    /// (32, mode 0, period 30, light 0, 00 74 FF ×2), дефолтные стики.
+    fn sample_v1_blob() -> Vec<u8> {
+        let mut d = Vec::with_capacity(520);
+        d.extend_from_slice(&[0, 1]);
+        d.extend_from_slice(&[
+            0xce, 0xd2, 0xb5, 0xc4, 0xc4, 0xac, 0xc8, 0xcf, 0xc5, 0xe4, 0xd6, 0xc3,
+        ]);
+        d.extend_from_slice(&[32, 0, 30, 0, 0, 116, 255, 0, 116, 255]);
+        let mut keys = [0xFFu8; 32];
+        keys[16] = 0x0E;
+        keys[17] = 0x0F;
+        keys[18] = 0x04;
+        keys[19] = 0x05;
+        keys[20] = 0x01;
+        keys[21] = 0x03;
+        d.extend_from_slice(&keys);
+        d.extend_from_slice(&[0, 64, 64, 127, 127, 0, 64, 64, 127, 127]);
+        d.extend_from_slice(&[0, 127, 127, 255, 255, 0, 127, 127, 255, 255]);
+        d.extend_from_slice(&[2, 16, 0, 7, 25, 0, 0]); // motion (живой пад)
+        d.push(0); // motor level
+        d.extend_from_slice(&[0, 0]); // lunpan
+        d.extend_from_slice(&[1, 0, 0, 0, 0, 0, 16, 4, 0, 1, 10, 0, 5, 1]);
+        d.resize(520, 0xFF);
+        d
+    }
+
+    #[test]
+    fn v1_config_parses_live_landmarks_and_roundtrips() {
+        let blob = sample_v1_blob();
+        assert!(is_v1_config(&blob));
+        // V2-парсер поколение V1 отвергает (как flydigictl).
+        assert!(parse_config(&blob).is_err());
+        let cfg = parse_config_v1(&blob).unwrap();
+        assert_eq!(cfg.version, [0, 1]);
+        assert_eq!(config_name_v1(&cfg.name_raw), "我的默认配置");
+        assert_eq!(cfg.led.header, 32);
+        assert_eq!(cfg.led.mode, 0);
+        assert_eq!(cfg.led.period, 30);
+        assert_eq!(cfg.led.light, 0);
+        assert_eq!(cfg.led.color0, [0, 116, 255]);
+        assert_eq!(cfg.led.color1, [0, 116, 255]);
+        assert_eq!(cfg.keys[16], 0x0E);
+        assert_eq!(cfg.keys[0], 0xFF);
+        assert_eq!(cfg.joy, [0, 64, 64, 127, 127, 0, 64, 64, 127, 127]);
+        assert_eq!(cfg.reserved_66_76[3], 255);
+        assert_eq!(cfg.motion.map_type, 2);
+        assert_eq!(cfg.motion.open_key_id, 16);
+        assert_eq!(cfg.motion.zero, 7);
+        assert_eq!(cfg.motion.sensitivity, 25);
+        assert_eq!(cfg.motor_level, 0);
+        assert_eq!(&cfg.macro_tail, &blob[86..]);
+        // Roundtrip побитово.
+        assert_eq!(serialize_config_v1(&cfg), blob);
+    }
+
+    #[test]
+    fn v1_config_rejects_short_and_wrong_version() {
+        assert!(!is_v1_config(&[0u8; 40]));
+        assert!(parse_config_v1(&[0u8; 40]).is_err());
+        let mut d = sample_v1_blob();
+        d[1] = 3;
+        assert!(!is_v1_config(&d));
+        assert!(parse_config_v1(&d).is_err());
     }
 
     #[test]
