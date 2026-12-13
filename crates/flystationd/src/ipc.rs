@@ -901,11 +901,14 @@ impl IpcServer {
                     Err(msg) => return Response::error(msg),
                 };
                 // Pending отдаём только если движок реально его применил:
-                // чужой или непарсящийся профиль сессия отклоняет в пользу
-                // default для подключённого типа.
+                // чужой, непарсящийся или невалидный профиль сессия
+                // отклоняет в пользу default для подключённого типа
+                // (validate добавлен аудитом 2026-12-13, P2-6).
                 let usable = pending.and_then(|p| {
                     let profile = input_engine::profile::Profile::from_toml(&p.toml).ok()?;
-                    if input_engine::profile::profile_matches_connected(&profile.device, &kind) {
+                    if profile.validate().is_ok()
+                        && input_engine::profile::profile_matches_connected(&profile.device, &kind)
+                    {
                         Some(p)
                     } else {
                         None
@@ -976,20 +979,42 @@ impl IpcServer {
                 if let Err(e) = settings.validate() {
                     return Response::error(format!("настройки не прошли валидацию: {e}"));
                 }
-                let mut profile = match self.current_profile() {
-                    Ok(p) => p,
-                    Err(e) => return Response::error(e),
+                // Одна lock-транзакция на весь read-modify-write: чтение
+                // pending, проверка типа, правка, запись файла и установка
+                // pending — без окна для параллельного ApplyProfile/
+                // SetMotionSettings (аудит 2026-12-13, P2-6). Файловый I/O
+                // под локом краткий (атомарная запись); сессия в это время
+                // ждёт lock_state в своём кадре. Порядок локов state →
+                // PROFILE_SAVE_LOCK односторонний — deadlock исключён.
+                let mut s = match self.lock_state() {
+                    Ok(s) => s,
+                    Err(msg) => return Response::error(msg),
                 };
-                if let Ok(s) = self.state.lock() {
-                    let kind = s.device_kind.clone();
-                    if !input_engine::profile::profile_matches_connected(&profile.device, &kind) {
-                        return Response::error(format!(
-                            "профиль '{}' создан для {} и не подходит для подключённого геймпада ({})",
-                            profile.name,
-                            input_engine::profile::device_label(&profile.device),
-                            input_engine::profile::device_label(&kind)
-                        ));
+                let pending = match s.pending_profile.clone() {
+                    Some(p) => p,
+                    None => {
+                        return Response::error(
+                            "профиль не применён: сначала примените профиль (apply)",
+                        )
                     }
+                };
+                let mut profile = match input_engine::profile::Profile::from_toml(&pending.toml) {
+                    Ok(p) => p,
+                    Err(e) => return Response::error(format!("активный профиль не парсится: {e}")),
+                };
+                if let Err(e) = profile.validate() {
+                    return Response::error(e);
+                }
+                if !input_engine::profile::profile_matches_connected(
+                    &profile.device,
+                    &s.device_kind,
+                ) {
+                    return Response::error(format!(
+                        "профиль '{}' создан для {} и не подходит для подключённого геймпада ({})",
+                        profile.name,
+                        input_engine::profile::device_label(&profile.device),
+                        input_engine::profile::device_label(&s.device_kind)
+                    ));
                 }
                 profile.gyro = settings.gyro.clone();
                 profile.stick_to_mouse = settings.stick_to_mouse;
@@ -1006,17 +1031,12 @@ impl IpcServer {
                 if let Err(e) = save_profile_toml(&profile.name, &toml) {
                     return Response::error(format!("не удалось сохранить профиль: {e}"));
                 }
-                match self.state.lock() {
-                    Ok(mut s) => {
-                        s.pending_profile = Some(PendingProfile {
-                            name: profile.name.clone(),
-                            toml,
-                        });
-                        s.active_profile_name = Some(profile.name.clone());
-                        Response::motion_settings(settings)
-                    }
-                    Err(_) => Response::error("IPC-состояние недоступно"),
-                }
+                s.pending_profile = Some(PendingProfile {
+                    name: profile.name.clone(),
+                    toml,
+                });
+                s.active_profile_name = Some(profile.name.clone());
+                Response::motion_settings(settings)
             }
         }
     }

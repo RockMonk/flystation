@@ -1943,3 +1943,28 @@ P1-2. Native-режим гасился статическим SDL-ignore: contri
   - cargo test --workspace — 386 passed, 0 failed (+3: info_response_applied_alongside_input_report, info_request_retries_until_received, sdl_ignore_list_parsing).
   - cargo build --release — OK.
   - Живые проверки за владельцем: Vader 2 на 125/250/500 Гц (модель определяется, LED пишется); native в SDL-игре (помощник и udev-правило на машине установлены; установленный environment.d уже без Flydigi — перелогин не требуется).
+
+2026-12-13 — Аудит 2026-12-13, этап B: P2 движка/демона + P3-1 (гистерезис зон, горячий путь, retention, метрики, IPC)
+P2-1. Зоны без гистерезиса — дрожание на границе давало press/release на частоте кадров.
+  - crates/input-engine/src/analog.rs: ZONE_HYSTERESIS = 0.02; contains_hyst/contains_directional_hyst (удержание активной зоны по расширенным границам, вход — по обычным); направление вынесено в direction_matches.
+  - crates/input-engine/src/engine.rs: zone_hyst (активность прошлого кадра по глобальному индексу зоны), zone_active_now; Shift-расчёт зон в начале кадра читает то же состояние (не пишет), основной цикл зон пишет. Тест zone_hysteresis_holds_at_boundary_jitter (нижняя и верхняя границы).
+P2-2. Аллокации горячего пути движка: gyro_settings.clone() каждый кадр, active_layer.to_string() каждый кадр, Shift-цепочка Vec<String>+клоны каждый кадр даже без Shift.
+  - gyro.rs: разрешённый enabled (мастер поверх профиля) передаёт вызывающий параметром active — процессор не читает settings.enabled, движок не клонирует настройки.
+  - engine.rs: EngineOutput.active_layer — Arc<str> (клон без аллокации, обновление только при смене слоя/профиля); цепочка Shift кэшируется по набору кнопок (has_button_shift/has_zone_shift предрасчёт на set_profile; профили без Shift цепочку не строят; зонный Shift пересчитывается каждый кадр — зависит от аналога); activate_shift только при реальной смене; shifted_at_start — индекс слоя (Copy); is_candidate-блок пропускается без Shift.
+  - Новый интеграционный тест tests/hot_path_alloc.rs: счётчик аллокаций на глобальном аллокаторе — 0 аллокаций за 1000 установившихся кадров в 4 сценариях (passthrough, удержанный Shift, включённый gyro, активная зона).
+P2-3. Направленные зоны триггеров валидны, но игнорируются движком.
+  - analog.rs: validate_zones(zones, trigger) отклоняет direction != Any для триггеров; profile.rs передаёт false для стиков / true для триггеров. UI направление для триггеров и так не показывает. Тест trigger_zone_direction_rejected_by_validation.
+P2-4. Нет retention логов и бэкапов (инцидент 509 МБ лога на машине владельца).
+  - logging.rs: prune_old_logs при старте — 14 новейших flystation.log.* (ISO-дата в имени = хронология), чужие файлы не трогаются.
+  - device_op.rs: prune_backups/prune_default_backups — 10 новейших led-*/config-*.bin (сортировка по millis-штампу численно); бэкап активного журнала защищён; вызов при старте демона и после завершения операции. Тесты prune_keeps_newest_logs_and_foreign_files, prune_backups_keeps_newest_and_protects_journal_backup.
+P2-5. Метрики латентности в разных точках: Switch мерил engine→send, V1/evdev — read→send.
+  - main.rs: Switch-сессия мерит last_input.elapsed() (read→send), process_start удалён; лог «read→send» теперь честен для всех сессий.
+P2-6. Остаточные гонки IPC: SetMotionSettings read-modify-write под разными локами; GetProfile отдавал pending без validate().
+  - ipc.rs: SetMotionSettings — одна lock-транзакция (чтение pending → проверка типа → правка → validate → атомарная запись файла → установка pending); порядок локов state → PROFILE_SAVE_LOCK односторонний. GetProfile: validate() в проверке usable.
+P3-1. release_held (mute) не сбрасывал Toggle-защёлки кнопок: после unmute защёлка «вкл» при отпущенном коде.
+  - engine.rs: release_held сбрасывает toggle_latched и exec.toggle_latched привязок (как zone_toggle). Тест toggle_latch_cleared_by_release_held.
+Проверка:
+  - cargo fmt --check — OK; clippy --workspace --all-targets -D warnings — OK.
+  - cargo test --workspace — 393 passed, 0 failed (+7: 4 движка, hot_path_alloc, 2 retention); все прежние 128 тестов движка зелёные без изменений семантики.
+  - cargo build --release — OK (18 с).
+  - Живых проверок этап B не требует (поведение зон/Shift сохранено тестами); владелец может проверить зоны стика в игре на дрожание границ.

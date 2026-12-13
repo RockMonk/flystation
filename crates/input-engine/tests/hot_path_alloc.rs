@@ -1,0 +1,119 @@
+//! Аудит 2026-12-13 (P2-2): горячий путь движка не аллоцирует в
+//! установившемся режиме. Счётчик на глобальном аллокаторе; сценарии
+//! идут последовательно в одном тесте (счётчик общий на бинарник).
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use flydigi_proto::{Buttons, DeviceState};
+use input_engine::engine::Engine;
+use input_engine::profile::Profile;
+
+struct CountingAlloc;
+static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOC: CountingAlloc = CountingAlloc;
+
+/// Аллокации за `frames` кадров с неизменным вводом после прогрева.
+fn steady_allocs(engine: &mut Engine, input: &DeviceState, frames: u64) -> usize {
+    for t in 0..10 {
+        engine.process_with_dt(input, t * 16, 16.0);
+    }
+    ALLOCS.store(0, Ordering::SeqCst);
+    for t in 10..frames {
+        engine.process_with_dt(input, t * 16, 16.0);
+    }
+    ALLOCS.load(Ordering::SeqCst)
+}
+
+#[test]
+fn hot_path_does_not_allocate_in_steady_state() {
+    // 1. Passthrough-профиль без Shift/зон/комбо.
+    let mut e = Engine::new(Profile::default_for_connected_kind("flydigi-v1"));
+    let input = DeviceState {
+        buttons: Buttons::A,
+        lx: 12345,
+        ry: -2345,
+        ..DeviceState::default()
+    };
+    assert_eq!(steady_allocs(&mut e, &input, 1010), 0, "passthrough");
+
+    // 2. Кнопочный Shift удерживается: цепочка из кэша, слой не меняется.
+    let p = Profile::from_toml(
+        r#"
+name = "shift"
+device = "vader4pro"
+[[layers]]
+name = "base"
+[layers.map]
+M1 = { type = "shift", layer = "aim" }
+[[layers]]
+name = "aim"
+[layers.map]
+A = { type = "key", code = "KEY_X" }
+"#,
+    )
+    .unwrap();
+    let mut e = Engine::new(p);
+    let input = DeviceState {
+        buttons: Buttons::M1 | Buttons::A,
+        ..DeviceState::default()
+    };
+    assert_eq!(steady_allocs(&mut e, &input, 1010), 0, "shift cache");
+
+    // 3. Gyro включён: настройки без клона, остаток копится в процессоре.
+    let p = Profile::from_toml(
+        r#"
+name = "gyro"
+device = "vader4pro"
+[[layers]]
+name = "base"
+[layers.map]
+[gyro]
+enabled = true
+sensitivity_x = 100.0
+sensitivity_y = 100.0
+"#,
+    )
+    .unwrap();
+    let mut e = Engine::new(p);
+    let input = DeviceState {
+        gyro: [10.0, -20.0, 5.0],
+        ..DeviceState::default()
+    };
+    assert_eq!(steady_allocs(&mut e, &input, 1010), 0, "gyro");
+
+    // 4. Зона стика активна и удерживается (гистерезис, без дрожания).
+    let p = Profile::from_toml(
+        r#"
+name = "zone"
+device = "vader4pro"
+[[layers]]
+name = "base"
+[layers.map]
+[[analog.left_stick.zones]]
+name = "walk"
+min = 0.5
+max = 0.8
+mappings = ["key:KEY_W"]
+"#,
+    )
+    .unwrap();
+    let mut e = Engine::new(p);
+    let input = DeviceState {
+        lx: 20000,
+        ..DeviceState::default()
+    };
+    assert_eq!(steady_allocs(&mut e, &input, 1010), 0, "zone hold");
+}

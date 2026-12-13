@@ -6,12 +6,17 @@ use std::path::PathBuf;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
+/// Сколько дневных лог-файлов хранить (аудит 2026-12-13, P2-4):
+/// раньше ротация была без retention и логи росли бесконечно.
+const LOG_FILES_KEEP: usize = 14;
+
 /// Возвращает guard, который нужно держать живым до конца программы.
 pub fn init() -> anyhow::Result<WorkerGuard> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
     let dir = log_dir();
     std::fs::create_dir_all(&dir)?;
+    prune_old_logs(&dir, LOG_FILES_KEEP);
     let file_appender = tracing_appender::rolling::daily(&dir, "flystation.log");
     let (file_writer, guard) = tracing_appender::non_blocking(file_appender);
 
@@ -35,4 +40,61 @@ fn log_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("flystation")
         .join("logs")
+}
+
+/// Удалить старые дневные логи, оставив keep новейших. Суффикс имени —
+/// ISO-дата (flystation.log.2026-12-13), лексикографический порядок
+/// совпадает с хронологическим. Чужие файлы не трогаются.
+fn prune_old_logs(dir: &std::path::Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.starts_with("flystation.log."))
+                .unwrap_or(false)
+        })
+        .collect();
+    files.sort();
+    let excess = files.len().saturating_sub(keep);
+    for path in files.into_iter().take(excess) {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_keeps_newest_logs_and_foreign_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "flystation-log-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for day in 1..=20 {
+            std::fs::write(dir.join(format!("flystation.log.2026-11-{day:02}")), b"x").unwrap();
+        }
+        std::fs::write(dir.join("other.txt"), b"x").unwrap();
+        prune_old_logs(&dir, 14);
+        let left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left.len(), 15); // 14 логов + чужой файл
+        assert!(left.contains(&"other.txt".to_string()));
+        assert!(left.contains(&"flystation.log.2026-11-20".to_string()));
+        assert!(!left.contains(&"flystation.log.2026-11-06".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

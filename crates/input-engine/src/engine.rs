@@ -5,7 +5,9 @@
 //! детерминированы без VirtualClock. Горячий путь (до 1000 Гц) не делает
 //! аллокаций в установившемся режиме: слои и настройки берутся по ссылке,
 //! состояние кнопок — массивы по индексу ALL_BUTTONS, строки создаются
-//! только в моменты нажатий/отпусканий.
+//! только в моменты нажатий/отпусканий; имя слоя — Arc-клон, цепочка
+//! Shift кэшируется по набору кнопок. Единственное исключение — снимок
+//! открытого radial-меню (имя/подписи для оверлея).
 //!
 //! Нажатые клавиши/кнопки мыши хранятся с владельцами (слой, зона, комбо):
 //! код отпускается, когда его отпустили ВСЕ владельцы. Смена слоя и смена
@@ -22,6 +24,7 @@ use crate::radial::{sector_from_stick, RadialSnapshot, RADIAL_PULSE_MS};
 use crate::stick_mouse::{MouseToStickProcessor, StickSide, StickToMouseProcessor};
 use flydigi_proto::{Buttons, DeviceState, Hat};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 // Канонический список кнопок и разбор имён живут в протокольном крейте:
 // это часть нормализованного состояния устройства, а не логики маппинга.
@@ -67,7 +70,9 @@ pub struct EngineOutput {
     pub rumble_events: Vec<RumbleEvent>,
     /// Движение мыши за кадр от gyro (p4-5) и stick→mouse (p4-6).
     pub mouse_move: (i32, i32),
-    pub active_layer: String,
+    /// Имя активного слоя: Arc-клон без аллокации на кадр (аудит
+    /// 2026-12-13, P2-2); обновляется только при смене слоя/профиля.
+    pub active_layer: Arc<str>,
     pub slot_request: Option<usize>,
     pub shortcut_action: Option<String>,
     /// Открытое radial-меню для оверлея; None — меню закрыто.
@@ -362,6 +367,53 @@ pub struct Engine {
     stick_mouse_processor: StickToMouseProcessor,
     mouse_stick_processor: MouseToStickProcessor,
     pending_mouse_delta: (i32, i32),
+    /// Кэш цепочки Shift (аудит 2026-12-13, P2-2): профили без Shift
+    /// цепочку не строят вовсе; с кнопочным Shift пересчёт только при
+    /// изменении набора кнопок; зонный Shift зависит от аналога и
+    /// пересчитывается каждый кадр (такие профили редки).
+    has_button_shift: bool,
+    has_zone_shift: bool,
+    shift_cache_key: Buttons,
+    shift_cache_valid: bool,
+    shift_cache_path: Vec<String>,
+    shift_cache_current: usize,
+    /// Гистерезис зон (P2-1): активность зоны прошлого кадра по
+    /// глобальному индексу зоны (порядок LS/RS/LT/RT).
+    zone_hyst: Vec<bool>,
+    /// Имя активного слоя для EngineOutput: клон Arc — без аллокации.
+    active_layer_name: Arc<str>,
+}
+
+/// Признаки профиля для горячего пути: есть ли Shift среди действий
+/// кнопок и среди маппингов зон. Пересчёт только при смене профиля.
+fn profile_shift_flags(profile: &Profile) -> (bool, bool) {
+    let button = profile
+        .layers
+        .iter()
+        .any(|l| l.map.values().any(|a| matches!(a, Action::Shift { .. })));
+    let zone = [
+        &profile.analog.left_stick.zones,
+        &profile.analog.right_stick.zones,
+        &profile.analog.left_trigger.zones,
+        &profile.analog.right_trigger.zones,
+    ]
+    .iter()
+    .any(|zones| {
+        zones.iter().any(|z| {
+            z.mappings
+                .iter()
+                .any(|m| matches!(parse_zone_action(m), Some(ZoneAction::Shift(_))))
+        })
+    });
+    (button, zone)
+}
+
+/// Сколько всего зон в профиле (размер массива гистерезиса).
+fn profile_zone_count(profile: &Profile) -> usize {
+    profile.analog.left_stick.zones.len()
+        + profile.analog.right_stick.zones.len()
+        + profile.analog.left_trigger.zones.len()
+        + profile.analog.right_trigger.zones.len()
 }
 
 /// Исполнить одно действие источника (основной кнопки или привязки
@@ -580,9 +632,20 @@ impl Engine {
         let slot_detector = SlotHotkeyDetector::new(profile.slot_hotkeys.clone())
             .unwrap_or_else(|_| SlotHotkeyDetector::new(Vec::new()).unwrap());
         let combo_players = vec![None; profile.combos.len()];
+        let (has_button_shift, has_zone_shift) = profile_shift_flags(&profile);
+        let zone_hyst = vec![false; profile_zone_count(&profile)];
+        let active_layer_name: Arc<str> = Arc::from(base.as_str());
         Self {
             layer_stack: LayerStack::new(base.clone()),
             prev_layer: base,
+            has_button_shift,
+            has_zone_shift,
+            shift_cache_key: Buttons::empty(),
+            shift_cache_valid: false,
+            shift_cache_path: Vec::new(),
+            shift_cache_current: 0,
+            zone_hyst,
+            active_layer_name,
             shortcut_detector,
             slot_detector,
             combo_players,
@@ -660,12 +723,17 @@ impl Engine {
         // Toggle-цели зон отпущены drain_held ниже — защёлки забываем,
         // иначе включённая клавиша/кнопка мыши потеряла бы владельца.
         self.zone_toggle.clear();
+        // Главные Toggle-защёлки кнопок — тоже (аудит 2026-12-13, P3-1):
+        // иначе после unmute защёлка «вкл», а код отпущен, и следующее
+        // нажатие гасит несуществующее удержание.
+        self.toggle_latched = [false; N];
         // Привязки активаторов: импульсы гасим, турбо блокируем до
         // отпускания (как источники кнопок выше); детекторы не сбрасываем.
         for ((layer_idx, bi), st) in &mut self.binding_states {
             st.pulse_until = 0;
             st.exec.turbo_on = false;
             st.exec.turbo_last_flip = 0;
+            st.exec.toggle_latched = false;
             let held = self
                 .profile
                 .layers
@@ -735,6 +803,14 @@ impl Engine {
             .unwrap_or_else(|| "base".into());
         self.prev_layer = base.clone();
         self.layer_stack = LayerStack::new(base);
+        let (has_button_shift, has_zone_shift) = profile_shift_flags(&self.profile);
+        self.has_button_shift = has_button_shift;
+        self.has_zone_shift = has_zone_shift;
+        self.shift_cache_valid = false;
+        self.shift_cache_path.clear();
+        self.shift_cache_current = 0;
+        self.zone_hyst = vec![false; profile_zone_count(&self.profile)];
+        self.active_layer_name = Arc::from(self.layer_stack.base());
         self.shortcut_detector = ShortcutDetector::new(self.profile.shortcuts.clone())
             .unwrap_or_else(|_| ShortcutDetector::new(Vec::new()).unwrap());
         self.slot_detector = SlotHotkeyDetector::new(self.profile.slot_hotkeys.clone())
@@ -746,6 +822,37 @@ impl Engine {
 
     pub fn profile(&self) -> &Profile {
         &self.profile
+    }
+
+    /// Активность зоны с гистерезисом (аудит 2026-12-13, P2-1): вход —
+    /// по обычным границам, удержание активной — по расширенным на
+    /// ZONE_HYSTERESIS. Читает состояние прошлого кадра; записывает его
+    /// только основной цикл зон (Shift-расчёт в начале кадра — нет).
+    fn zone_active_now(
+        &self,
+        zone_idx: usize,
+        src: usize,
+        zone: &crate::analog::AnalogZone,
+        mags: &[f32; 4],
+        stick_xy: &[(f32, f32); 4],
+    ) -> bool {
+        let was = self.zone_hyst.get(zone_idx).copied().unwrap_or(false);
+        if src < 2 {
+            if was {
+                zone.contains_directional_hyst(
+                    mags[src],
+                    stick_xy[src].0,
+                    stick_xy[src].1,
+                    crate::analog::ZONE_HYSTERESIS,
+                )
+            } else {
+                zone.contains_directional(mags[src], stick_xy[src].0, stick_xy[src].1)
+            }
+        } else if was {
+            zone.contains_hyst(mags[src], crate::analog::ZONE_HYSTERESIS)
+        } else {
+            zone.contains(mags[src])
+        }
     }
 
     /// Применить импульс radial-сектора кадра: цель удерживается до
@@ -918,76 +1025,108 @@ impl Engine {
         ];
         // Активный Shift зоны: последний совпавший в порядке
         // LS -> RS -> LT -> RT побеждает (зоны глобальны, не по слоям).
-        let mut zone_shift_target: Option<String> = None;
-        for (src, zones) in zone_lists.iter().enumerate() {
-            for zone in zones.iter() {
-                let active = if src < 2 {
-                    zone.contains_directional(mags[src], stick_xy[src].0, stick_xy[src].1)
-                } else {
-                    zone.contains(mags[src])
-                };
-                if !active {
-                    continue;
-                }
-                for mapping in &zone.mappings {
-                    if let Some(ZoneAction::Shift(layer)) = parse_zone_action(mapping) {
-                        if self.profile.layers.iter().any(|l| l.name == layer) {
-                            zone_shift_target = Some(layer.to_string());
+        // Активность — с гистерезисом прошлого кадра (как в основном
+        // цикле зон ниже), иначе Shift-зона дрожала бы на границе.
+        let mut zone_shift_target: Option<&str> = None;
+        {
+            let mut zi = 0usize;
+            for (src, zones) in zone_lists.iter().enumerate() {
+                for zone in zones.iter() {
+                    let active = self.zone_active_now(zi, src, zone, &mags, &stick_xy);
+                    zi += 1;
+                    if !active {
+                        continue;
+                    }
+                    for mapping in &zone.mappings {
+                        if let Some(ZoneAction::Shift(layer)) = parse_zone_action(mapping) {
+                            if self.profile.layers.iter().any(|l| l.name == layer) {
+                                zone_shift_target = Some(layer);
+                            }
                         }
                     }
                 }
             }
         }
-        let shifted_at_start = self.layer_stack.shifted().map(|s| s.to_string());
-        // Активный слой вычисляется детерминированно каждый кадр проходом
-        // цепочки от базового слоя: удерживаемый Shift в текущем слое
-        // ведёт в целевой, оттуда — дальше (вложенные слои). Отпускание
-        // источника обрывает цепочку на предыдущем слое без мерцания;
-        // отпускание всех — возврат в базовый. `shift_path_names` — слои
+        // Индекс (не имя) сдвинутого слоя на старте кадра: Copy, не держит
+        // заимствование layer_stack через активацию ниже.
+        let shifted_at_start_idx: Option<usize> = self
+            .layer_stack
+            .shifted()
+            .and_then(|s| self.profile.layers.iter().position(|l| l.name == s));
+        // Активный слой вычисляется проходом цепочки от базового слоя:
+        // удерживаемый Shift в текущем слое ведёт в целевой, оттуда —
+        // дальше (вложенные слои). Отпускание источника обрывает цепочку
+        // на предыдущем слое без мерцания; отпускание всех — возврат в
+        // базовый. Аудит 2026-12-13 (P2-2): профили без Shift цепочку не
+        // строят вовсе; кнопочный Shift кэшируется по набору кнопок
+        // (пересчёт только при изменении); зонный Shift зависит от
+        // аналога — пересчёт каждый кадр. `shift_cache_path` — слои
         // цепочки для подавления Shift-источников в паде ниже.
-        let mut shift_path_names: Vec<String> = Vec::new();
-        {
-            let base_name = self.profile.layers.first().map(|l| l.name.clone());
-            if let Some(base0) = &base_name {
-                let mut visited: Vec<String> = vec![base0.clone()];
-                shift_path_names.push(base0.clone());
-                let mut current = base0.clone();
-                while let Some(layer) = self.profile.layers.iter().find(|l| l.name == current) {
-                    let mut next: Option<String> = None;
-                    for (name, action) in &layer.map {
-                        if let Action::Shift { layer: target } = action {
-                            if let Some(flag) = parse_button(name) {
-                                if input.buttons.contains(flag) {
-                                    next = Some(target.clone());
-                                }
+        let need_walk = self.has_button_shift || zone_shift_target.is_some();
+        if need_walk {
+            let cache_hit = self.has_button_shift
+                && !self.has_zone_shift
+                && self.shift_cache_valid
+                && self.shift_cache_key == input.buttons;
+            if !cache_hit {
+                self.shift_cache_path.clear();
+                self.shift_cache_current = 0;
+                if !self.profile.layers.is_empty() {
+                    self.shift_cache_path
+                        .push(self.profile.layers[0].name.clone());
+                    loop {
+                        let next: Option<&str> = {
+                            let current = &self.shift_cache_path[self.shift_cache_current];
+                            self.profile
+                                .layers
+                                .iter()
+                                .find(|l| l.name == *current)
+                                .and_then(|layer| {
+                                    layer.map.iter().find_map(|(name, action)| {
+                                        if let Action::Shift { layer: target } = action {
+                                            let flag = parse_button(name)?;
+                                            if input.buttons.contains(flag) {
+                                                return Some(target.as_str());
+                                            }
+                                        }
+                                        None
+                                    })
+                                })
+                        };
+                        match next {
+                            Some(target) if !self.shift_cache_path.iter().any(|s| s == target) => {
+                                self.shift_cache_path.push(target.to_string());
+                                self.shift_cache_current = self.shift_cache_path.len() - 1;
                             }
+                            _ => break,
                         }
-                    }
-                    match next {
-                        Some(target) if !visited.contains(&target) => {
-                            visited.push(target.clone());
-                            shift_path_names.push(target.clone());
-                            current = target;
-                        }
-                        _ => break,
                     }
                 }
                 // Shift зоны поверх цепочки кнопок: целевой слой активен,
                 // пока вход в зоне (цель — база = возврат в базу).
-                if let Some(target) = &zone_shift_target {
-                    if *target != current {
-                        if !shift_path_names.contains(target) {
-                            shift_path_names.push(target.clone());
-                        }
-                        current = target.clone();
+                if let Some(target) = zone_shift_target {
+                    if let Some(pos) = self.shift_cache_path.iter().position(|s| s == target) {
+                        self.shift_cache_current = pos;
+                    } else if !self.shift_cache_path.is_empty() {
+                        self.shift_cache_path.push(target.to_string());
+                        self.shift_cache_current = self.shift_cache_path.len() - 1;
                     }
                 }
-                if Some(&current) != base_name.as_ref() {
-                    self.layer_stack.activate_shift(&current);
+                self.shift_cache_key = input.buttons;
+                self.shift_cache_valid = true;
+            }
+            // Активация из кэша: allocate только при реальной смене слоя.
+            if let Some(current) = self.shift_cache_path.get(self.shift_cache_current) {
+                if current != &self.shift_cache_path[0] {
+                    if self.layer_stack.shifted() != Some(current.as_str()) {
+                        self.layer_stack.activate_shift(current);
+                    }
                 } else {
                     self.layer_stack.clear();
                 }
             }
+        } else if self.layer_stack.shifted().is_some() {
+            self.layer_stack.clear();
         }
         let shortcut_action = self.shortcut_detector.update(input.buttons);
         let slot_request = self.slot_detector.update(input.buttons).or_else(|| {
@@ -1016,6 +1155,7 @@ impl Engine {
             self.prev_effective = [false; N];
             self.binding_states.clear();
             self.prev_layer = active_name.to_string();
+            self.active_layer_name = Arc::from(active_name);
         }
         let layer_opt = self
             .profile
@@ -1047,14 +1187,14 @@ impl Engine {
             // сдвинутый на старте кадра, активный после Shift-обработки,
             // цепочка Shift этого кадра) не должны протекать в виртуальный
             // пад, находясь в сдвинутом слое, где они не замаплены
-            // (раньше оставались в out_buttons).
-            {
-                let base_name = self.profile.layers.first().map(|l| l.name.clone());
-                for l in &self.profile.layers {
-                    let is_candidate = Some(&l.name) == base_name.as_ref()
-                        || Some(&l.name) == shifted_at_start.as_ref()
+            // (раньше оставались в out_buttons). Без Shift в профиле
+            // подавлять нечего — блок пропускается (P2-2, без аллокаций).
+            if self.has_button_shift || self.has_zone_shift {
+                for (li, l) in self.profile.layers.iter().enumerate() {
+                    let is_candidate = li == 0
+                        || Some(li) == shifted_at_start_idx
                         || l.name == active_name
-                        || shift_path_names.contains(&l.name);
+                        || self.shift_cache_path.iter().any(|s| s == &l.name);
                     if !is_candidate {
                         continue;
                     }
@@ -1352,12 +1492,13 @@ impl Engine {
         let mut zone_idx = 0usize;
         for (src, zones) in zone_lists.iter().enumerate() {
             for zone in zones.iter() {
-                // Стики — с учётом направления отклонения, триггеры — только величина.
-                let active = if src < 2 {
-                    zone.contains_directional(mags[src], stick_xy[src].0, stick_xy[src].1)
-                } else {
-                    zone.contains(mags[src])
-                };
+                // Стики — с учётом направления отклонения, триггеры — только
+                // величина. Гистерезис (P2-1): вход по обычным границам,
+                // выход за расширенные — дрожание на границе не щёлкает зоной.
+                let active = self.zone_active_now(zone_idx, src, zone, &mags, &stick_xy);
+                if let Some(h) = self.zone_hyst.get_mut(zone_idx) {
+                    *h = active;
+                }
                 let owner = Owner::Zone(zone_idx);
                 for (map_idx, mapping) in zone.mappings.iter().enumerate() {
                     let prev_active = self
@@ -1658,11 +1799,16 @@ impl Engine {
         // Главный выключатель из маппинга (GyroToggle/GyroOn/GyroOff)
         // — поверх gyro.enabled профиля: GyroOn при enabled=false
         // должен включать и gyro-aim, а не только passthrough pad.gyro.
-        let mut effective_gyro = gyro_settings.clone();
-        effective_gyro.enabled = self.gyro_master_on.unwrap_or(gyro_settings.enabled);
-        let gyro_out =
-            self.gyro_processor
-                .process(&effective_gyro, pad.gyro, dt_ms, now_ms, gyro_active);
+        // Разрешённый enabled передаём процессору параметром — без клона
+        // настроек на каждый кадр (аудит 2026-12-13, P2-2).
+        let gyro_enabled = self.gyro_master_on.unwrap_or(gyro_settings.enabled);
+        let gyro_out = self.gyro_processor.process(
+            gyro_settings,
+            pad.gyro,
+            dt_ms,
+            now_ms,
+            gyro_active && gyro_enabled,
+        );
         let mut mouse_move = (gyro_out.mouse_dx, gyro_out.mouse_dy);
         if let Some((sx, sy)) = gyro_out.stick {
             pad.rx = sx;
@@ -1750,7 +1896,7 @@ impl Engine {
             mouse_events,
             rumble_events,
             mouse_move,
-            active_layer: self.layer_stack.current().to_string(),
+            active_layer: self.active_layer_name.clone(),
             slot_request,
             shortcut_action,
             radial_menu,
@@ -2189,11 +2335,11 @@ mod tests {
         assert!(p.validate().is_ok());
         let mut e = Engine::new(p);
         let out = e.process(&state(Buttons::M1 | Buttons::A), 0);
-        assert_eq!(out.active_layer, "aim");
+        assert_eq!(&*out.active_layer, "aim");
         assert_eq!(out.key_events.len(), 1);
         assert_eq!(out.key_events[0].code, "KEY_R");
         let out = e.process(&state(Buttons::A), 10);
-        assert_eq!(out.active_layer, "base");
+        assert_eq!(&*out.active_layer, "base");
         // Возврат в base обязан отпустить клавишу, зажатую в aim-слое:
         // в base кнопка A не замаплена, edge-отпускание до неё не дойдёт.
         assert_eq!(out.key_events.len(), 1);
@@ -2241,7 +2387,7 @@ mod tests {
         assert_eq!(out.key_events.len(), 1);
         assert!(out.key_events[0].pressed);
         let out = e.process(&state(Buttons::M1 | Buttons::C), 10);
-        assert_eq!(out.active_layer, "aim");
+        assert_eq!(&*out.active_layer, "aim");
         assert_eq!(out.key_events.len(), 1);
         assert_eq!(out.key_events[0].code, "KEY_R");
         assert!(!out.key_events[0].pressed);
@@ -2495,6 +2641,156 @@ mod tests {
         assert!(!out.pad.buttons.contains(Buttons::A));
     }
 
+    /// Аудит 2026-12-13 (P2-1): дрожание на границе зоны в пределах
+    /// гистерезиса не даёт press/release; выход за расширенную границу
+    /// отпускает, повторный вход — по обычным границам.
+    #[test]
+    fn zone_hysteresis_holds_at_boundary_jitter() {
+        let mut p = profile_with(BTreeMap::new());
+        p.analog.left_stick.zones = vec![crate::analog::AnalogZone {
+            name: "walk".into(),
+            min: 0.5,
+            max: 0.8,
+            mappings: vec!["key:KEY_W".into()],
+            direction: crate::analog::ZoneDirection::Any,
+        }];
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::empty());
+        // Вход: ~0.6.
+        s.lx = 19661;
+        let out = e.process(&s, 0);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(out.key_events[0].pressed);
+        // Дрожание ниже min, но в пределах гистерезиса (~0.49 >= 0.48):
+        // зона удерживается, событий нет.
+        s.lx = 16056;
+        assert!(e.process(&s, 16).key_events.is_empty());
+        s.lx = 19661;
+        assert!(e.process(&s, 32).key_events.is_empty());
+        // Выход за расширенную границу (~0.47 < 0.48) — отпускание.
+        s.lx = 15401;
+        let out = e.process(&s, 48);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(!out.key_events[0].pressed);
+        // ~0.49 всё ещё вне зоны: вход по обычным границам (>= 0.5).
+        s.lx = 16056;
+        assert!(e.process(&s, 64).key_events.is_empty());
+        // Повторный вход.
+        s.lx = 19661;
+        let out = e.process(&s, 80);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(out.key_events[0].pressed);
+        // Верхняя граница: ~0.81 (< 0.8 + 0.02) удерживает активную зону.
+        s.lx = 26542;
+        assert!(e.process(&s, 96).key_events.is_empty());
+        // ~0.83 — выход за расширенную верхнюю границу.
+        s.lx = 27197;
+        let out = e.process(&s, 112);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(!out.key_events[0].pressed);
+    }
+
+    /// Аудит 2026-12-13 (P2-3): направление зоны триггера отклоняется
+    /// валидацией, а не молча игнорируется движком.
+    #[test]
+    fn trigger_zone_direction_rejected_by_validation() {
+        let mut p = profile_with(BTreeMap::new());
+        p.analog.left_trigger.zones = vec![crate::analog::AnalogZone {
+            name: "aim".into(),
+            min: 0.2,
+            max: 0.8,
+            mappings: vec!["key:KEY_W".into()],
+            direction: crate::analog::ZoneDirection::Up,
+        }];
+        assert!(p.validate().is_err());
+        p.analog.left_trigger.zones[0].direction = crate::analog::ZoneDirection::Any;
+        assert!(p.validate().is_ok());
+    }
+
+    /// Аудит 2026-12-13 (P3-1): release_held (mute) сбрасывает Toggle-
+    /// защёлки кнопок: после unmute удержанная кнопка не держит код,
+    /// который был отпущен, и новое нажатие включает защёлку заново.
+    #[test]
+    fn toggle_latch_cleared_by_release_held() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "M1".into(),
+            Action::Toggle {
+                code: "KEY_R".into(),
+            },
+        );
+        let mut e = Engine::new(profile_with(map));
+        let out = e.process(&state(Buttons::M1), 0);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(out.key_events[0].pressed);
+        // Mute: KEY_R отпущен, защёлка забыта.
+        let batch = e.release_held();
+        assert_eq!(batch.key_events.len(), 1);
+        assert!(!batch.key_events[0].pressed);
+        // M1 всё ещё зажат — код НЕ нажат (нет нового фронта).
+        assert!(e.process(&state(Buttons::M1), 16).key_events.is_empty());
+        assert!(e
+            .process(&state(Buttons::empty()), 32)
+            .key_events
+            .is_empty());
+        // Новое нажатие — защёлка включается снова.
+        let out = e.process(&state(Buttons::M1), 48);
+        assert_eq!(out.key_events.len(), 1);
+        assert!(out.key_events[0].pressed);
+    }
+
+    /// Аудит 2026-12-13 (P2-2): кэш цепочки Shift стабилен на сотне
+    /// кадров с неизменными кнопками и пересчитывается при отпускании.
+    #[test]
+    fn shift_chain_cache_stable_across_frames() {
+        let mut p = profile_with(BTreeMap::new());
+        p.layers[0].map.insert(
+            "M1".into(),
+            Action::Shift {
+                layer: "aim".into(),
+            },
+        );
+        p.layers.push(Layer {
+            name: "aim".into(),
+            map: BTreeMap::from([(
+                "M2".into(),
+                Action::Shift {
+                    layer: "deep".into(),
+                },
+            )]),
+            activators: Default::default(),
+            activator_bindings: Vec::new(),
+        });
+        p.layers.push(Layer {
+            name: "deep".into(),
+            map: BTreeMap::from([(
+                "A".into(),
+                Action::Key {
+                    code: "KEY_X".into(),
+                },
+            )]),
+            activators: Default::default(),
+            activator_bindings: Vec::new(),
+        });
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let buttons = Buttons::M1 | Buttons::M2 | Buttons::A;
+        let out = e.process(&state(buttons), 0);
+        assert_eq!(&*out.active_layer, "deep");
+        assert_eq!(out.key_events.len(), 1);
+        for t in 1..100u64 {
+            let out = e.process(&state(buttons), t * 16);
+            assert_eq!(&*out.active_layer, "deep");
+            assert!(out.key_events.is_empty());
+        }
+        // Отпускание M2 — возврат в aim, отпускание M1 — в базу.
+        let out = e.process(&state(Buttons::M1 | Buttons::A), 1600);
+        assert_eq!(&*out.active_layer, "aim");
+        let out = e.process(&state(Buttons::A), 1616);
+        assert_eq!(&*out.active_layer, "base");
+    }
+
     #[test]
     fn directional_stick_zone_only_fires_in_its_direction() {
         let mut p = profile_with(BTreeMap::new());
@@ -2734,18 +3030,18 @@ mod tests {
         let mut s = state(Buttons::A);
         s.lt = 200;
         let out = e.process(&s, 0);
-        assert_eq!(out.active_layer, "aim");
+        assert_eq!(&*out.active_layer, "aim");
         assert_eq!(out.key_events.len(), 1);
         assert_eq!(out.key_events[0].code, "KEY_R");
         assert!(out.key_events[0].pressed);
         // Триггер ещё в зоне — слой aim держится.
         let out = e.process(&s, 16);
-        assert_eq!(out.active_layer, "aim");
+        assert_eq!(&*out.active_layer, "aim");
         assert!(out.key_events.is_empty());
         // Вышли из зоны — база, клавиша слоя отпущена сменой слоя.
         s.lt = 0;
         let out = e.process(&s, 32);
-        assert_eq!(out.active_layer, "base");
+        assert_eq!(&*out.active_layer, "base");
         assert_eq!(out.key_events.len(), 1);
         assert!(!out.key_events[0].pressed);
     }
@@ -3510,14 +3806,14 @@ mod tests {
         assert!(p.validate().is_ok());
         let mut e = Engine::new(p);
         let out = e.process(&state(Buttons::C), 0);
-        assert_eq!(out.active_layer, "aim");
+        assert_eq!(&*out.active_layer, "aim");
         assert!(!out.pad.buttons.contains(Buttons::C), "Shift не в паде");
         let out = e.process(&state(Buttons::C | Buttons::M2), 16);
-        assert_eq!(out.active_layer, "deep");
+        assert_eq!(&*out.active_layer, "deep");
         assert!(!out.pad.buttons.contains(Buttons::C));
         assert!(!out.pad.buttons.contains(Buttons::M2));
         let out = e.process(&state(Buttons::C | Buttons::M2 | Buttons::M1), 32);
-        assert_eq!(out.active_layer, "deep");
+        assert_eq!(&*out.active_layer, "deep");
         assert!(out
             .key_events
             .iter()
@@ -3562,7 +3858,7 @@ mod tests {
             .iter()
             .any(|ev| ev.code == "KEY_W" && ev.pressed));
         let out = e.process(&state(Buttons::A | Buttons::C), 16);
-        assert_eq!(out.active_layer, "aim");
+        assert_eq!(&*out.active_layer, "aim");
         let pressed: Vec<&str> = out
             .key_events
             .iter()
