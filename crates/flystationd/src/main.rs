@@ -310,7 +310,23 @@ fn run_session_inner(
     let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
     tracing::info!(profile = %engine.profile().name, "passthrough активен (grab + виртуальный пад)");
     // Device info для IPC-клиентов: ответ 0xEC поймает основной цикл ниже.
+    // Запрос повторяется, пока ответ не получен: донгл теряет ~15% пакетов,
+    // одного запроса при старте недостаточно (аудит 2026-12-13, P1-1).
     hid.write(&flydigi_proto::v1::device_info_request())?;
+    let mut info_received = false;
+    let mut last_info_request = Instant::now();
+    // VID/PID подключённого устройства — для предупреждения о SDL-ignore
+    // в native-режиме (аудит 2026-12-13, P1-2). None, если discovery не
+    // нашёл устройство по пути (предупреждение просто не выводится).
+    let session_ids: Option<(u16, u16)> =
+        flydigi_proto::discovery::list().ok().and_then(|devices| {
+            devices
+                .into_iter()
+                .find(|d| d.path == path)
+                .map(|d| (d.vid, d.pid))
+        });
+    let mut sdl_ignore_warned = false;
+    let sdl_ignore_env = std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES").unwrap_or_default();
 
     // Детект зависания потока: vendor-интерфейс стримит безусловно
     // (~1000 Гц донгл / ~500 Гц провод), поэтому молчание дольше порога —
@@ -393,6 +409,22 @@ fn run_session_inner(
             &engine.profile().output_device,
         ));
         hid_visibility.sync(&engine.profile().output_device);
+        if let Some((vid, pid)) = session_ids {
+            hid_visibility::warn_if_native_sdl_ignored(
+                vid,
+                pid,
+                &engine.profile().output_device,
+                &sdl_ignore_env,
+                &mut sdl_ignore_warned,
+            );
+        }
+        // Повторный запрос device info, пока ответ не получен: при
+        // прореженном опросе ответ мог прийти в одном батче с input
+        // и потеряться, либо сам запрос мог пропасть (P1-1).
+        if info_retry_due(last_info_request, Instant::now(), info_received) {
+            hid.write(&flydigi_proto::v1::device_info_request())?;
+            last_info_request = Instant::now();
+        }
         // Берём queued-операцию конфига из IPC: один владелец hidraw —
         // сессия; второй процесс в устройство не пишет.
         if device_op.is_none() {
@@ -590,28 +622,14 @@ fn run_session_inner(
                     }
                 }
                 metrics.observe(last_input.elapsed());
-            } else if let Some((info_buf, info_len)) = info_report {
-                let i = flydigi_proto::v1::parse_device_info(&info_buf[..info_len]);
-                let model = flydigi_proto::v1::V1Model::from_device_type(i.device_type);
-                if model != v1_model {
-                    tracing::info!(
-                        device_type = i.device_type,
-                        model = model.name(),
-                        "модель V1 определена; кнопки/сенсоры переключены"
-                    );
-                    v1_model = model;
-                }
-                if let Ok(mut shared) = shared_state.lock() {
-                    shared.device_info = Some(flystation_ipc::DeviceInfo {
-                        device_type: i.device_type as u16,
-                        firmware: i.firmware as u16,
-                        battery: i.battery as u8,
-                        cpu: i.cpu as u8,
-                        connection: i.connection as u8,
-                        sensor: i.sensor as u8,
-                        mac: i.mac,
-                    });
-                }
+            }
+            // Info-ответ обрабатывается НЕЗАВИСИМО от input-репорта того же
+            // батча: при прореженном опросе они почти всегда приходят вместе,
+            // и прежний else if терял info навсегда — модель не определялась
+            // (аудит 2026-12-13, P1-1).
+            if let Some((info_buf, info_len)) = info_report {
+                apply_info_response(&info_buf[..info_len], &mut v1_model, shared_state);
+                info_received = true;
             }
         } else if !got_any && last_input.elapsed() > STALL_TIMEOUT {
             anyhow::bail!("поток ввода завис: нет входных репортов дольше {STALL_TIMEOUT:?}");
@@ -915,6 +933,8 @@ fn run_switch_session_inner(
     let mut mixer = platform::RumbleMixer::default();
     let mut current_rumble = (0u16, 0u16);
     let mut last_rumble_sent = Instant::now();
+    let mut sdl_ignore_warned = false;
+    let sdl_ignore_env = std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES").unwrap_or_default();
     let mut buf = [0u8; 64];
     while !shutdown.load(Ordering::SeqCst) {
         if let Some(batch) =
@@ -935,6 +955,15 @@ fn run_switch_session_inner(
         if let Some(grab) = switch_evdev_grab.as_mut() {
             grab.set_grabbed(!native);
         }
+        // Снятие grab не помогает, если SDL игнорирует устройство через
+        // окружение (аудит 2026-12-13, P1-2).
+        hid_visibility::warn_if_native_sdl_ignored(
+            flydigi_proto::switch::SWITCH_PRO_VID,
+            flydigi_proto::switch::SWITCH_PRO_PID,
+            &engine.profile().output_device,
+            &sdl_ignore_env,
+            &mut sdl_ignore_warned,
+        );
         reject_pending_device_op(shared_state, "Switch Pro");
         let n = hid.read_timeout(&mut buf, 5)?;
         if n > 0 {
@@ -1684,5 +1713,93 @@ fn apply_pending_profile(
             *applied_toml = Some(pending.toml);
             None
         }
+    }
+}
+
+/// Интервал повторного запроса device info, пока ответ не получен.
+#[cfg(target_os = "linux")]
+const INFO_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Пора ли повторить запрос device info. Чистая функция — тестируется
+/// без устройства (аудит 2026-12-13, P1-1).
+#[cfg(target_os = "linux")]
+fn info_retry_due(last_request: Instant, now: Instant, received: bool) -> bool {
+    !received && now.duration_since(last_request) >= INFO_RETRY_INTERVAL
+}
+
+/// Применить ответ device info: уточнить модель V1 и опубликовать
+/// DeviceInfo для IPC-клиентов. Вызывается независимо от наличия
+/// input-репорта в том же батче (аудит 2026-12-13, P1-1).
+#[cfg(target_os = "linux")]
+fn apply_info_response(
+    info: &[u8],
+    v1_model: &mut flydigi_proto::v1::V1Model,
+    shared_state: &Arc<Mutex<SharedState>>,
+) {
+    let i = flydigi_proto::v1::parse_device_info(info);
+    let model = flydigi_proto::v1::V1Model::from_device_type(i.device_type);
+    if model != *v1_model {
+        tracing::info!(
+            device_type = i.device_type,
+            model = model.name(),
+            "модель V1 определена; кнопки/сенсоры переключены"
+        );
+        *v1_model = model;
+    }
+    if let Ok(mut shared) = shared_state.lock() {
+        shared.device_info = Some(flystation_ipc::DeviceInfo {
+            device_type: i.device_type as u16,
+            firmware: i.firmware as u16,
+            battery: i.battery as u8,
+            cpu: i.cpu as u8,
+            connection: i.connection as u8,
+            sensor: i.sensor as u8,
+            mac: i.mac,
+        });
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// Батч прореженного чтения: input-репорт и info-ответ приходят вместе.
+    /// Классификация выбирает оба, а применение info не зависит от input
+    /// (регрессия P1-1: прежний else if терял info навсегда).
+    #[test]
+    fn info_response_applied_alongside_input_report() {
+        let mut input = [0u8; 32];
+        input[0] = 0x04;
+        input[1] = 0xFE;
+        let mut info = [0u8; 32];
+        info[0] = 0x04;
+        info[3] = 22; // Vader 2 Pro
+        info[15] = 0xEC;
+        // Оба репорта классифицируются в одном батче независимо.
+        assert!(flydigi_proto::v1::parse_input_model(
+            &input,
+            flydigi_proto::v1::V1Model::Vader4Pro
+        )
+        .is_some());
+        assert!(flydigi_proto::v1::is_info_response(&info));
+        assert!(!flydigi_proto::v1::is_info_response(&input));
+
+        let shared = Arc::new(Mutex::new(ipc::SharedState::default()));
+        let mut model = flydigi_proto::v1::V1Model::Vader4Pro;
+        apply_info_response(&info, &mut model, &shared);
+        assert_eq!(model, flydigi_proto::v1::V1Model::Vader2Pro);
+        let s = shared.lock().unwrap();
+        let di = s.device_info.as_ref().expect("device_info опубликован");
+        assert_eq!(di.device_type, 22);
+    }
+
+    #[test]
+    fn info_request_retries_until_received() {
+        let t0 = Instant::now();
+        assert!(!info_retry_due(t0, t0, false));
+        assert!(!info_retry_due(t0, t0 + Duration::from_millis(1999), false));
+        assert!(info_retry_due(t0, t0 + Duration::from_secs(2), false));
+        // Полученный ответ больше не перезапрашиваем.
+        assert!(!info_retry_due(t0, t0 + Duration::from_secs(10), true));
     }
 }
