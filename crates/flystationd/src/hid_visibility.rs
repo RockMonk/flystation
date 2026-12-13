@@ -125,12 +125,26 @@ fn game_interfaces_state() -> (bool, Option<bool>) {
     (any, bound)
 }
 
-/// Прошло ли не меньше `RETRY_INTERVAL` с прошлого скана sysfs.
+/// Потолок backoff между попытками помощника после подряд идущих ошибок.
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
+
+/// Интервал до следующей попытки: RETRY_INTERVAL, удваивающийся за каждую
+/// подряд идущую ошибку помощника, с потолком BACKOFF_MAX (аудит P3-4:
+/// раньше warn повторялся каждые 5 с без backoff).
+fn backoff_interval(failures: u32) -> Duration {
+    let mult = 1u64.checked_shl(failures.min(16)).unwrap_or(u64::MAX);
+    RETRY_INTERVAL
+        .checked_mul(mult.min(u32::MAX as u64) as u32)
+        .unwrap_or(BACKOFF_MAX)
+        .min(BACKOFF_MAX)
+}
+
+/// Прошло ли не меньше `interval` с прошлого скана sysfs.
 /// Чистая функция — тестируется без настоящего sysfs и помощника.
-fn retry_due(last_scan: Option<Instant>, now: Instant) -> bool {
+fn retry_due(last_scan: Option<Instant>, now: Instant, interval: Duration) -> bool {
     last_scan
         .and_then(|t| now.checked_duration_since(t))
-        .map(|d| d >= RETRY_INTERVAL)
+        .map(|d| d >= interval)
         .unwrap_or(true)
 }
 
@@ -179,6 +193,12 @@ pub struct HidVisibility {
     /// помощник и не спамить лог на каждом кадре.
     applied: Option<bool>,
     warned_missing_helper: bool,
+    /// Подряд идущие ошибки помощника — растят backoff до BACKOFF_MAX.
+    failures: u32,
+    /// Последнее желаемое состояние: смена режима профиля сбрасывает
+    /// backoff — переключение не должно ждать паузу, накопленную ошибками
+    /// другого режима.
+    last_want: Option<bool>,
     /// Идёт фоновый запуск помощника; результат забирается следующим sync.
     pending: Option<Receiver<HelperOutcome>>,
 }
@@ -189,6 +209,10 @@ impl HidVisibility {
     /// скан sysfs — не чаще `RETRY_INTERVAL`, `sudo` — в отдельном потоке.
     pub fn sync(&mut self, output_device: &str) {
         let want_bound = desired_bound(output_device);
+        if self.last_want != Some(want_bound) {
+            self.last_want = Some(want_bound);
+            self.failures = 0;
+        }
 
         // Забрать результат фонового помощника, если он уже пришёл.
         // Пока помощник работает — просто возвращаемся, сессия не ждёт.
@@ -212,7 +236,7 @@ impl HidVisibility {
         // стоял первым, и при отсутствующем помощнике `applied` никогда
         // не выставлялся — sysfs обходился в каждом кадре (~1000 Гц).
         let now = Instant::now();
-        if !retry_due(self.last_scan, now) {
+        if !retry_due(self.last_scan, now, backoff_interval(self.failures)) {
             return;
         }
         self.last_scan = Some(now);
@@ -261,6 +285,7 @@ impl HidVisibility {
         match outcome.result {
             Ok(out) if out.status.success() => {
                 self.applied = Some(want_bound);
+                self.failures = 0;
                 tracing::info!(
                     action,
                     native = want_bound,
@@ -268,14 +293,21 @@ impl HidVisibility {
                 );
             }
             Ok(out) => {
+                self.failures = self.failures.saturating_add(1);
                 tracing::warn!(
                     action,
                     stderr = %String::from_utf8_lossy(&out.stderr).trim(),
+                    next_attempt_in = ?backoff_interval(self.failures),
                     "помощник переключения игрового интерфейса вернул ошибку"
                 );
             }
             Err(e) => {
-                tracing::warn!(error = %e, "не удалось запустить помощник переключения интерфейса");
+                self.failures = self.failures.saturating_add(1);
+                tracing::warn!(
+                    error = %e,
+                    next_attempt_in = ?backoff_interval(self.failures),
+                    "не удалось запустить помощник переключения интерфейса"
+                );
             }
         }
     }
@@ -338,13 +370,67 @@ mod tests {
         // Аудит 2026-12-10 (P1): скан sysfs не чаще раза в RETRY_INTERVAL,
         // иначе при отсутствующем помощнике он повторяется каждый кадр.
         let now = Instant::now();
-        assert!(retry_due(None, now));
-        assert!(!retry_due(Some(now), now));
-        assert!(!retry_due(Some(now - Duration::from_secs(1)), now));
+        assert!(retry_due(None, now, RETRY_INTERVAL));
+        assert!(!retry_due(Some(now), now, RETRY_INTERVAL));
+        assert!(!retry_due(
+            Some(now - Duration::from_secs(1)),
+            now,
+            RETRY_INTERVAL
+        ));
         assert!(retry_due(
             Some(now - RETRY_INTERVAL - Duration::from_secs(1)),
-            now
+            now,
+            RETRY_INTERVAL
         ));
+    }
+
+    #[test]
+    fn helper_errors_back_off_and_mode_switch_resets() {
+        // Аудит 2026-12-13 (P3-4): интервал растёт с ошибками до потолка,
+        // смена режима профиля сбрасывает накопленный backoff.
+        assert_eq!(backoff_interval(0), RETRY_INTERVAL);
+        assert_eq!(backoff_interval(1), RETRY_INTERVAL * 2);
+        assert_eq!(backoff_interval(2), RETRY_INTERVAL * 4);
+        assert_eq!(backoff_interval(10), BACKOFF_MAX);
+        assert_eq!(backoff_interval(u32::MAX), BACKOFF_MAX);
+
+        let fail = std::process::Command::new("false")
+            .status()
+            .expect("false exists on Linux");
+        let ok = std::process::Command::new("true")
+            .status()
+            .expect("true exists on Linux");
+        let outcome = |status: std::process::ExitStatus| HelperOutcome {
+            want_bound: true,
+            result: Ok(std::process::Output {
+                status,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            }),
+        };
+        let mut vis = HidVisibility::default();
+        vis.apply_outcome(outcome(fail));
+        vis.apply_outcome(outcome(fail));
+        assert_eq!(vis.failures, 2);
+        // После двух ошибок пауза 20 с: скан через 6 с ещё не должен пройти.
+        let now = Instant::now();
+        assert!(!retry_due(
+            Some(now - Duration::from_secs(6)),
+            now,
+            backoff_interval(vis.failures)
+        ));
+        vis.apply_outcome(outcome(ok));
+        assert_eq!(vis.failures, 0);
+        assert_eq!(vis.applied, Some(true));
+
+        // Смена желаемого режима сбрасывает backoff до обычного интервала.
+        vis.failures = 5;
+        vis.last_want = Some(true);
+        vis.last_scan = Some(Instant::now());
+        vis.applied = None;
+        vis.sync("xinput"); // want_bound=false != last_want → failures=0
+        assert_eq!(vis.failures, 0);
+        assert_eq!(vis.last_want, Some(false));
     }
 
     #[test]

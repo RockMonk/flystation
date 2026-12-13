@@ -1,0 +1,682 @@
+use super::*;
+use iced::widget::column;
+
+/// Строка профиля (вкладка «Профили», правая колонка): имя
+/// применённого профиля, индикатор черновика и выходной стандарт.
+/// Длинный текст ошибки сюда не кладётся (раньше он сжимался в
+/// вертикальную полосу и ломал чипы «Выход»): вместо него — короткое
+/// «не применён» в строке и приглушённая строка ошибки под ней.
+pub(crate) fn profile_info_row(state: &FlyStation) -> Element<'_, Message> {
+    let dirty = state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false);
+    let applied = state.profile_name.clone();
+    let name_text = applied.clone().unwrap_or_else(|| "не применён".to_string());
+    let mut info = row![
+        text("Профиль").size(12).style(theme::muted_style),
+        text(name_text).size(14).width(Length::FillPortion(2)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if dirty {
+        info = info.push(
+            row![
+                icon::dot(theme::WARNING, 8.0),
+                text("изменён")
+                    .size(12)
+                    .style(|_| iced::widget::text::Style {
+                        color: Some(theme::WARNING),
+                    }),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        );
+    }
+    if let Some(draft) = &state.draft {
+        let output = draft.current().output_device.as_str();
+        info = info.push(text("Выход").size(12).style(theme::muted_style));
+        info = info.push(app_chip(
+            "XInput".to_string(),
+            output == "xinput",
+            Message::SetOutputDevice("xinput".to_string()),
+        ));
+        info = info.push(app_chip(
+            "Switch Pro".to_string(),
+            output == "switch-pro",
+            Message::SetOutputDevice("switch-pro".to_string()),
+        ));
+        info = info.push(app_chip(
+            "Родной".to_string(),
+            output == "native",
+            Message::SetOutputDevice("native".to_string()),
+        ));
+    }
+    let mut col = column![info.wrap()].spacing(4);
+    if applied.is_none() {
+        if let Some(err) = &state.snapshot_profile_error {
+            col = col.push(
+                text(err.clone())
+                    .size(11)
+                    .style(theme::faint_style)
+                    .width(Length::Fill),
+            );
+        }
+    }
+    col.into()
+}
+
+/// Топбар (56px, редизайн): лого → устройство → профиль (комбо
+/// со списком демона) → индикатор применённости → Undo/Redo →
+/// Тестер → пауза вывода → палитра команд (Ctrl+K).
+pub(crate) fn topbar(state: &FlyStation) -> Element<'_, Message> {
+    let lang = state.app_settings.lang;
+    let rail = state.window_width < 900.0;
+    // Профиль: список имён демона; выбор применяет профиль целиком.
+    let names: Vec<String> = state.profiles.iter().map(|p| p.name.clone()).collect();
+    let current_name = state
+        .profile_name
+        .clone()
+        .or_else(|| state.draft.as_ref().map(|d| d.current().name.clone()));
+    let profile_pick = pick_list(names.clone(), current_name.clone(), |name: String| {
+        let stem = state
+            .profiles
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.stem.clone())
+            .unwrap_or_else(|| name.clone());
+        Message::Profiles(ProfilesMessage::Apply(stem))
+    })
+    .placeholder("Профиль…")
+    .padding([6, 10]);
+    let dirty = state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false);
+    let applied_text = if dirty {
+        format!(
+            "● {} {}",
+            state.draft.as_ref().map(|d| d.diff_count()).unwrap_or(0),
+            if lang == Lang::En {
+                "changes"
+            } else {
+                "изменений"
+            }
+        )
+    } else {
+        i18n::t(lang, "changes_saved").to_string()
+    };
+    let mut undo_btn = button(icon::icon(Icon::Undo, 14.0, Tone::Text))
+        .style(theme::ghost_style)
+        .padding([6, 8]);
+    if state.draft.as_ref().map(|d| d.can_undo()).unwrap_or(false) {
+        undo_btn = undo_btn.on_press(Message::DraftUndo);
+    }
+    let mut redo_btn = button(icon::icon(Icon::Redo, 14.0, Tone::Text))
+        .style(theme::ghost_style)
+        .padding([6, 8]);
+    if state.draft.as_ref().map(|d| d.can_redo()).unwrap_or(false) {
+        redo_btn = redo_btn.on_press(Message::DraftRedo);
+    }
+    let pause_active = state.output_muted;
+    let mut row = row![]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .push(
+            row![
+                icon::icon(Icon::Mapping, 20.0, Tone::Accent),
+                text("FlyStation").size(16).style(theme::accent_style),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .push(
+            button(text(device_chip_text(state)).size(theme::T_SMALL))
+                .style(theme::chip_style(false))
+                .padding([6, 10])
+                .on_press(Message::ActivateSection(NavSection::Device)),
+        );
+    if !rail {
+        row = row
+            .push(profile_pick.width(Length::Fixed(200.0)))
+            .push(
+                text(applied_text)
+                    .size(12)
+                    .font(theme::MONO)
+                    .style(if dirty {
+                        theme::warning_style
+                    } else {
+                        theme::success_style
+                    }),
+            )
+            .push(undo_btn)
+            .push(redo_btn)
+            .push(iced::widget::horizontal_space().width(Length::Fill))
+            .push(
+                button(text(i18n::t(lang, "nav_tester")).size(12))
+                    .style(theme::chip_style(
+                        state.mapping_panel == MappingPanel::Tester && state.page == Page::Mapping,
+                    ))
+                    .padding([6, 12])
+                    .on_press(Message::ActivateSection(NavSection::Tester)),
+            )
+            .push(
+                button(
+                    row![
+                        icon::icon(
+                            Icon::Pause,
+                            13.0,
+                            if pause_active {
+                                Tone::Accent
+                            } else {
+                                Tone::Muted
+                            }
+                        ),
+                        text(i18n::t(lang, "pause_output")).size(12),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .style(theme::chip_style(pause_active))
+                .padding([6, 12])
+                .on_press(Message::ToggleOutputPause),
+            )
+            .push(
+                button(
+                    row![
+                        icon::icon(Icon::Search, 13.0, Tone::Muted),
+                        text("Ctrl+K").size(12).font(theme::MONO),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .style(theme::ghost_style)
+                .padding([6, 10])
+                .on_press(Message::TogglePalette),
+            );
+    } else {
+        row = row
+            .push(iced::widget::horizontal_space().width(Length::Fill))
+            .push(undo_btn)
+            .push(
+                button(icon::icon(Icon::Pause, 14.0, Tone::Muted))
+                    .style(theme::chip_style(pause_active))
+                    .padding([6, 8])
+                    .on_press(Message::ToggleOutputPause),
+            )
+            .push(
+                button(icon::icon(Icon::Search, 14.0, Tone::Muted))
+                    .style(theme::ghost_style)
+                    .padding([6, 8])
+                    .on_press(Message::TogglePalette),
+            );
+    }
+    container(row)
+        .style(theme::card_style)
+        .height(Length::Fixed(theme::TOPBAR_H))
+        .width(Length::Fill)
+        .padding([0, 14])
+        .align_y(iced::Alignment::Center)
+        .into()
+}
+
+/// Командная палитра (Ctrl+K): поиск по действиям оболочки,
+/// запуск — кликом; Esc/Ctrl+K закрывают (см. palette_key_event).
+pub(crate) fn palette_panel(state: &FlyStation) -> Element<'_, Message> {
+    let lang = state.app_settings.lang;
+    let query = state.palette_query.to_lowercase();
+    let all: [(PaletteAction, &str, &str); 18] = [
+        (PaletteAction::GoDevice, "Устройство", "Device"),
+        (PaletteAction::GoButtons, "Кнопки", "Buttons"),
+        (PaletteAction::GoSticks, "Стики", "Sticks"),
+        (PaletteAction::GoTriggers, "Триггеры", "Triggers"),
+        (PaletteAction::GoGyro, "Гироскоп", "Gyro"),
+        (PaletteAction::GoMacros, "Макросы", "Macros"),
+        (PaletteAction::GoRumble, "Вибрация", "Rumble"),
+        (PaletteAction::GoLight, "Подсветка", "Lighting"),
+        (PaletteAction::GoProfiles, "Профили", "Profiles"),
+        (PaletteAction::GoSettings, "Настройки", "Settings"),
+        (PaletteAction::GoTester, "Тестер ввода", "Input tester"),
+        (PaletteAction::Apply, "Применить профиль", "Apply profile"),
+        (
+            PaletteAction::SaveProfile,
+            "Сохранить профиль в файл",
+            "Save profile to file",
+        ),
+        (
+            PaletteAction::Discard,
+            "Сбросить изменения",
+            "Discard changes",
+        ),
+        (PaletteAction::Undo, "Отменить правку", "Undo edit"),
+        (PaletteAction::Redo, "Вернуть правку", "Redo edit"),
+        (PaletteAction::TogglePause, "Пауза вывода", "Pause output"),
+        (
+            PaletteAction::Refresh,
+            "Обновить состояние",
+            "Refresh state",
+        ),
+    ];
+    let mut list = column![].spacing(2);
+    let mut shown = 0usize;
+    for (action, ru, en) in all {
+        let label = if lang == Lang::En { en } else { ru };
+        if !query.is_empty()
+            && !label.to_lowercase().contains(&query)
+            && !ru.to_lowercase().contains(&query)
+            && !en.to_lowercase().contains(&query)
+        {
+            continue;
+        }
+        shown += 1;
+        list = list.push(
+            button(text(label.to_string()).size(theme::T_BODY))
+                .width(Length::Fill)
+                .style(theme::ghost_style)
+                .padding([7, 12])
+                .on_press(Message::PaletteRun(action)),
+        );
+    }
+    if shown == 0 {
+        list = list.push(text("Ничего не найдено").size(12).style(theme::muted_style));
+    }
+    let card = container(
+        column![
+            text_input(i18n::t(lang, "palette_hint"), &state.palette_query)
+                .on_input(Message::PaletteQuery)
+                .style(theme::text_input_style)
+                .padding([8, 12]),
+            scrollable(list)
+                .style(theme::scrollable_style)
+                .height(Length::Fixed(280.0)),
+        ]
+        .spacing(8),
+    )
+    .style(theme::overlay_style)
+    .padding(12)
+    .width(Length::Fixed(560.0));
+    container(card)
+        .width(Length::Fill)
+        .align_x(Alignment::Center)
+        .into()
+}
+
+/// Поднавигация маппинга (редизайн): Radial, список биндов, тестер.
+pub(crate) fn header(state: &FlyStation) -> Element<'_, Message> {
+    if state.page != Page::Mapping {
+        return row![].into();
+    }
+    let Some(draft) = &state.draft else {
+        return row![].into();
+    };
+    let profile = draft.current();
+    let panel = state.mapping_panel;
+    // Поднавигация внутри маппинга: секции сайдбара ведут в панели,
+    // здесь остаются Radial (нет отдельной секции в макете),
+    // список биндов и тестер.
+    let row = row![
+        app_chip(
+            format!("Radial ({})", profile.radial_menus.len()),
+            panel == MappingPanel::Radial,
+            Message::SetPanel(MappingPanel::Radial),
+        ),
+        app_chip(
+            "Список биндов".to_string(),
+            panel == MappingPanel::Bindings,
+            Message::FocusLayoutSearch,
+        ),
+        app_chip(
+            "Тестер".to_string(),
+            panel == MappingPanel::Tester,
+            Message::SetPanel(MappingPanel::Tester),
+        ),
+    ]
+    .spacing(6)
+    .wrap();
+    container(row)
+        .style(theme::card_style)
+        .padding(10)
+        .width(Length::Fill)
+        .into()
+}
+
+/// Apply-bar (редизайн): выезжает снизу при dirty — «N изменений •
+/// Сбросить • Сохранить • Применить». Число изменений — реальный
+/// diff черновика (`ProfileDraft::diff_count`).
+pub(crate) fn apply_bar(state: &FlyStation) -> Element<'_, Message> {
+    let Some(draft) = &state.draft else {
+        return column![].into();
+    };
+    if !draft.is_dirty() {
+        return column![].into();
+    }
+    let lang = state.app_settings.lang;
+    let n = draft.diff_count();
+    let kind = connected_kind(state);
+    let can_apply = input_engine::profile::profile_matches_connected(&draft.current().device, kind);
+    let mut apply = button(text(i18n::apply_changes_label(lang, n)).size(13))
+        .style(theme::primary_style)
+        .padding([7, 16]);
+    if can_apply && !kind.is_empty() {
+        apply = apply.on_press(Message::DraftApply);
+    }
+    let mut row = row![]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(icon::dot(theme::WARNING, 8.0))
+        .push(
+            text(format!(
+                "{} · {}",
+                n,
+                if lang == Lang::En {
+                    "changes"
+                } else {
+                    "изменений"
+                }
+            ))
+            .size(12)
+            .font(theme::MONO),
+        )
+        .push(iced::widget::horizontal_space().width(Length::Fill));
+    row = row
+        .push(
+            button(text(i18n::t(lang, "discard")).size(13))
+                .style(theme::secondary_style)
+                .padding([7, 14])
+                .on_press(Message::DraftRevert),
+        )
+        .push(
+            button(text(i18n::t(lang, "save")).size(13))
+                .style(theme::secondary_style)
+                .padding([7, 14])
+                .on_press(Message::DraftSave),
+        )
+        .push(apply);
+    if !can_apply {
+        row = row.push(
+            text("профиль для другого устройства — только сохранить")
+                .size(11)
+                .style(theme::muted_style),
+        );
+    }
+    container(row)
+        .style(theme::surface2_style)
+        .padding([8, 12])
+        .width(Length::Fill)
+        .into()
+}
+
+pub(crate) fn service_status_sidebar(state: &FlyStation) -> Element<'_, Message> {
+    let running = state.status.is_some();
+    let label = if state.service_busy || state.daemon_starting {
+        "Сервис: выполняется…"
+    } else if running && state.service_installed {
+        "Сервис: работает · в автозапуске"
+    } else if running {
+        "Сервис: работает"
+    } else if state.service_installed {
+        "Сервис: остановлен · в автозапуске"
+    } else {
+        "Сервис: остановлен"
+    };
+    let mut col = column![text(label).size(11).style(theme::faint_style)].spacing(2);
+    // Глобальный индикатор mute (аудит этап 4): виден на любой странице,
+    // пока идёт запись макроса/захват кнопки или демон подтвердил mute.
+    if state.output_muted || state.macro_recording.is_some() || state.combo_button_capture.is_some()
+    {
+        col = col.push(text("● Вывод заглушён (запись)").size(11).style(|_| {
+            iced::widget::text::Style {
+                color: Some(theme::WARNING),
+            }
+        }));
+    }
+    col.into()
+}
+
+/// Сайдбар редизайна: секции capability-driven (нет gyro — нет
+/// секции), бейджи dirty/конфликтов/счётчика макросов, фокус-кольцо
+/// геймпад-навигации. <900px — rail 64px (только значки).
+pub(crate) fn sidebar(state: &FlyStation) -> Element<'_, Message> {
+    let rail = state.window_width < 900.0;
+    let width = if rail {
+        theme::RAIL_W
+    } else {
+        theme::SIDEBAR_W
+    };
+    let sections = nav_sections(state);
+    let mut nav = column![].spacing(4);
+    for section in sections {
+        nav = nav.push(section_button(state, section, rail));
+    }
+    let mut col = column![nav, vertical_space().height(Length::Fill)].spacing(6);
+    if rail {
+        let connected = state
+            .status
+            .as_ref()
+            .map(|s| s.device_connected)
+            .unwrap_or(false);
+        col = col.push(
+            container(icon::dot(
+                if connected {
+                    theme::SUCCESS
+                } else {
+                    theme::TEXT_MUTED
+                },
+                10.0,
+            ))
+            .width(Length::Fill)
+            .align_x(Alignment::Center),
+        );
+    } else {
+        col = col.push(service_status_sidebar(state));
+    }
+    let col = col
+        .padding(if rail { 8 } else { 12 })
+        .width(Length::Fixed(width))
+        .height(Length::Fill);
+    container(col).style(theme::card_style).into()
+}
+
+/// Заголовок секции контента: название + однострочное описание
+/// (редизайн; строки оболочки — через i18n-словарь).
+pub(crate) fn section_header(state: &FlyStation) -> Element<'_, Message> {
+    let lang = state.app_settings.lang;
+    let (title_key, desc_ru, desc_en) = match state.page {
+        Page::Overview => (
+            "nav_device",
+            "Состояние устройства и живой ввод",
+            "Device state and live input",
+        ),
+        Page::Profiles => (
+            "nav_profiles",
+            "Библиотека профилей и предпросмотр слоёв",
+            "Profile library and layer preview",
+        ),
+        Page::Device => (
+            "nav_light",
+            "Подсветка устройства (steady/streamlined)",
+            "Device lighting (steady/streamlined)",
+        ),
+        Page::Settings => (
+            "nav_settings",
+            "Приложение, сервис и диагностика",
+            "App, service and diagnostics",
+        ),
+        Page::Mapping => match state.mapping_panel {
+            MappingPanel::Button => (
+                "nav_buttons",
+                "Назначение действий кнопкам и слоям",
+                "Assign actions to buttons and layers",
+            ),
+            MappingPanel::Analog => (
+                "nav_sticks",
+                "Стики и триггеры: мёртвые зоны, кривые, зоны",
+                "Sticks and triggers: deadzones, curves, zones",
+            ),
+            MappingPanel::Gyro => (
+                "nav_gyro",
+                "Гироскоп, прицеливание и stick↔mouse",
+                "Gyro, aiming and stick↔mouse",
+            ),
+            MappingPanel::Combos => (
+                "nav_macros",
+                "Макросы и комбо с таймлайном шагов",
+                "Macros and combos with a step timeline",
+            ),
+            MappingPanel::Radial => (
+                "nav_macros",
+                "Radial-меню: сектора по правому стику",
+                "Radial menus: sectors via right stick",
+            ),
+            MappingPanel::Rumble => (
+                "nav_rumble",
+                "Уровень и тест вибрации",
+                "Rumble level and test",
+            ),
+            MappingPanel::Bindings => (
+                "nav_buttons",
+                "Полный список назначений слоя",
+                "Full binding list of the layer",
+            ),
+            MappingPanel::Tester => (
+                "nav_tester",
+                "Живой ввод: кнопки, оси, gyro, Hz и latency",
+                "Live input: buttons, axes, gyro, Hz, latency",
+            ),
+        },
+    };
+    let desc = if lang == Lang::En { desc_en } else { desc_ru };
+    // Offline-состояние: устройство отключено посреди работы.
+    let offline = state.status.is_some()
+        && !state
+            .status
+            .as_ref()
+            .map(|s| s.device_connected)
+            .unwrap_or(false);
+    let mut col = column![
+        text(i18n::t(lang, title_key)).size(theme::T_TITLE),
+        text(desc).size(12).style(theme::muted_style),
+    ]
+    .spacing(2);
+    if offline {
+        col = col.push(
+            text(i18n::t(lang, "offline_editing"))
+                .size(12)
+                .style(theme::warning_style),
+        );
+    }
+    col.into()
+}
+
+/// Статус-бар (28px, редизайн): подключение, батарея, измеренный
+/// polling Hz, версия прошивки, активный слой, latency p50, статус
+/// ремапа — всё моноширинным из реальных снимков демона.
+pub(crate) fn status_bar(state: &FlyStation) -> Element<'_, Message> {
+    let lang = state.app_settings.lang;
+    let status = state.status.as_ref();
+    let kind = if is_xinput(state) {
+        "XInput"
+    } else if is_switch_pro(state) {
+        "Switch Pro"
+    } else if is_sony(state) {
+        input_engine::profile::device_label(connected_kind(state))
+    } else if connected_v1_model(state).is_some() {
+        connected_model_label(state)
+    } else if status.is_some() {
+        "Vader 4 Pro"
+    } else {
+        "—"
+    };
+    let battery = state
+        .live_state
+        .as_ref()
+        .and_then(|l| l.battery)
+        .map(|b| format!("{b}%"))
+        .or_else(|| {
+            state
+                .device_info
+                .as_ref()
+                .filter(|_| !is_xinput(state))
+                .map(|i| format!("код {}", i.battery))
+        })
+        .unwrap_or_else(|| "—".into());
+    let hz = status.map(|s| s.frames_hz).unwrap_or(0);
+    let fw = state
+        .device_info
+        .as_ref()
+        .map(|i| format!("0x{:04X}", i.firmware))
+        .unwrap_or_else(|| "—".into());
+    let layer = state
+        .live_state
+        .as_ref()
+        .map(|l| l.active_layer.clone())
+        .unwrap_or_else(|| "—".into());
+    let lat = status
+        .map(|s| format!("{} мс", s.latency_p50_us / 1000))
+        .unwrap_or_else(|| "—".into());
+    let remap = if state.output_muted
+        || state.macro_recording.is_some()
+        || state.combo_button_capture.is_some()
+    {
+        i18n::t(lang, "output_muted_recording")
+    } else {
+        i18n::t(lang, "remap_active")
+    };
+    let line = format!(
+        "{kind} · батарея {battery} · {hz} Hz · fw {fw} · {} {layer} · latency {lat} · {remap}",
+        i18n::t(lang, "active_layer")
+    );
+    container(
+        text(line)
+            .size(theme::T_HINT)
+            .font(theme::MONO)
+            .style(theme::muted_style),
+    )
+    .height(Length::Fixed(theme::STATUSBAR_H))
+    .width(Length::Fill)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
+
+/// Тосты справа снизу (редизайн): стек до 5, вид-точка, действие
+/// «Отменить»/«Снять паузу», крестик. Автопропадание — по ttl_ms
+/// в обработчике Tick.
+pub(crate) fn toasts_view(state: &FlyStation) -> Element<'_, Message> {
+    let mut col = column![].spacing(8).align_x(Alignment::End);
+    for (i, toast) in state.toasts.iter().enumerate() {
+        let (dot_color, action_label) = match (toast.kind, &toast.action) {
+            (ToastKind::Success, _) => (theme::SUCCESS, None),
+            (ToastKind::Warning, _) => (theme::WARNING, Some("Снять паузу")),
+            (ToastKind::Error, _) => (theme::DANGER, None),
+            (ToastKind::Info, _) => (theme::INFO, None),
+        };
+        let action_label = match &toast.action {
+            Some(ToastAction::RestoreProfile(_)) => Some("Отменить"),
+            Some(ToastAction::UnmuteOutput) => Some("Снять паузу"),
+            None => action_label,
+        };
+        let mut row = row![]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(icon::dot(dot_color, 8.0))
+            .push(text(toast.text.clone()).size(12))
+            .push(iced::widget::horizontal_space().width(Length::Fixed(8.0)));
+        if let Some(label) = action_label {
+            row = row.push(
+                button(text(label).size(12))
+                    .style(theme::chip_style(true))
+                    .padding([4, 10])
+                    .on_press(Message::ToastActionPressed(i)),
+            );
+        }
+        row = row.push(
+            button(icon::icon(Icon::Close, 12.0, Tone::Text))
+                .style(theme::ghost_style)
+                .padding([4, 6])
+                .on_press(Message::DismissToast(i)),
+        );
+        col = col.push(
+            container(row.width(Length::Fixed(360.0)))
+                .style(theme::overlay_style)
+                .padding([8, 10]),
+        );
+    }
+    container(col)
+        .width(Length::Fill)
+        .align_x(Alignment::End)
+        .into()
+}

@@ -27,8 +27,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           # При пине по SHA имя ref'а не говорит action'у, какой toolchain
-          # ставить, поэтому канал задаётся явно.
-          toolchain: stable
+          # ставить, поэтому канал задаётся явно. Версия совпадает с
+          # rust-toolchain.toml (аудит 2026-12-13, P3-7).
+          toolchain: 1.98.1
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2

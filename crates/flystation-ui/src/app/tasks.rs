@@ -1,0 +1,473 @@
+use super::*;
+
+pub(crate) fn snapshot_task(state: &mut FlyStation, force: bool) -> Task<Message> {
+    if state.snapshot_in_flight && !force {
+        return Task::none();
+    }
+    state.snapshot_in_flight = true;
+    state.snapshot_seq = state.snapshot_seq.wrapping_add(1);
+    let seq = state.snapshot_seq;
+    Task::perform(state.backend.load_snapshot(), move |snap| {
+        Message::SnapshotLoaded(seq, Box::new(snap))
+    })
+}
+
+/// Перезагрузка после сервисной операции: профиль в черновик не
+/// перезагружаем, пока он dirty (аудит этап 4) — правки пользователя
+/// молча не теряются.
+pub(crate) fn reload_after_service_task(state: &mut FlyStation) -> Task<Message> {
+    let dirty = state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false);
+    let mut tasks = vec![
+        snapshot_task(state, true),
+        motion_task(state, true),
+        profiles_task(state, true),
+    ];
+    if dirty {
+        push_toast(
+            state,
+            "сервис перезапущен, но профиль не перезагружен: в черновике несохранённые правки"
+                .into(),
+        );
+    } else {
+        tasks.push(profile_task(state, true));
+    }
+    Task::batch(tasks)
+}
+
+pub(crate) fn daemon_task() -> Task<Message> {
+    Task::perform(daemon_launch::ensure_daemon(), Message::DaemonStarted)
+}
+
+pub(crate) fn macro_events_task(
+    state: &mut FlyStation,
+    since_seq: u64,
+    force: bool,
+) -> Task<Message> {
+    if state.macro_poll_in_flight && !force {
+        return Task::none();
+    }
+    state.macro_poll_in_flight = true;
+    state.macro_poll_seq = state.macro_poll_seq.wrapping_add(1);
+    let seq = state.macro_poll_seq;
+    Task::perform(state.backend.load_input_events(since_seq), move |result| {
+        Message::MacroEventsLoaded(seq, result)
+    })
+}
+
+pub(crate) fn button_events_task(
+    state: &mut FlyStation,
+    since_seq: u64,
+    force: bool,
+) -> Task<Message> {
+    if state.button_poll_in_flight && !force {
+        return Task::none();
+    }
+    state.button_poll_in_flight = true;
+    state.button_poll_seq = state.button_poll_seq.wrapping_add(1);
+    let seq = state.button_poll_seq;
+    Task::perform(state.backend.load_input_events(since_seq), move |result| {
+        Message::ComboButtonEventsLoaded(seq, result)
+    })
+}
+
+/// Отмена захвата кнопки геймпада со снятием mute (раньше очистка
+/// захвата навигацией оставляла вывод заглушённым до авто-истечения).
+pub(crate) fn cancel_button_capture(state: &mut FlyStation) -> Task<Message> {
+    state.combo_button_armed = false;
+    if state.combo_button_capture.take().is_none() {
+        return Task::none();
+    }
+    macro_mute_task(&state.backend, false)
+}
+
+/// Завершение захвата кнопки геймпада: код пишется в шаг, mute снимается.
+pub(crate) fn finish_button_capture(state: &mut FlyStation, code: String) -> Task<Message> {
+    use input_engine::combos::ComboStep;
+    let Some((idx, j)) = state.combo_button_capture.take() else {
+        return macro_mute_task(&state.backend, false);
+    };
+    state.combo_button_armed = false;
+    if let Some(draft) = &mut state.draft {
+        draft.edit(|p| {
+            if let Some(ComboStep::PressButton { code: c } | ComboStep::ReleaseButton { code: c }) =
+                p.combos.get_mut(idx).and_then(|c| c.steps.get_mut(j))
+            {
+                *c = code.clone();
+            }
+        });
+    }
+    push_toast(state, format!("кнопка записана: {code}"));
+    macro_mute_task(&state.backend, false)
+}
+
+pub(crate) fn macro_mute_task(
+    backend: &std::sync::Arc<dyn DeviceBackend>,
+    muted: bool,
+) -> Task<Message> {
+    Task::perform(backend.set_output_mute(muted), move |result| {
+        Message::MacroMuteSet { muted, result }
+    })
+}
+
+/// Старт записи макроса: нужен демон с подключённым устройством и
+/// загруженный черновик. Mute глушит вывод движка, первый запрос
+/// событий (since_seq=0) заодно продвигает last_seq за историю буфера.
+pub(crate) fn start_macro_recording(state: &mut FlyStation) -> Task<Message> {
+    if state.macro_recording.is_some() {
+        return Task::none();
+    }
+    let connected = state
+        .status
+        .as_ref()
+        .map(|s| s.device_connected)
+        .unwrap_or(false);
+    if !connected {
+        push_toast(
+            state,
+            "запись недоступна: сервис не запущен или геймпад не подключён".into(),
+        );
+        return Task::none();
+    }
+    if state.draft.is_none() {
+        push_toast(state, "профиль не загружен — запись недоступна".into());
+        return Task::none();
+    }
+    state.macro_recording = Some(MacroRecording::new(macro_recorder::now_wall_ms()));
+    state.page = Page::Mapping;
+    state.mapping_panel = MappingPanel::Combos;
+    let events = macro_events_task(state, 0, true);
+    Task::batch([macro_mute_task(&state.backend, true), events])
+}
+
+/// Остановка: финальный запрос событий, конвертация — в MacroEventsLoaded.
+pub(crate) fn stop_macro_recording(state: &mut FlyStation) -> Task<Message> {
+    let Some(rec) = &mut state.macro_recording else {
+        return Task::none();
+    };
+    if rec.finishing {
+        return Task::none();
+    }
+    rec.finishing = true;
+    let seq = rec.last_seq;
+    macro_events_task(state, seq, true)
+}
+
+pub(crate) fn cancel_macro_recording(state: &mut FlyStation) -> Task<Message> {
+    if state.macro_recording.take().is_none() {
+        return Task::none();
+    }
+    push_toast(state, "запись макроса отменена".into());
+    macro_mute_task(&state.backend, false)
+}
+
+/// Конвертация событий в комбо черновика, выбор нового макроса, unmute.
+pub(crate) fn finalize_macro_recording(state: &mut FlyStation, truncated: bool) -> Task<Message> {
+    use input_engine::combos::Combo;
+    let Some(rec) = state.macro_recording.take() else {
+        return Task::none();
+    };
+    let steps = macro_recorder::events_to_steps(&rec.events);
+    let unmute = macro_mute_task(&state.backend, false);
+    if steps.is_empty() {
+        push_toast(
+            state,
+            "запись пуста: нажатий кнопок геймпада не было".into(),
+        );
+        return unmute;
+    }
+    let Some(draft) = &mut state.draft else {
+        push_toast(state, "профиль не загружен — макрос не сохранён".into());
+        return unmute;
+    };
+    let mut new_idx = 0usize;
+    let mut step_count = 0usize;
+    draft.edit(|p| {
+        let mut n = p.combos.len() + 1;
+        let mut name = format!("макрос{n}");
+        while p.combos.iter().any(|c| c.name == name) {
+            n += 1;
+            name = format!("макрос{n}");
+        }
+        new_idx = p.combos.len();
+        step_count = steps.len();
+        p.combos.push(Combo {
+            name,
+            steps,
+            repeat: 1,
+        });
+    });
+    state.combo_selected = Some(new_idx);
+    let mut notice = format!(
+        "макрос записан: {step_count} шагов — отредактируйте и назначьте на кнопку действием «Макрос (комбо)»"
+    );
+    if truncated {
+        notice.push_str(" (достигнут лимит событий записи)");
+    }
+    push_toast(state, notice);
+    unmute
+}
+
+pub(crate) fn motion_task(state: &mut FlyStation, force: bool) -> Task<Message> {
+    if state.motion_in_flight && !force {
+        return Task::none();
+    }
+    state.motion_in_flight = true;
+    state.motion_seq = state.motion_seq.wrapping_add(1);
+    let seq = state.motion_seq;
+    Task::perform(state.backend.load_motion(), move |result| {
+        Message::MotionLoaded(seq, result)
+    })
+}
+
+pub(crate) fn profile_task(state: &mut FlyStation, force: bool) -> Task<Message> {
+    if state.profile_in_flight && !force {
+        return Task::none();
+    }
+    state.profile_in_flight = true;
+    state.profile_seq = state.profile_seq.wrapping_add(1);
+    let seq = state.profile_seq;
+    Task::perform(state.backend.load_profile(), move |result| {
+        Message::ProfileLoaded(seq, result)
+    })
+}
+
+pub(crate) fn profiles_task(state: &mut FlyStation, force: bool) -> Task<Message> {
+    if state.profiles_in_flight && !force {
+        return Task::none();
+    }
+    state.profiles_in_flight = true;
+    state.profiles_seq = state.profiles_seq.wrapping_add(1);
+    let seq = state.profiles_seq;
+    Task::perform(state.backend.list_profiles(), move |result| {
+        Message::ProfilesLoaded(seq, result)
+    })
+}
+
+pub(crate) fn named_for_apply_task(
+    backend: &std::sync::Arc<dyn DeviceBackend>,
+    stem: String,
+) -> Task<Message> {
+    Task::perform(
+        backend.load_named_profile(stem),
+        Message::NamedProfileForApply,
+    )
+}
+
+pub(crate) fn named_for_preview_task(
+    backend: &std::sync::Arc<dyn DeviceBackend>,
+    stem: String,
+) -> Task<Message> {
+    Task::perform(backend.load_named_profile(stem.clone()), move |result| {
+        Message::NamedProfileForPreview {
+            source_stem: stem.clone(),
+            result,
+        }
+    })
+}
+
+pub(crate) fn named_for_duplicate_task(
+    backend: &std::sync::Arc<dyn DeviceBackend>,
+    stem: String,
+) -> Task<Message> {
+    Task::perform(backend.load_named_profile(stem.clone()), move |result| {
+        Message::NamedProfileForDuplicate {
+            source_stem: stem.clone(),
+            result,
+        }
+    })
+}
+
+pub(crate) fn delete_profile_task(
+    backend: &std::sync::Arc<dyn DeviceBackend>,
+    stem: String,
+    toml: Option<String>,
+) -> Task<Message> {
+    Task::perform(backend.delete_profile(stem.clone()), move |result| {
+        Message::ProfileDeleted {
+            stem: stem.clone(),
+            toml: toml.clone(),
+            result,
+        }
+    })
+}
+
+pub(crate) fn live_state_task(state: &mut FlyStation) -> Task<Message> {
+    if state.live_in_flight {
+        return Task::none();
+    }
+    state.live_in_flight = true;
+    state.live_seq = state.live_seq.wrapping_add(1);
+    let seq = state.live_seq;
+    Task::perform(state.backend.load_live_state(), move |result| {
+        Message::LiveStateLoaded(seq, result)
+    })
+}
+
+pub(crate) fn led_task(
+    state: &mut FlyStation,
+    force_request: bool,
+    force_poll: bool,
+) -> Task<Message> {
+    if state.led_in_flight && !force_poll {
+        return Task::none();
+    }
+    state.led_in_flight = true;
+    state.led_seq = state.led_seq.wrapping_add(1);
+    let seq = state.led_seq;
+    Task::perform(
+        state.backend.load_led_config(force_request),
+        move |result| Message::LedLoaded(seq, result),
+    )
+}
+
+pub(crate) fn device_config_task(
+    state: &mut FlyStation,
+    force_request: bool,
+    force_poll: bool,
+) -> Task<Message> {
+    if state.device_in_flight && !force_poll {
+        return Task::none();
+    }
+    state.device_in_flight = true;
+    state.device_seq = state.device_seq.wrapping_add(1);
+    let seq = state.device_seq;
+    Task::perform(
+        state.backend.load_device_config(force_request),
+        move |result| Message::DeviceConfigLoaded(seq, result),
+    )
+}
+
+pub(crate) fn save_task(
+    backend: &std::sync::Arc<dyn DeviceBackend>,
+    settings: MotionSettings,
+    notice: String,
+) -> Task<Message> {
+    Task::perform(backend.save_motion(settings), move |result| {
+        Message::MotionSaved {
+            result,
+            notice: notice.clone(),
+        }
+    })
+}
+
+pub(crate) fn apply_profile_task(
+    backend: &std::sync::Arc<dyn DeviceBackend>,
+    toml: String,
+) -> Task<Message> {
+    Task::perform(backend.apply_profile(toml), Message::ProfileApplied)
+}
+
+pub(crate) fn save_profile_task(
+    backend: &std::sync::Arc<dyn DeviceBackend>,
+    toml: String,
+) -> Task<Message> {
+    Task::perform(backend.save_profile_file(toml), Message::ProfileSaved)
+}
+
+/// Домашний каталог по-осному (аудит 2026-12-10, этап 6): HOME на unix,
+/// USERPROFILE на Windows; нет ничего — `.` (прежнее поведение).
+pub(crate) fn home_dir() -> std::path::PathBuf {
+    #[cfg(windows)]
+    if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+        return std::path::PathBuf::from(profile);
+    }
+    std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+pub(crate) fn app_settings_path() -> std::path::PathBuf {
+    home_dir()
+        .join(".config")
+        .join("flystation")
+        .join("ui-settings.toml")
+}
+
+pub(crate) fn load_app_settings_task() -> Task<Message> {
+    Task::perform(
+        async move {
+            match std::fs::read_to_string(app_settings_path()) {
+                Ok(s) => AppSettings::from_toml(&s),
+                Err(_) => AppSettings::default(),
+            }
+        },
+        Message::AppSettingsLoaded,
+    )
+}
+
+pub(crate) fn save_app_settings_task(settings: AppSettings) -> Task<Message> {
+    Task::perform(
+        async move {
+            let path = app_settings_path();
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&path, settings.to_toml()).map_err(|e| e.to_string())
+        },
+        Message::AppSettingsSaved,
+    )
+}
+
+/// Каталог логов демона: XDG_STATE_HOME/flystation/logs или
+/// ~/.local/state/flystation/logs (как dirs::state_dir в демоне).
+pub(crate) fn daemon_log_dir() -> std::path::PathBuf {
+    if let Some(state) = std::env::var_os("XDG_STATE_HOME") {
+        return std::path::PathBuf::from(state)
+            .join("flystation")
+            .join("logs");
+    }
+    home_dir()
+        .join(".local")
+        .join("state")
+        .join("flystation")
+        .join("logs")
+}
+
+/// Последние 40 строк самого свежего файла лога демона. Чтение файла —
+/// в spawn_blocking внутри Task, не в update/view и не в потоке рантайма.
+pub(crate) fn load_log_task() -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(|| {
+                let dir = daemon_log_dir();
+                let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+                let entries = std::fs::read_dir(&dir)
+                    .map_err(|e| format!("не удалось открыть {}: {e}", dir.display()))?;
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let is_log = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.starts_with("flystation.log"))
+                        .unwrap_or(false);
+                    if !is_log {
+                        continue;
+                    }
+                    let Ok(meta) = entry.metadata() else { continue };
+                    let Ok(modified) = meta.modified() else {
+                        continue;
+                    };
+                    if newest.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
+                        newest = Some((modified, path));
+                    }
+                }
+                let Some((_, path)) = newest else {
+                    return Err(format!("в {} нет файлов flystation.log*", dir.display()));
+                };
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("не удалось прочитать {}: {e}", path.display()))?;
+                let lines: Vec<&str> = text.lines().collect();
+                let start = lines.len().saturating_sub(40);
+                Ok(format!(
+                    "{} (последние {} строк)\n{}",
+                    path.display(),
+                    lines.len() - start,
+                    lines[start..].join("\n")
+                ))
+            })
+            .await
+            .map_err(|e| format!("задача чтения лога прервана: {e}"))?
+        },
+        Message::LogLoaded,
+    )
+}

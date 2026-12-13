@@ -1611,3 +1611,42 @@ fn decode_buttons(b: [u8; 4]) -> Vec<&'static str> {
     add(b[3], 0x80, "RS");
     v
 }
+
+/// Аудит 2026-12-13 (P3-8): чистые функции CLI. Поведение с IPC
+/// (guard, exit-коды, запись через демона) — в tests/cli.rs на mock-сокете.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_color_parses_with_and_without_hash() {
+        assert_eq!(parse_hex_color("ff8000").unwrap(), [255, 128, 0]);
+        assert_eq!(parse_hex_color("#00FF00").unwrap(), [0, 255, 0]);
+        assert!(parse_hex_color("ff00").is_err());
+        assert!(parse_hex_color("zzzzzz").is_err());
+        assert!(parse_hex_color("ff00ff00").is_err());
+    }
+
+    #[test]
+    fn decode_buttons_matches_sdl_map() {
+        assert!(decode_buttons([0, 0, 0, 0]).is_empty());
+        assert_eq!(decode_buttons([0x04, 0, 0x10, 0]), vec!["M1", "A"]);
+        assert_eq!(
+            decode_buttons([0x01, 0x08, 0, 0x02]),
+            vec!["C", "Home", "Start"]
+        );
+    }
+
+    #[test]
+    fn buttons_names_lists_pressed_only() {
+        let names = buttons_names(flydigi_proto::Buttons::A | flydigi_proto::Buttons::M1);
+        assert_eq!(names, vec!["A", "M1"]);
+        assert!(buttons_names(flydigi_proto::Buttons::empty()).is_empty());
+    }
+
+    #[test]
+    fn force_direct_skips_daemon_guard() {
+        // --force-direct не ходит в IPC даже при живом демоне.
+        assert!(guard_direct_hid(true).is_ok());
+    }
+}

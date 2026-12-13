@@ -1,6 +1,6 @@
 # Архитектура FlyStation
 
-Дата: 2026-12-13. Соответствует коммиту `51c4250` (42 256 строк Rust, 8 крейтов, 383 теста).
+Дата: 2026-12-13; обновлено после этапов A–C аудита 2026-12-13 (8 крейтов, 418 тестов).
 
 FlyStation — нативная Linux-альтернатива Flydigi Space Station + reWASD: демон читает
 физический геймпад, применяет профиль маппинга (кнопки → клавиши/мышь/другие кнопки,
@@ -103,10 +103,17 @@ led/config/backup/restore/stick-curve/rumble/mute/polling/logs/passthrough/fftes
 Записи — только через демон; автономный прямой HID — под `--force-direct` с guard.
 
 **flystation-ui** — GUI на iced (Wayland/X11):
-- `app.rs` + `app/tests.rs` — состояние `FlyStation`, `Message`/`update`, каркас
+- `app.rs` + `app/*` — состояние `FlyStation`, типы `Message`/`Page`, каркас
   разделов (Профили / Маппинг / Подсветка / Настройки + контекстные панели),
   черновик профиля с undo/redo и явным «Применить», тосты, command palette,
   захват кнопок, запись макросов, опрос демона с in-flight guard и seq-защитой.
+  Монолит разбит (аудит 2026-12-13, этап C): `app.rs` — типы и диспетчеры
+  update/view; `app/update.rs` — общий диспетчер сообщений; `app/update_*.rs` —
+  обработчики разделов (profiles/layout/analog/settings/combos/radial/rumble/
+  device/motion); `app/tasks.rs` — IPC-задачи; `app/subscription.rs` — таймеры
+  и хоткеи; `app/helpers.rs` — общие помощники и capability-функции;
+  `app/view_*.rs` — представления (chrome/mapping/overview/profiles/nav);
+  `app/tests.rs` — тесты каркаса. Все файлы < 2000 строк.
 - `pages/*` — view-страницы: layout (векторный пад + инспектор назначений),
   analog (стики/триггеры/зоны/кривые), combos, radial (редактор + оверлей),
   device (инфо/подсветка), motion (gyro/stick↔mouse), profiles, rumble, settings
@@ -273,7 +280,7 @@ Rumble, SetOutputMute, SetPollingRate, GetInputEvents, Export/ImportProfile.
   игнорируются; ошибки «демон недоступен / устройство не подключено / профиль
   не применён» различимы.
 - **Единый бэкенд-адаптер.** `DeviceBackend` trait: реальный демон и mock на тех же
-  типах — UI тестируется без демона (`app/tests.rs`, 118 тестов крейта).
+  типах — UI тестируется без демона (`app/tests.rs` + тесты модулей, 121 тест крейта).
 - **Векторная графика.** Пады рисуются программно (`pad_diagram`, ~960 строк):
   live-подсветка кнопок, бейджи назначений, стики/триггеры/hat; отдельные рисунки
   V4P/V2/Apex/Switch/Sony.
@@ -282,11 +289,14 @@ Rumble, SetOutputMute, SetPollingRate, GetInputEvents, Export/ImportProfile.
 
 ## 7. Тесты, сборка, CI
 
-- 383 теста: flydigi-proto 63 + 11 (proptest-fuzz парсеров, диапазон 0..=64 байт),
-  input-engine 128 (VirtualClock, property-тесты владельцев/зон), flystation-ui 118
-  (update-тесты черновика/поллинга/захвата), flystationd 27 (mock-устройство
-  device_op, IPC slow-loris/peercred/лимиты), platform 25 (uinput loopback,
-  FF-трекер, hotplug), flystation-ipc 10, vdev 1.
+- 418 тестов: flydigi-proto 64 + 11 (proptest-fuzz парсеров, диапазон 0..=64 байт),
+  input-engine 132 + 1 (VirtualClock, property-тесты владельцев/зон; hot_path_alloc —
+  счётчик аллокаций: 0 за 1000 кадров), flystation-ui 121 (update-тесты
+  черновика/поллинга/захвата + импорт/экспорт профилей), flystationd 35
+  (mock-устройство device_op, recovery-журнал, IPC slow-loris/peercred/лимиты),
+  platform 25 (uinput loopback, FF-трекер, hotplug), flystation-ipc 16
+  (клиент против mock-сервера: roundtrip/таймаут/обрыв/лимиты),
+  flystation-cli 4 + 8 (чистые функции; exit-коды/guard/запись на mock-сокете), vdev 1.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
 - CI (GitHub Actions): ubuntu + windows матрица (fmt/clippy/test), отдельные job
   `cargo audit` и `cargo deny`; экшены запинены по SHA, `permissions: contents: read`.
@@ -296,11 +306,17 @@ Rumble, SetOutputMute, SetPollingRate, GetInputEvents, Export/ImportProfile.
 
 ## 8. Известные ограничения (честно)
 
-- Native-режим конфликтует со статическим SDL ignore из environment.d (см. аудит
-  2026-12-13, P1-2): для SDL-игр требуется убрать Flydigi из ignore-списка.
-- Зоны без гистерезиса — дрожание на границе возможно.
-- Apex 4 / Vader 3 Pro / Vader 2 / Sony — статус experimental: часть проверена на
+- Native для Switch Pro требует вручную убрать `0x057e/0x2009` из
+  SDL_GAMECONTROLLER_IGNORE_DEVICES (демон предупреждает в лог). Flydigi
+  скрывается udev-отвязкой iface 0 — статический ignore для них не нужен
+  и убран из contrib (этап A аудита 2026-12-13).
+- Hotplug-монитор udev покрывает только hidraw (Flydigi V1, Switch Pro);
+  XInput/Sony (evdev) обнаруживаются секундным polling (P3-5: расширение
+  на input-подсистему отложено — нужна фильтрация собственных виртуальных
+  устройств и обработка remove при udev-отвязке).
+- Radial-меню выбирает сектор по сырому правому стику (deadzone/кривые
+  профиля не применяются; порог 0.5) — осознанное решение, см. PROFILES.md.
+- Apex 4 / Vader 3 Pro / Sony — статус experimental: часть проверена на
   железе пользователя (Vader 2 LED), остальное ждёт тестеров.
-- Логи и бэкапы конфигов без retention (растут бесконечно).
 - PKGBUILD/AUR отложен (нет адреса апстрима); релиз v0.1 не тегирован.
 - Windows — только сборка-заглушка; per-app профили и tray не реализованы (фаза 6b).

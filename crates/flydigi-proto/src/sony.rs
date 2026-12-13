@@ -36,7 +36,7 @@ pub const DS4_DONGLE_PID: u16 = 0x0ba0;
 pub const DUALSENSE_PID: u16 = 0x0ce6;
 pub const DUALSENSE_EDGE_PID: u16 = 0x0df2;
 
-///_kind подключённого Sony-контроллера по VID/PID (одинаковы на USB и BT).
+/// Вид подключённого Sony-контроллера по VID/PID (одинаковы на USB и BT).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SonyKind {
     DualShock4,
@@ -199,11 +199,12 @@ impl SonyState {
     }
 
     fn set_button(&mut self, flag: Buttons, pressed: bool) -> bool {
-        if pressed {
-            self.state.buttons.insert(flag);
-        } else {
-            self.state.buttons.remove(flag);
+        // Повторное событие той же кнопки не будит движок лишним кадром
+        // (аудит 2026-12-13, P3-6).
+        if self.state.buttons.contains(flag) == pressed {
+            return false;
         }
+        self.state.buttons.set(flag, pressed);
         true
     }
 
@@ -363,6 +364,19 @@ mod tests {
         assert!(!s.apply(EV_KEY, 312, 1));
         assert!(!s.apply(EV_KEY, 313, 1));
         assert!(!s.apply(EV_SYN, 0, 0));
+    }
+
+    #[test]
+    fn repeated_button_event_is_not_a_change() {
+        // Аудит 2026-12-13 (P3-6): повтор того же состояния кнопки не
+        // должен давать кадр движку.
+        let mut s = SonyState::new();
+        assert!(s.apply(EV_KEY, BTN_SOUTH, 1));
+        assert!(!s.apply(EV_KEY, BTN_SOUTH, 1));
+        assert!(!s.apply(EV_KEY, BTN_SOUTH, 2)); // autorepeat
+        assert!(s.apply(EV_KEY, BTN_SOUTH, 0));
+        assert!(!s.apply(EV_KEY, BTN_SOUTH, 0));
+        assert!(!s.state().buttons.contains(Buttons::A));
     }
 
     #[test]
