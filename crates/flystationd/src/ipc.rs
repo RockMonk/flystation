@@ -1455,7 +1455,7 @@ mod tests {
         assert!(device_op_write_gate_error(&state_with_device_type(Some(105))).is_none());
         assert!(device_op_write_gate_error(&state_with_device_type(Some(28))).is_none());
         // Apex 4 и Vader 3 Pro: раскладка конфига не проверена — только чтение.
-        for t in [84u16, 80, 81, 22, 20] {
+        for t in [84u16, 80, 81] {
             let s = state_with_device_type(Some(t));
             assert!(
                 device_op_write_gate_error(&s).is_some(),
@@ -1464,6 +1464,15 @@ mod tests {
             assert!(
                 device_op_gate_error(&s).is_none(),
                 "device_type={t}: чтение должно оставаться доступным"
+            );
+        }
+        // Vader 2 / 2 Pro: запись разрешена — полный блоб с read-back
+        // проверен на железе LED-патчем (2026-12-13).
+        for t in [22u16, 20, 21, 23] {
+            let s = state_with_device_type(Some(t));
+            assert!(
+                device_op_write_gate_error(&s).is_none(),
+                "device_type={t}: запись должна быть разрешена"
             );
         }
         // Пока ответа device info нет, запись запрещена (модель не угадываем).

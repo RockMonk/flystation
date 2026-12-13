@@ -156,9 +156,14 @@ impl V1Model {
     }
 
     /// Разрешена ли запись config/LED-блобов. Раскладка Apex 4 и Vader 3 Pro
-    /// не проверена на железе — для них только чтение.
+    /// не проверена на железе — для них только чтение. Vader 2/2 Pro:
+    /// полный 520-байтный блоб с read-back проверен на железе LED-патчем
+    /// (2026-12-13), раскладка roundtrip-ится побитово — запись разрешена.
     pub fn config_writable(self) -> bool {
-        matches!(self, Self::Vader4Pro | Self::Unknown)
+        matches!(
+            self,
+            Self::Vader4Pro | Self::Unknown | Self::Vader2 | Self::Vader2Pro
+        )
     }
 
     /// Accel в g за LSB.
@@ -406,9 +411,10 @@ pub fn device_info_request() -> [u8; 12] {
 
 /// Пакет вибрации (V1): `[05 0F left right lt rt 00×6]` (0..255).
 /// Командный канал V1 — 12-байтные репорты (как device-info и config);
-/// SDL шлёт 6 байт, и V4P это терпит, но прошивка Vader 2/2 Pro короткий
-/// репорт разбирает некорректно (минимальная вибрация при любых значениях,
-/// жалоба владельца 2026-12-13) — нулевой паддинг до полного размера.
+/// SDL шлёт 6 байт, V4P принимает оба варианта (проверено на железе).
+/// Нулевой паддинг до полного размера канала — единая конвенция.
+/// NB: слабая вибрация Vader 2 при любых значениях оказалась НЕ паддингом,
+/// а лимитами моторов в конфиге устройства (Motor Max ≈ 24/26 из 255).
 pub fn rumble_packet(left: u8, right: u8, lt: u8, rt: u8) -> [u8; 12] {
     let mut p = [0u8; 12];
     p[0] = REPORT_ID_COMMAND;
@@ -681,13 +687,14 @@ mod tests {
         assert!(!V1Model::Vader3Pro.config_writable());
         assert!(V1Model::Vader4Pro.config_writable());
         // Vader 2 / 2 Pro: тот же V1-протокол и C/Z, но без триггерных
-        // моторов, без записи конфига и без сенсоров в обычном режиме
-        // (SDL: sensors_supported только при gyro-mouse на самом паде).
+        // моторов и без сенсоров в обычном режиме (SDL: sensors_supported
+        // только при gyro-mouse на самом паде). Запись конфига разрешена:
+        // полный блоб с read-back проверен LED-патчем на железе (2026-12-13).
         for m in [V1Model::Vader2Pro, V1Model::Vader2] {
             assert!(m.has_cz(), "{m:?}");
             assert!(!m.has_trigger_rumble(), "{m:?}");
             assert!(!m.has_digital_trigger_bits(), "{m:?}");
-            assert!(!m.config_writable(), "{m:?}");
+            assert!(m.config_writable(), "{m:?}");
             assert!(!m.has_sensors(), "{m:?}");
             assert!(m.has_packed_gyro(), "{m:?}");
             assert!(!m.has_separate_led_blob(), "{m:?}");

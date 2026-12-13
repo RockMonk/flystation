@@ -564,8 +564,9 @@ mod tests {
         let unknown = capabilities_for("flydigi-v1", Some(28));
         assert!(unknown.has_led_config && unknown.has_trigger_rumble);
         // Vader 2 Pro (22) и Vader 2 (20/21/23): C/Z есть, gyro — двумя
-        // упакованными осями (секция видна и работает), запись конфига
-        // не разрешена.
+        // упакованными осями (секция видна и работает). Запись конфига
+        // разрешена: полный блоб с read-back проверен LED-патчем на железе
+        // (2026-12-13).
         for t in [22u16, 20, 21, 23] {
             let v2 = capabilities_for("flydigi-v1", Some(t));
             assert!(v2.hidden_buttons.is_empty(), "device_type={t}");
@@ -573,7 +574,7 @@ mod tests {
             // LED-блоба нет (229 молчит), но подсветка пишется патчем
             // Basic LED основного конфига — led_writable включён.
             assert!(!v2.has_led_blob && v2.led_writable, "device_type={t}");
-            assert!(!v2.has_led_config && !v2.config_writable, "device_type={t}");
+            assert!(v2.has_led_config && v2.config_writable, "device_type={t}");
             assert!(!v2.has_trigger_rumble, "device_type={t}");
         }
         // Sony: gyro есть, конфига/триггерной вибрации нет; лепестки — только Edge.
