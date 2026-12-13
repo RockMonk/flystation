@@ -2001,3 +2001,20 @@ P3-3. Radial-сектор по сырому стику — задокумент�
   - cargo test --workspace — 418 passed, 0 failed (+25: sony 1, демон 3, ipc 6, cli 12, ui 3); 118 тестов UI подтвердили эквивалентность разбиения app.rs.
   - cargo build --release — OK (19 с).
   - Живых проверок этап C не требует; recovery-модель и backoff покрыты тестами, поведение помощника проверяется владельцем при native-переключениях.
+
+2026-12-13 — Аудит 2026-12-13, этап D: релиз v0.1.0-alpha — MIT, публикация на GitHub, bilingual README, AppImage
+Лицензия: GPL-3.0-or-later → MIT (по запросу владельца — самая открытая к изменению).
+  - LICENSE (MIT, Copyright (c) 2026 RockMonk), Cargo.toml workspace.license = "MIT" (крейты наследуют), deny.toml (комментарий; MIT уже в allow), PLAN.md, docs/DEVICE_SUPPORT_RESEARCH.md §11.7 (совместимость лицензий).
+README: полный bilingual-набор.
+  - README.md (английский, основной для GitHub) + README.ru.md (русский): ранняя альфа v0.1.0-alpha, маркировка AI-assisted (Qwen Code под управлением человека, все живые проверки — владелец), честные таблицы «проверено на железе / experimental / не реализовано», AppImage-инструкция, системная интеграция (udev/helper/sudoers/environment.d), сборка, архитектура, документация.
+  - contrib/applications/flystation.desktop: двуязычный Comment.
+AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 МБ).
+  - linuxdeploy (continuous) забандлил libudev + rpath $ORIGIN/../lib; iced/winit грузит wayland/xkbcommon/X11 через dlopen — добавлены вручную: libwayland-client/cursor/egl, libxkbcommon, libxcb, libX11, libXau, libXdmcp, libffi.
+  - AppRun — скрипт с LD_LIBRARY_PATH=$APPDIR/usr/lib (симлинк linuxdeploy не ставит env для dlopen); .DirIcon создан вручную; appimagetool требует АБСОЛЮТНЫЕ пути (с относительными — «ERROR: no such file or directory:» без имени файла).
+  - Состав: flystation-ui + flystationd + flystation-cli (демон находится рядом с exe — daemon_launch). Иконка — собственная SVG→PNG (шалфейный геймпад на тёмном, magick/rsvg).
+  - Smoke-тест: FLYSTATION_UI_MOCK=1, 8 с без ошибок (exit 124 от timeout); ldd без «not found».
+  - Ограничение честно в релизе: сборка на CachyOS, бинарник требует glibc ≥ 2.43 — только свежие дистрибутивы; на старых — сборка из исходников.
+Публикация: github.com/RockMonk/flystation (public), push main, тег v0.1.0-alpha, GitHub Release с AppImage и bilingual-описанием (что работает/что не проверено, AI-маркировка, MIT).
+Проверка:
+  - cargo fmt --check — OK; clippy --workspace --all-targets -D warnings — OK; cargo test --workspace — 418 passed, 0 failed; cargo build --release — OK.
+  - PKGBUILD/AUR остаётся отложенным (AppImage — текущий формат распространения).
