@@ -1647,10 +1647,17 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             let caps = capabilities(state);
             if state.page == Page::Device && !state.device_busy && caps.device_kind == "flydigi-v1"
             {
-                if caps.has_led_config && state.led_summary.is_none() {
+                // Ошибка предыдущего чтения — стопор автоповтора: без
+                // этого tick бесконечно перезапускал падающие чтения
+                // (LED-блоб на V2 не отвечает в принципе).
+                if caps.has_led_config
+                    && connected_device_type(state).is_some()
+                    && state.led_summary.is_none()
+                    && state.led_error.is_none()
+                {
                     tasks.push(led_task(state, false, false));
                 }
-                if state.device_summary.is_none() {
+                if state.device_summary.is_none() && state.device_error.is_none() {
                     tasks.push(device_config_task(state, false, false));
                 }
             }
@@ -1690,10 +1697,12 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 Page::Device => {
                     let caps = capabilities(state);
                     if caps.device_kind == "flydigi-v1" {
-                        if caps.has_led_config {
+                        if caps.has_led_config && state.led_error.is_none() {
                             tasks.push(led_task(state, false, false));
                         }
-                        tasks.push(device_config_task(state, false, false));
+                        if state.device_error.is_none() {
+                            tasks.push(device_config_task(state, false, false));
+                        }
                     }
                 }
                 Page::Settings => {
@@ -2345,7 +2354,13 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     );
                     state.led_summary = None;
                     state.led_error = None;
-                    led_task(state, false, true)
+                    // V1-модели (V2/V2P): LED-блоба нет, освежаем карточку
+                    // основного конфига, где подсветка и показана.
+                    if capabilities(state).has_led_blob {
+                        led_task(state, false, true)
+                    } else {
+                        device_config_task(state, false, true)
+                    }
                 }
                 Err(e) => {
                     push_toast(state, format!("запись LED не удалась: {e}"));
@@ -6829,7 +6844,8 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
                     brightness: state.led_brightness,
                     speed: state.led_speed,
                     busy: state.device_busy,
-                    led_writable: capabilities(state).has_led_config,
+                    led_writable: capabilities(state).led_writable,
+                    led_blob_supported: capabilities(state).has_led_blob,
                     number_edit: state.number_edit.as_ref(),
                 })
                 .map(Message::Device)

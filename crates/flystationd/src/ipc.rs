@@ -196,6 +196,19 @@ pub enum DeviceConfigOp {
         speed: u8,
         brightness: Option<u8>,
     },
+    /// Запись подсветки V1-моделей (Vader 2 / 2 Pro): LED-блоба у них нет,
+    /// патчим Basic LED в основном конфиге (транспорт — команды 235/234,
+    /// результат — в LED-слот). Ставит IPC-хендлер вместо SetLedSteady,
+    /// когда модель определена как packed-gyro.
+    SetLedV1Steady {
+        rgb: [u8; 3],
+        brightness: Option<u8>,
+    },
+    /// См. SetLedV1Steady (режим streamlined: mode=1, period от скорости).
+    SetLedV1Streamlined {
+        speed: u8,
+        brightness: Option<u8>,
+    },
     /// Сырой LED-блоб целиком (CLI restore через демона, этап 2 аудита).
     SetLedBlob {
         blob: Vec<u8>,
@@ -798,7 +811,23 @@ impl IpcServer {
                 match self.state.lock() {
                     Ok(mut s) => {
                         expire_pending_device_op(&mut s, Instant::now());
-                        if let Some(gate) = device_op_write_gate_error(&s) {
+                        // V1-модели (V2/V2P): LED-блоба нет — патч Basic LED
+                        // в основном конфиге; writable-гейт их не касается,
+                        // но модель должна быть определена и слот свободен.
+                        if v1_model_from_state(&s).is_some_and(|m| m.has_packed_gyro()) {
+                            if s.device_op_busy || s.pending_device_op.is_some() {
+                                Response::error("операция с устройством уже выполняется, подождите")
+                            } else {
+                                s.led_summary = None;
+                                s.led_op_error = None;
+                                s.led_blob = None;
+                                queue_device_op(
+                                    &mut s,
+                                    DeviceConfigOp::SetLedV1Steady { rgb, brightness },
+                                );
+                                Response::ok()
+                            }
+                        } else if let Some(gate) = device_op_write_gate_error(&s) {
                             Response::error(gate)
                         } else if s.device_op_busy || s.pending_device_op.is_some() {
                             Response::error("операция с устройством уже выполняется, подождите")
@@ -831,7 +860,21 @@ impl IpcServer {
                 match self.state.lock() {
                     Ok(mut s) => {
                         expire_pending_device_op(&mut s, Instant::now());
-                        if let Some(gate) = device_op_write_gate_error(&s) {
+                        // V1-модели: см. SetLedSteady выше.
+                        if v1_model_from_state(&s).is_some_and(|m| m.has_packed_gyro()) {
+                            if s.device_op_busy || s.pending_device_op.is_some() {
+                                Response::error("операция с устройством уже выполняется, подождите")
+                            } else {
+                                s.led_summary = None;
+                                s.led_op_error = None;
+                                s.led_blob = None;
+                                queue_device_op(
+                                    &mut s,
+                                    DeviceConfigOp::SetLedV1Streamlined { speed, brightness },
+                                );
+                                Response::ok()
+                            }
+                        } else if let Some(gate) = device_op_write_gate_error(&s) {
                             Response::error(gate)
                         } else if s.device_op_busy || s.pending_device_op.is_some() {
                             Response::error("операция с устройством уже выполняется, подождите")

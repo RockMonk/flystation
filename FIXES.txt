@@ -1911,3 +1911,13 @@ V4P, затем Switch Pro), по выбору пользователя.
   - crates/flystation-ui/src/pages/motion.rs: чипы «Цель gyro: мышь/стик» в essentials + MotionMessage::GyroTarget.
   - crates/flystation-ui/src/app.rs: GyroTarget применяется и в MotionSettings, и в черновик профиля (тест gyro_target_chip_applies_to_motion_and_draft).
 Проверка: cargo test --workspace — 380 passed; clippy/fmt чистые.
+
+2026-12-13 — follow-up 2: запись подсветки V2 + стопор бесконечного чтения
+Владелец: «Запись подсветки отключена… Но чтение бесконечно идёт». Лог демона подтвердил цикл: LED-чтение (cmd 229, received=0) повторялось каждые ~5 с — tick после ошибки снова запускал задачу (условие только summary.is_none()).
+  - crates/flystation-ui/src/app.rs: автоподстановка LED/конфига в tick и при навигации останавливается при наличии ошибки (ручные кнопки перечитывают как прежде); LED-авточтение — только когда модель известна.
+  - crates/flystation-ui/src/pages/device.rs + adapter.rs: для V2/V2P кнопки «Прочитать с устройства» нет (LED-блоба нет в принципе) — пояснение вместо неё; caps: has_led_blob, led_writable.
+  - Запись подсветки V2/V2P включена: IPC маршрутизирует SetLedSteady/Streamlined в новые SetLedV1* операции; раннер разделяет транспорт (blob_led: основной конфиг 235/234) и маршрут результата; патч только Basic LED (steady: цвета+яркость, mode не трогаем; streamlined: mode=1, period по UI-шкале скорости), остальное — байт-в-байт из бэкапа, safety-модель та же (бэкап → журнал → запись → read-back → откат).
+Проверка:
+  - cargo test --workspace — 383 passed, 0 failed (+V1 LED full cycle на mock, +speed mapping, +tick guard); clippy/fmt чистые.
+  - Живой пад (владелец, UI): steady красный → LED красный; далее зелёный и «Выключить» — бэкапы в device-backups показывают точные байты на устройстве (FF0000/light255 → 00FF00/light255 → чёрный/light0), read-back совпал, журнал очищен. Streamlined на железе не проверялся. CLI-команды led steady/streamlined для V1 не работают (читают LED-блоб сначала) — запись через UI.
+  - Цикл чтения: после фикса в логе повторов LED-операций нет (только легитимные чтения); владелец цикл не воспроизвёл.

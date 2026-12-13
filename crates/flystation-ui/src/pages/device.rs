@@ -109,6 +109,10 @@ pub struct DeviceViewState<'a> {
     /// непроверенной раскладкой конфига (Apex 4 / Vader 3 Pro) — false:
     /// кнопки «Применить» неактивны, доступно только чтение.
     pub led_writable: bool,
+    /// Есть ли отдельный LED-блоб (229/231). У Vader 2/2 Pro его нет
+    /// (пад на чтение LED-блоба не отвечает): кнопку чтения не показываем,
+    /// состояние подсветки видно в карточке основного конфига.
+    pub led_blob_supported: bool,
     pub number_edit: Option<&'a NumberEdit>,
 }
 
@@ -154,6 +158,7 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
         speed,
         busy,
         led_writable,
+        led_blob_supported,
         number_edit,
     } = state;
 
@@ -164,18 +169,25 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
             led = led.push(text(format!("Текущий конфиг: {summary}")).size(13));
         }
         None => {
-            let msg = led_error
-                .map(|e| format!("LED: {e}"))
-                .unwrap_or_else(|| "LED-конфиг ещё не прочитан".to_string());
+            let msg = if !led_blob_supported {
+                "Отдельного LED-конфига у этой модели нет: состояние подсветки — в карточке основного конфига ниже."
+                    .to_string()
+            } else {
+                led_error
+                    .map(|e| format!("LED: {e}"))
+                    .unwrap_or_else(|| "LED-конфиг ещё не прочитан".to_string())
+            };
             led = led.push(text(msg).size(13).style(theme::muted_style));
         }
     }
-    led = led.push(
-        button(text("Прочитать с устройства").size(13))
-            .style(theme::secondary_style)
-            .padding([5, 12])
-            .on_press(DeviceMessage::RefreshLed),
-    );
+    if led_blob_supported {
+        led = led.push(
+            button(text("Прочитать с устройства").size(13))
+                .style(theme::secondary_style)
+                .padding([5, 12])
+                .on_press(DeviceMessage::RefreshLed),
+        );
+    }
 
     let mut swatches = row![].spacing(6);
     for (_, hex) in SWATCHES {

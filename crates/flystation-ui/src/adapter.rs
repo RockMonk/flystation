@@ -25,6 +25,12 @@ pub struct Capabilities {
     pub device_kind: String,
     pub has_gyro: bool,
     pub has_led_config: bool,
+    /// Есть ли отдельный LED-блоб (229/231). У Vader 2/2 Pro нет:
+    /// подсветка — Basic LED в основном конфиге.
+    pub has_led_blob: bool,
+    /// Можно ли писать подсветку (LED-блоб у V4P/Unknown; у V2/V2P —
+    /// патч Basic LED в основном конфиге через safety-модель демона).
+    pub led_writable: bool,
     pub has_back_buttons: bool,
     /// Отдельная вибрация триггеров (у Apex 4 / Vader 3 Pro её нет).
     pub has_trigger_rumble: bool,
@@ -51,6 +57,8 @@ pub fn capabilities_for(connected_kind: &str, device_type: Option<u16>) -> Capab
             device_kind: "xinput".to_string(),
             has_gyro: false,
             has_led_config: false,
+            has_led_blob: false,
+            led_writable: false,
             has_back_buttons: false,
             has_trigger_rumble: false,
             config_writable: false,
@@ -63,6 +71,8 @@ pub fn capabilities_for(connected_kind: &str, device_type: Option<u16>) -> Capab
             device_kind: "switch-pro".to_string(),
             has_gyro: true,
             has_led_config: false,
+            has_led_blob: false,
+            led_writable: false,
             has_back_buttons: false,
             has_trigger_rumble: false,
             config_writable: false,
@@ -80,6 +90,8 @@ pub fn capabilities_for(connected_kind: &str, device_type: Option<u16>) -> Capab
                 device_kind: connected_kind.to_string(),
                 has_gyro: true,
                 has_led_config: false,
+                has_led_blob: false,
+                led_writable: false,
                 has_back_buttons: edge,
                 has_trigger_rumble: false,
                 config_writable: false,
@@ -106,6 +118,10 @@ pub fn capabilities_for(connected_kind: &str, device_type: Option<u16>) -> Capab
                 // непроверенных моделей запись отключена, поэтому и
                 // LED-секцию не показываем.
                 has_led_config: model.config_writable(),
+                has_led_blob: model.has_separate_led_blob(),
+                // Подсветка пишется: LED-блобом у V4P/Unknown и патчем
+                // Basic LED в основном конфиге у V2/V2P (демон маршрутизирует).
+                led_writable: model.config_writable() || model.has_packed_gyro(),
                 has_back_buttons: true,
                 has_trigger_rumble: model.has_trigger_rumble(),
                 config_writable: model.config_writable(),
@@ -530,6 +546,7 @@ mod tests {
         // Vader 4 Pro (85/91/105): полный набор.
         let v4 = capabilities_for("flydigi-v1", Some(85));
         assert!(v4.has_led_config && v4.config_writable);
+        assert!(v4.has_led_blob && v4.led_writable);
         assert!(v4.has_trigger_rumble);
         assert!(v4.hidden_buttons.is_empty());
         // Apex 4: нет C/Z, LED/конфиг только чтение, триггерной вибрации нет.
@@ -553,6 +570,9 @@ mod tests {
             let v2 = capabilities_for("flydigi-v1", Some(t));
             assert!(v2.hidden_buttons.is_empty(), "device_type={t}");
             assert!(v2.has_gyro, "device_type={t}");
+            // LED-блоба нет (229 молчит), но подсветка пишется патчем
+            // Basic LED основного конфига — led_writable включён.
+            assert!(!v2.has_led_blob && v2.led_writable, "device_type={t}");
             assert!(!v2.has_led_config && !v2.config_writable, "device_type={t}");
             assert!(!v2.has_trigger_rumble, "device_type={t}");
         }
