@@ -11,8 +11,8 @@
 
 use crate::ipc::DeviceConfigOp;
 use flydigi_proto::config::{
-    parse_config, parse_led_config, read_config_request, serialize_led_write_blob, write_ack,
-    ConfigReader, ConfigWriteSession,
+    config_name_v1, is_v1_config, parse_config, parse_config_v1, parse_led_config,
+    read_config_request, serialize_led_write_blob, write_ack, ConfigReader, ConfigWriteSession,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -25,7 +25,15 @@ pub const ACK_TIMEOUT: Duration = Duration::from_millis(800);
 pub const SETTLE: Duration = Duration::from_millis(300);
 /// Осушение очереди hidraw перед запросом/после потерянного ACK.
 pub const DRAIN: Duration = Duration::from_millis(30);
+/// Попыток чтения подряд БЕЗ прогресса (ни одного нового пакета) до
+/// отказа. Живой Vader 2 теряет ~15% пакетов передачи в каждой попытке,
+/// а отдельные пакеты приходят редко (в живом слиянии блоб собрался
+/// только с 11-й передачи) — поэтому failures сбрасывается при любом
+/// прогрессе, а не считается суммарно.
 const MAX_READ_ATTEMPTS: u8 = 3;
+/// Общий потолок попыток чтения одного блоба: страховка от вечного
+/// «по одному новому пакету за попытку».
+const MAX_TOTAL_READ_ATTEMPTS: u8 = 20;
 
 /// Транспорт записи: реализован HidRaw, в тестах — mock.
 pub trait ConfigIo {
@@ -75,7 +83,15 @@ pub struct DeviceOpRunner {
     phase: Phase,
     stage: Stage,
     deadline: Instant,
-    attempt: u8,
+    /// Попыток чтения подряд без нового пакета (сброс при прогрессе).
+    failures: u8,
+    /// Всего попыток текущего чтения.
+    total_attempts: u8,
+    /// Аккумулятор ридера начат для текущего чтения: между попытками
+    /// НЕ сбрасывается (пакеты дособираются с разных передач).
+    primed: bool,
+    /// Уникальных пакетов было на момент начала текущей попытки.
+    progress_mark: usize,
     reader: ConfigReader,
     session: Option<ConfigWriteSession>,
     acked: bool,
@@ -129,7 +145,10 @@ impl DeviceOpRunner {
             last_blob: Vec::new(),
             stage: Stage::Drain,
             deadline: now + DRAIN,
-            attempt: 0,
+            failures: 0,
+            total_attempts: 0,
+            primed: false,
+            progress_mark: 0,
             session: None,
             acked: false,
             backup_dir: default_backup_dir(),
@@ -222,9 +241,21 @@ impl DeviceOpRunner {
                         None => self.fail("ридер конфига завершён без данных".to_string()),
                     }
                 } else if now >= self.deadline {
-                    self.attempt += 1;
-                    if self.attempt >= MAX_READ_ATTEMPTS {
-                        let msg = "устройство не прислало все пакеты конфига за 3 попытки";
+                    // Прогресс = хотя бы один новый пакет за эту попытку:
+                    // тогда серия failures сбрасывается (живой Vader 2
+                    // дособирает блоб с многих передач по частям).
+                    if self.reader.received() > self.progress_mark {
+                        self.failures = 0;
+                    } else {
+                        self.failures += 1;
+                    }
+                    if self.failures >= MAX_READ_ATTEMPTS
+                        || self.total_attempts >= MAX_TOTAL_READ_ATTEMPTS
+                    {
+                        let msg = format!(
+                            "устройство не прислало все пакеты конфига (попытки исчерпаны: {} без прогресса подряд, всего {})",
+                            self.failures, self.total_attempts
+                        );
                         match self.phase {
                             // Аудит 2026-12-10: несобранный read-back после
                             // записи раньше завершался ошибкой без отката —
@@ -232,23 +263,25 @@ impl DeviceOpRunner {
                             // Теперь read-back-таймаут — тоже повод для отката.
                             Phase::ReadBack => {
                                 tracing::warn!(
-                                    "read-back после записи не собрался за {MAX_READ_ATTEMPTS} попытки, откат к бэкапу"
+                                    "read-back после записи не собрался (попытки исчерпаны), откат к бэкапу"
                                 );
                                 self.write_blob = self.backup.clone();
                                 self.phase = Phase::RollbackWrite;
                                 self.session = None;
-                                self.attempt = 0;
+                                self.reset_read_state();
                                 self.stage = Stage::Drain;
                                 self.deadline = now + DRAIN;
                             }
                             Phase::RollbackRead => {
                                 self.fail(format!("откат не подтверждён чтением: {msg}"))
                             }
-                            _ => self.fail(msg.to_string()),
+                            _ => self.fail(msg),
                         }
                     } else {
                         tracing::warn!(
-                            attempt = self.attempt,
+                            attempt = self.total_attempts,
+                            failures = self.failures,
+                            received = self.reader.received(),
                             phase = ?self.phase,
                             "чтение конфига не собралось, повтор запроса после паузы"
                         );
@@ -304,12 +337,28 @@ impl DeviceOpRunner {
         self.result.take()
     }
 
+    /// Сброс состояния чтения: следующее чтение начнётся с чистого ридера.
+    fn reset_read_state(&mut self) {
+        self.failures = 0;
+        self.total_attempts = 0;
+        self.primed = false;
+        self.progress_mark = 0;
+    }
+
     fn begin_read(&mut self, io: &mut impl ConfigIo, now: Instant) {
         if let Err(e) = io.write(&read_config_request(self.led, 0)) {
             self.fail(format!("не удалось отправить запрос чтения конфига: {e}"));
             return;
         }
-        self.reader.reset();
+        // Повторные попытки НЕ сбрасывают аккумулятор: пакеты с разных
+        // передач дособирают один блоб (живой Vader 2 теряет пакеты
+        // в каждой передаче). Сброс — только в начале нового чтения.
+        if !self.primed {
+            self.reader.reset();
+            self.primed = true;
+        }
+        self.total_attempts += 1;
+        self.progress_mark = self.reader.received();
         self.stage = Stage::Read;
         self.deadline = now + READ_TIMEOUT;
     }
@@ -343,14 +392,14 @@ impl DeviceOpRunner {
             match self.phase {
                 Phase::WriteNew => {
                     self.phase = Phase::ReadBack;
-                    self.attempt = 0;
+                    self.reset_read_state();
                     self.session = None;
                     self.stage = Stage::Drain;
                     self.deadline = now + DRAIN;
                 }
                 _ => {
                     self.phase = Phase::RollbackRead;
-                    self.attempt = 0;
+                    self.reset_read_state();
                     self.session = None;
                     self.stage = Stage::Drain;
                     self.deadline = now + DRAIN;
@@ -369,7 +418,7 @@ impl DeviceOpRunner {
                 let summary = if self.led {
                     parse_led_config(&blob).map(|cfg| led_summary(&cfg, blob.len()))
                 } else {
-                    parse_config(&blob).map(|cfg| device_summary(&cfg))
+                    device_summary_any(&blob)
                 };
                 self.result = Some(summary);
             }
@@ -422,7 +471,7 @@ impl DeviceOpRunner {
                         self.write_blob = new_blob;
                         self.phase = Phase::WriteNew;
                         self.session = None;
-                        self.attempt = 0;
+                        self.reset_read_state();
                         self.stage = Stage::Drain;
                         self.deadline = now + DRAIN;
                     }
@@ -434,7 +483,7 @@ impl DeviceOpRunner {
                     let summary = if self.led {
                         parse_led_config(&blob).map(|cfg| led_summary(&cfg, blob.len()))
                     } else {
-                        parse_config(&blob).map(|cfg| device_summary(&cfg))
+                        device_summary_any(&blob)
                     };
                     self.result = Some(summary.map(|s| match &self.backup_path_str {
                         Some(p) => format!("{s}\nбэкап: {p}"),
@@ -445,7 +494,7 @@ impl DeviceOpRunner {
                     self.write_blob = self.backup.clone();
                     self.phase = Phase::RollbackWrite;
                     self.session = None;
-                    self.attempt = 0;
+                    self.reset_read_state();
                     self.stage = Stage::Drain;
                     self.deadline = now + DRAIN;
                 }
@@ -485,7 +534,7 @@ impl DeviceOpRunner {
             }
         }
         self.session = None;
-        self.attempt = 0;
+        self.reset_read_state();
         self.stage = Stage::Drain;
         self.deadline = now + DRAIN;
     }
@@ -621,6 +670,54 @@ pub fn led_summary(cfg: &flydigi_proto::config::LedConfig, bytes: usize) -> Stri
     )
 }
 
+/// Сводка основного конфига любого поколения: V2 — `parse_config`,
+/// V1 (Vader 2 / 2 Pro, версия 0.1) — `parse_config_v1`. Отдельного
+/// LED-блоба у V1 нет: подсветка показывается из Basic LED секции.
+pub fn device_summary_any(blob: &[u8]) -> Result<String, String> {
+    if is_v1_config(blob) {
+        parse_config_v1(blob).map(|cfg| device_summary_v1(&cfg, blob.len()))
+    } else {
+        parse_config(blob).map(|cfg| device_summary(&cfg))
+    }
+}
+
+pub fn device_summary_v1(cfg: &flydigi_proto::config::DeviceConfigV1, bytes: usize) -> String {
+    let remapped: Vec<String> = cfg
+        .keys
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| **t != 0xFF)
+        .take(12)
+        .map(|(i, t)| format!("{i}→{t}"))
+        .collect();
+    format!(
+        "Основной конфиг устройства (поколение V1, {bytes} байт)\nверсия: {}.{}\nимя профиля: {}\nбазовый LED: режим {}, период {}, яркость {}, цвета {:02X?} и {:02X?}\nклавиш с ремапом: {}{}\nкривые стиков [zero,p0x,p0y,p1x,p1y]: левый {:?}; правый {:?}\nmotion устройства: тип {}, кнопка {}, метод {}, zero {}, чувствительность {}\nуровень мотора: {}\nхвост макросов: {} байт",
+        cfg.version[0],
+        cfg.version[1],
+        config_name_v1(&cfg.name_raw),
+        cfg.led.mode,
+        cfg.led.period,
+        cfg.led.light,
+        cfg.led.color0,
+        cfg.led.color1,
+        remapped.len(),
+        if remapped.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", remapped.join(", "))
+        },
+        &cfg.joy[0..5],
+        &cfg.joy[5..10],
+        cfg.motion.map_type,
+        cfg.motion.open_key_id,
+        cfg.motion.open_map_method,
+        cfg.motion.zero,
+        cfg.motion.sensitivity,
+        cfg.motor_level,
+        cfg.macro_tail.len(),
+    )
+}
+
 pub fn device_summary(cfg: &flydigi_proto::config::DeviceConfig) -> String {
     format!(
         "Основной конфиг устройства\nверсия: {}.{}\nдлина пакета: {}\nбазовый LED: режим {}, период {}, яркость {}, цвета {:02X?} и {:02X?}\nкривые: левый стик {:?}; правый стик {:?}; LT {:?}; RT {:?}\nmotion устройства: {:?}\nмоторы: {:?}\nхвост макросов: {} байт",
@@ -739,19 +836,115 @@ mod tests {
         let mut r = DeviceOpRunner::new(DeviceConfigOp::ReadLed, now);
         let mut io = MockIo::default();
         let mut t = now;
-        for attempt in 0..3 {
+        for attempt in 0..MAX_READ_ATTEMPTS {
             advance(&mut io, &mut r, &mut t);
             // Пакеты не приходят — таймаут чтения.
             t += READ_TIMEOUT + Duration::from_millis(1);
             let res = r.tick(&mut io, t);
-            if attempt < 2 {
+            if attempt + 1 < MAX_READ_ATTEMPTS {
                 assert!(res.is_none());
                 t += SETTLE; // Settle выдерживаем в advance
             } else {
-                assert!(res.unwrap().unwrap_err().contains("за 3 попытки"));
+                assert!(res.unwrap().unwrap_err().contains("попытки исчерпаны"));
             }
         }
-        assert_eq!(io.written.len(), 3);
+        assert_eq!(io.written.len(), MAX_READ_ATTEMPTS as usize);
+    }
+
+    #[test]
+    fn read_merges_packets_across_retries() {
+        // Живой Vader 2 теряет пакеты передачи 235 в каждой попытке:
+        // попытка 1 приносит половину, попытка 2 досылает остальное —
+        // ридер между попытками НЕ сбрасывается и блоб собирается.
+        let now = Instant::now();
+        let mut r = DeviceOpRunner::new(DeviceConfigOp::ReadDevice, now);
+        let mut io = MockIo::default();
+        let mut t = now;
+        let mut raw = vec![0u8; CONFIG_BLOB_LEN];
+        raw[0] = 1; // версия 1.x принимается parse_config (0.0 — нет)
+        let blob = serialize_config(&parse_config(&raw).unwrap());
+        let packets = read_packets(&blob, false);
+        advance(&mut io, &mut r, &mut t);
+        assert_eq!(io.written.len(), 1);
+        for (i, p) in packets.iter().enumerate() {
+            if i % 2 == 0 {
+                r.feed(p);
+            }
+        }
+        assert!(r.tick(&mut io, t).is_none());
+        t += READ_TIMEOUT + Duration::from_millis(1);
+        assert!(
+            r.tick(&mut io, t).is_none(),
+            "таймаут → повтор после Settle"
+        );
+        t += SETTLE;
+        advance(&mut io, &mut r, &mut t);
+        assert_eq!(
+            io.written.len(),
+            2,
+            "вторая попытка отправляет запрос снова"
+        );
+        for (i, p) in packets.iter().enumerate() {
+            if i % 2 == 1 {
+                r.feed(p);
+            }
+        }
+        let res = r.tick(&mut io, t).unwrap().unwrap();
+        assert!(res.contains("Основной конфиг устройства"), "{res}");
+    }
+
+    #[test]
+    fn read_fails_after_stalled_retries_despite_early_progress() {
+        // Прогресс был, но потом устройство перестало присылать новое:
+        // отказ после MAX_READ_ATTEMPTS попыток подряд без прогресса.
+        let now = Instant::now();
+        let mut r = DeviceOpRunner::new(DeviceConfigOp::ReadDevice, now);
+        let mut io = MockIo::default();
+        let mut t = now;
+        let mut raw = vec![0u8; CONFIG_BLOB_LEN];
+        raw[0] = 1;
+        let blob = serialize_config(&parse_config(&raw).unwrap());
+        let packets = read_packets(&blob, false);
+        advance(&mut io, &mut r, &mut t);
+        for p in packets.iter().take(10) {
+            r.feed(p);
+        }
+        // Попытка 1 с прогрессом → не отказ, а повтор.
+        t += READ_TIMEOUT + Duration::from_millis(1);
+        assert!(r.tick(&mut io, t).is_none());
+        let mut result = None;
+        for a in 0..MAX_READ_ATTEMPTS {
+            t += SETTLE;
+            advance(&mut io, &mut r, &mut t);
+            t += READ_TIMEOUT + Duration::from_millis(1);
+            result = r.tick(&mut io, t);
+            if a + 1 < MAX_READ_ATTEMPTS {
+                assert!(result.is_none(), "попытка {a} без прогресса — ещё не отказ");
+            }
+        }
+        let err = result.unwrap().unwrap_err();
+        assert!(err.contains("попытки исчерпаны"), "{err}");
+    }
+
+    #[test]
+    fn device_summary_any_dispatches_v1_blob() {
+        // Живой Vader 2: версия 0.1, LED в основном блобе (команды 229 нет).
+        let mut blob = vec![0xFFu8; CONFIG_BLOB_LEN];
+        blob[0] = 0;
+        blob[1] = 1;
+        blob[14..24].copy_from_slice(&[32, 0, 30, 0, 0, 116, 255, 0, 116, 255]);
+        blob[76] = 2; // motion type
+        blob[80] = 25; // motion sensitivity
+        let s = device_summary_any(&blob).unwrap();
+        assert!(s.contains("поколение V1"), "{s}");
+        assert!(s.contains("период 30"), "{s}");
+        assert!(s.contains("[00, 74, FF]"), "{s}");
+        // V2-блоб по-прежнему идёт через parse_config.
+        let mut raw = vec![0u8; CONFIG_BLOB_LEN];
+        raw[0] = 1;
+        let s2 = device_summary_any(&raw).unwrap();
+        assert!(s2.contains("Основной конфиг устройства"), "{s2}");
+        assert!(!s2.contains("поколение V1"), "{s2}");
     }
 
     /// Прокрутить запись блоба с ACK на каждый пакет.
@@ -919,12 +1112,12 @@ mod tests {
         r.tick(&mut io, t);
         drive_write(&mut io, &mut r, &mut t);
         assert_eq!(r.phase, Phase::ReadBack);
-        // Read-back не приходит: 3 попытки с таймаутом.
+        // Read-back не приходит: MAX_READ_ATTEMPTS попыток с таймаутом.
         advance(&mut io, &mut r, &mut t);
-        for attempt in 0..3 {
+        for attempt in 0..MAX_READ_ATTEMPTS {
             t += READ_TIMEOUT + Duration::from_millis(1);
             let res = r.tick(&mut io, t);
-            if attempt < 2 {
+            if attempt + 1 < MAX_READ_ATTEMPTS {
                 assert!(res.is_none());
                 t += SETTLE;
                 advance(&mut io, &mut r, &mut t);

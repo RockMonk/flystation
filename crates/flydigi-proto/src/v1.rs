@@ -115,12 +115,24 @@ impl V1Model {
         !matches!(self, Self::Apex4)
     }
 
-    /// Отдаёт ли модель сенсоры (gyro/accel) в обычном режиме.
-    /// У Vader 2 / 2 Pro сенсоры сообщаются только при включённом на
-    /// самом паде gyro-mouse режиме, и SDL их не экспортирует
-    /// (`sensors_supported = false`); остальные V1-модели — отдают всегда.
+    /// Отдаёт ли модель сенсоры в привычном V4P-формате (gyro по
+    /// смещениям 26/18/29 + accel 11..16). У Vader 2 / 2 Pro такого
+    /// формата нет: gyro только упакованный ([`V1Model::has_packed_gyro`]),
+    /// accel отсутствует; SDL для V2/V2P сенсоры не экспортирует
+    /// (`sensors_supported = false`). Остальные V1-модели — отдают всегда.
     pub fn has_sensors(self) -> bool {
         !matches!(self, Self::Vader2Pro | Self::Vader2)
+    }
+
+    /// Gyro лежит упакованными 12-битными осями в байтах 4..6
+    /// vendor-репорта (см. [`gyro_packed_raw`]), а не по смещениям
+    /// V4P (26/18/29 — там у V2 константы), accel нет вовсе (11..16
+    /// всегда нули). Подтверждено живыми захватами Vader 2
+    /// (DeviceType 20, 2026-12-13): оси активны и в обычном режиме,
+    /// и в gyro-mouse; SDL эту упаковку не парсит, поэтому для
+    /// V2/V2P `sensors_supported = false`.
+    pub fn has_packed_gyro(self) -> bool {
+        matches!(self, Self::Vader2Pro | Self::Vader2)
     }
 
     /// Есть ли отдельная вибрация триггеров. В V1-команде rumble байты
@@ -151,9 +163,17 @@ impl V1Model {
     }
 
     /// Gyro в °/с за LSB: [pitch, yaw, roll], знаки уже применены.
+    /// Для Vader 2 / 2 Pro ([`V1Model::has_packed_gyro`]) — оценка
+    /// 2.0 °/с за LSB по обеим упакованным осям (пики ±140 за LSB при
+    /// энергичных ручных поворотах ≈ сотни °/с; точная калибровка не
+    /// проводилась, чувствительность в профиле настраивается) и roll 0
+    /// (третьей оси в упаковке нет). Знаки положительные: ось yaw > 0
+    /// двигает курсор вправо, pitch > 0 — вниз, как собственная мышь
+    /// пада в gyro-mouse (проверено корреляцией с REL_X/REL_Y, 2026-12-13).
     pub fn gyro_scale(self) -> [f32; 3] {
         match self {
             Self::Apex4 => [12750.0 / 32768.0, 12750.0 / 32768.0, -3500.0 / 32768.0],
+            Self::Vader2Pro | Self::Vader2 => [2.0, 2.0, 0.0],
             _ => [
                 -GYRO_SCALE_PITCH_YAW,
                 -GYRO_SCALE_PITCH_YAW,
@@ -246,6 +266,32 @@ pub fn gyro_raw(report: &[u8]) -> [i16; 3] {
     [pitch, yaw, roll]
 }
 
+/// Упакованные оси gyro Vader 2 / 2 Pro из байтов 4..6 vendor-репорта:
+/// две 12-битные знаковые величины — yaw в младших битах
+/// (`byte4 | (byte5&0x0F)<<8` — та же упаковка, что 12-битная копия yaw
+/// у Apex 4) и pitch в старших (`(byte5>>4) | byte6<<4`). Возврат —
+/// [pitch, yaw] в тех же единицах, что [`gyro_raw`], но 12-битные.
+/// Подтверждено живым захватом (2026-12-13): yaw-фаза двигает только
+/// первую ось (корреляция с REL_X мыши пада 1.00), pitch-фаза — только
+/// вторую (REL_Y, 1.00); accel-поля 11..16 при этом всегда нули.
+/// Тотальна на коротком входе.
+pub fn gyro_packed_raw(report: &[u8]) -> [i16; 2] {
+    fn s12(v: u16) -> i16 {
+        let v = v & 0x0FFF;
+        if v & 0x800 != 0 {
+            v as i16 - 0x1000
+        } else {
+            v as i16
+        }
+    }
+    let b4 = byte_at(report, 4) as u16;
+    let b5 = byte_at(report, 5) as u16;
+    let b6 = byte_at(report, 6) as u16;
+    let yaw = s12(b4 | ((b5 & 0x0F) << 8));
+    let pitch = s12((b5 >> 4) | (b6 << 4));
+    [pitch, yaw]
+}
+
 /// Масштабы gyro (°/с за LSB). Заводские значения SDL, подтверждены на железе
 /// (Фаза 0: yaw ~71231, pitch ~67000, roll ~1144 full-scale — в пределах погрешности
 /// ручных поворотов). Знаки инвертированы как в SDL.
@@ -266,6 +312,11 @@ pub fn parse_gyro(report: &[u8]) -> [f32; 3] {
 
 /// Gyro с масштабом/знаками конкретной модели.
 pub fn parse_gyro_model(report: &[u8], model: V1Model) -> [f32; 3] {
+    if model.has_packed_gyro() {
+        let [p, y] = gyro_packed_raw(report);
+        let scale = model.gyro_scale();
+        return [p as f32 * scale[0], y as f32 * scale[1], 0.0];
+    }
     let [p, y, r] = gyro_raw(report);
     let scale = model.gyro_scale();
     [
@@ -611,9 +662,34 @@ mod tests {
             assert!(!m.has_digital_trigger_bits(), "{m:?}");
             assert!(!m.config_writable(), "{m:?}");
             assert!(!m.has_sensors(), "{m:?}");
+            assert!(m.has_packed_gyro(), "{m:?}");
         }
+        assert!(!V1Model::Vader4Pro.has_packed_gyro());
         assert!(V1Model::Vader4Pro.has_sensors());
         assert!(V1Model::Apex4.has_sensors() && V1Model::Vader3Pro.has_sensors());
+    }
+
+    #[test]
+    fn vader2_packed_gyro_axes_decode_from_bytes_4_to_6() {
+        // Упаковка живого захвата: yaw=100 (0x064), pitch=-50 (0xFCE).
+        // byte4=yaw.lo, byte5=(pitch.lo<<4)|(yaw.hi), byte6=pitch>>4.
+        let mut r = [0u8; 32];
+        r[4] = 0x64;
+        r[5] = 0xE0;
+        r[6] = 0xFC;
+        assert_eq!(gyro_packed_raw(&r), [-50, 100]);
+        // Модель V2: масштаб 2.0 °/с за LSB, roll отсутствует.
+        assert_eq!(parse_gyro_model(&r, V1Model::Vader2), [-100.0, 200.0, 0.0]);
+        // Экстремумы 12-битных диапазонов и тотальность на коротком входе.
+        let mut r = [0u8; 32];
+        r[4] = 0xFF;
+        r[5] = 0xFF;
+        r[6] = 0xFF;
+        assert_eq!(gyro_packed_raw(&r), [-1, -1]);
+        assert_eq!(gyro_packed_raw(&[]), [0, 0]);
+        assert!(parse_gyro_model(&[0x04], V1Model::Vader2Pro)
+            .iter()
+            .all(|v| v.is_finite()));
     }
 
     #[test]

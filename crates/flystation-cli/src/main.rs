@@ -828,10 +828,23 @@ fn main() -> anyhow::Result<()> {
                 DeviceConfigCommand::Show { config_id, path } => {
                     let blob = daemon_get_blob(false, config_id, path, cli.force_direct)?;
                     println!("прочитано байт: {}", blob.len());
-                    let cfg = flydigi_proto::config::parse_config(&blob)
-                        .map_err(|e| anyhow::anyhow!("разбор не удался: {e}"))?;
-                    println!("{cfg:#?}");
-                    let back = flydigi_proto::config::serialize_config(&cfg);
+                    // Поколение V1 (Vader 2 / 2 Pro, версия 0.1) — отдельная
+                    // раскладка; V2-парсер её отвергает.
+                    let back = if flydigi_proto::config::is_v1_config(&blob) {
+                        let cfg = flydigi_proto::config::parse_config_v1(&blob)
+                            .map_err(|e| anyhow::anyhow!("разбор не удался: {e}"))?;
+                        println!(
+                            "имя профиля: {}",
+                            flydigi_proto::config::config_name_v1(&cfg.name_raw)
+                        );
+                        println!("{cfg:#?}");
+                        flydigi_proto::config::serialize_config_v1(&cfg)
+                    } else {
+                        let cfg = flydigi_proto::config::parse_config(&blob)
+                            .map_err(|e| anyhow::anyhow!("разбор не удался: {e}"))?;
+                        println!("{cfg:#?}");
+                        flydigi_proto::config::serialize_config(&cfg)
+                    };
                     println!(
                         "roundtrip: {}",
                         if back == blob {
@@ -978,6 +991,19 @@ fn main() -> anyhow::Result<()> {
         Command::StickCurve { action } => match action {
             StickCurveCommand::Show { config_id, path } => {
                 let blob = daemon_get_blob(false, config_id, path, cli.force_direct)?;
+                // Поколение V1: кривые — JoyMapping (zero,p0x,p0y,p1x,p1y)×2,
+                // триггерных кривых в этой раскладке нет.
+                if flydigi_proto::config::is_v1_config(&blob) {
+                    let cfg = flydigi_proto::config::parse_config_v1(&blob)
+                        .map_err(|e| anyhow::anyhow!("разбор не удался: {e}"))?;
+                    for (name, j) in [("left", &cfg.joy[0..5]), ("right", &cfg.joy[5..10])] {
+                        println!(
+                            "{name}: zero={} p0=({},{}) p1=({},{})",
+                            j[0], j[1], j[2], j[3], j[4]
+                        );
+                    }
+                    return Ok(());
+                }
                 let cfg = flydigi_proto::config::parse_config(&blob)
                     .map_err(|e| anyhow::anyhow!("разбор не удался: {e}"))?;
                 for (name, c) in [

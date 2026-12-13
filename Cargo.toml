@@ -21,6 +21,7 @@ clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
 libc = "0.2"
 dirs = "6"
+encoding_rs = "0.8"
 evdev = "0.13"
 hidapi = "2"
 iced = { version = "0.13", features = ["tokio", "canvas"] }

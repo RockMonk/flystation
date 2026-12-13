@@ -99,10 +99,9 @@ pub fn capabilities_for(connected_kind: &str, device_type: Option<u16>) -> Capab
                 .unwrap_or(input_engine::V1Model::Vader4Pro);
             Capabilities {
                 device_kind: "flydigi-v1".to_string(),
-                // У Vader 2/2 Pro сенсоры работают только в gyro-mouse
-                // режиме на самом паде (SDL их не экспортирует) — секцию
-                // gyro не показываем.
-                has_gyro: model.has_sensors(),
+                // Vader 2/2 Pro: gyro двумя упакованными 12-битными осями
+                // в байтах 4..6 (без accel и roll) — секция gyro работает.
+                has_gyro: model.has_sensors() || model.has_packed_gyro(),
                 // LED-конфиг пишется тем же блобом, что и основной: для
                 // непроверенных моделей запись отключена, поэтому и
                 // LED-секцию не показываем.
@@ -547,12 +546,13 @@ mod tests {
         // Неизвестный V1-DeviceType сохраняет прежнее поведение V4P.
         let unknown = capabilities_for("flydigi-v1", Some(28));
         assert!(unknown.has_led_config && unknown.has_trigger_rumble);
-        // Vader 2 Pro (22) и Vader 2 (20/21/23): C/Z есть, сенсоров в
-        // обычном режиме нет, запись конфига не разрешена.
+        // Vader 2 Pro (22) и Vader 2 (20/21/23): C/Z есть, gyro — двумя
+        // упакованными осями (секция видна и работает), запись конфига
+        // не разрешена.
         for t in [22u16, 20, 21, 23] {
             let v2 = capabilities_for("flydigi-v1", Some(t));
             assert!(v2.hidden_buttons.is_empty(), "device_type={t}");
-            assert!(!v2.has_gyro, "device_type={t}");
+            assert!(v2.has_gyro, "device_type={t}");
             assert!(!v2.has_led_config && !v2.config_writable, "device_type={t}");
             assert!(!v2.has_trigger_rumble, "device_type={t}");
         }
