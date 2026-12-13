@@ -2027,8 +2027,13 @@ fn dedup_hotplug(
 }
 
 /// Hotplug-монитор на udev: события hidraw (add/bind/remove/unbind).
-/// Дополняет polling discovery в демоне: переподключение видно сразу,
-/// а не на следующем секундном опросе.
+/// Дополняет polling discovery в демоне: переподключение hidraw-устройств
+/// (Flydigi V1, Switch Pro) видно сразу, а не на следующем секундном опросе.
+/// XInput/Sony живут в evdev (подсистема input) и монитором НЕ покрываются:
+/// их подключение обнаруживает секундный polling. Расширение монитора на
+/// input потребовало бы фильтрации собственных виртуальных устройств
+/// (uinput/uhid тоже появляются в input) и обработки remove-событий при
+/// udev-отвязке игрового iface — отложено (аудит 2026-12-13, P3-5).
 pub struct UdevHotplug {
     socket: udev::MonitorSocket,
     connected: std::collections::HashMap<(u16, u16), std::collections::HashSet<String>>,

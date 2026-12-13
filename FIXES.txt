@@ -1968,3 +1968,36 @@ P3-1. release_held (mute) не сбрасывал Toggle-защёлки кноп
   - cargo test --workspace — 393 passed, 0 failed (+7: 4 движка, hot_path_alloc, 2 retention); все прежние 128 тестов движка зелёные без изменений семантики.
   - cargo build --release — OK (18 с).
   - Живых проверок этап B не требует (поведение зон/Shift сохранено тестами); владелец может проверить зоны стика в игре на дрожание границ.
+
+2026-12-13 — Аудит 2026-12-13, этап C: структура и чистка P3 (разбиение app.rs, recovery-модель, backoff, тесты CLI/IPC, пин toolchain)
+P2-7. Монолит app.rs (7147 строк) разбит механически на 18 файлов app/* (все < 2000 строк):
+  - app.rs (628) — типы FlyStation/Message/Page/NavSection/Toast, Default, theme, диспетчер view; mod-объявления и pub(crate) use-реэкспорты.
+  - app/update.rs (891) — общий диспетчер update; app/update_profiles.rs, update_layout.rs (1002), update_analog.rs (678), update_settings.rs, update_combos.rs, update_radial.rs, update_rumble.rs, update_device.rs, update_motion.rs — обработчики разделов.
+  - app/tasks.rs (473) — IPC-задачи; app/subscription.rs (166) — таймеры/хоткеи; app/helpers.rs (638) — общие помощники + capability-функции.
+  - app/view_chrome.rs (682), view_mapping.rs (414), view_overview.rs (240), view_profiles.rs (209), view_nav.rs (157) — представления.
+  - Перенос без изменения логики: 118 тестов UI зелёные сразу после переноса; дочерние модули используют use super::*, приватные fn стали pub(crate). Конфликт glob-импорта column! с прелюдией std решён явным use iced::widget::column в 4 view-файлах.
+P3-2. Recovery-откат не проверял модель: журнал LED-записи V4P при сессии Vader 2 давал вечный «откат не подтверждён».
+  - device_op.rs: журнал несёт device=flydigi-v1 и model=<V1Model::name> (set_device_model у runner queued-операций); recovery_journal_model(); archive_mismatched_journal — переименование в pending-device-write.archived-<stamp>.txt с warn; prune_backups ограничивает и архивы (10).
+  - main.rs: откат ждёт подтверждения модели ответом 0xEC (info_received), при несовпадении — архив вместо записи чужого блоба; пока откат ждёт, очередь конфигов не берётся (новая запись перезаписала бы журнал). Журналы старого формата (без model=) откатываются как раньше. Тест journal_model_mismatch_archives_instead_of_rollback.
+P3-4. hid_visibility: warn при ошибке помощника каждые 5 с без backoff.
+  - backoff_interval: RETRY_INTERVAL × 2^failures с потолком 60 с; failures растёт в apply_outcome при ошибке, сбрасывается при успехе и при смене режима профиля (last_want); warn несёт next_attempt_in. Тест helper_errors_back_off_and_mode_switch_resets.
+P3-5. UdevHotplug слушает только hidraw — комментарий преувеличивал («переподключение видно сразу» для всех).
+  - linux.rs: честный комментарий — immediate только для hidraw (Flydigi V1, Switch Pro); XInput/Sony (evdev) находятся секундным polling. Расширение на input-подсистему отложено: нужны фильтрация собственных uinput/uhid-устройств и обработка remove при udev-отвязке iface 0.
+P3-6. sony.rs: опечатка «///_kind» → «/// Вид»; set_button возвращал true без изменения состояния (лишние кадры движка).
+  - set_button: contains == pressed → false; иначе set + true. Тест repeated_button_event_is_not_a_change (повтор и autorepeat value=2).
+P3-7. rust-toolchain.toml channel="stable" — плавающий toolchain.
+  - Пин channel="1.98.1" (установлен rustup toolchain install); CI toolchain: stable → 1.98.1 (совпадает с пином).
+P3-8. CLI без тестов (1613 строк), IPC-клиент покрыт слабо.
+  - flystation-cli: unit-тесты parse_hex_color/decode_buttons/buttons_names/guard_direct_hid(force) (4); интеграционные tests/cli.rs на mock-Unix-сокете с изолированным XDG_RUNTIME_DIR (8): help/status exit-коды, status через mock, guard dump при живом демоне, невалидный hex-цвет, restore без демона (+warn об игнорируемом --backup), config_id != 0, restore через mock (Ping → SetDeviceBlob → GetDeviceConfig).
+  - flystation-ipc: +6 тестов клиента против mock-сервера (request_at): roundtrip Ping/Status, таймаут молчащего сервера, EOF без ответа, мусор вместо JSON, кап размера ответа (InvalidData), кап размера запроса до connect (InvalidInput), отсутствующий сокет.
+  - flystation-ui ipc_client.rs: +3 tokio-теста импорт/экспорт профилей (валидный, мусор, профиль без слоёв, отсутствующий файл, запись в несуществующий каталог).
+P3-9. active_profile_name не очищался при отключении устройства — UI показывал «профиль применён» без пада.
+  - main.rs clear_session_state: active_profile_name = None (pending_profile сохраняется — применится при переподключении). Тест disconnect_clears_active_profile_name.
+P3-3. Radial-сектор по сырому стику — задокументировано (осознанное решение, не баг).
+  - radial.rs: модульный doc + doc RADIAL_DEADZONE (deadzone/инверсия/кривые профиля не применяются, единственный порог 0.5); docs/PROFILES.md: абзац в разделе Radial-меню (дрейф стика лечится калибровкой, не deadzone профиля).
+Документация: docs/ARCHITECTURE.md — структура app/* после разбиения, 418 тестов, обновлены «известные ограничения» (убраны исправленные в A/B: SDL-ignore Flydigi, гистерезис, retention; добавлены evdev polling и radial raw-stick); README — статус этапов A–C, 418 тестов.
+Проверка:
+  - cargo fmt --check — OK; clippy --workspace --all-targets -D warnings — OK.
+  - cargo test --workspace — 418 passed, 0 failed (+25: sony 1, демон 3, ipc 6, cli 12, ui 3); 118 тестов UI подтвердили эквивалентность разбиения app.rs.
+  - cargo build --release — OK (19 с).
+  - Живых проверок этап C не требует; recovery-модель и backoff покрыты тестами, поведение помощника проверяется владельцем при native-переключениях.

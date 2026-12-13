@@ -259,6 +259,10 @@ fn clear_session_state(shared_state: &Arc<Mutex<SharedState>>) {
         s.device_summary = None;
         s.led_blob = None;
         s.device_blob = None;
+        // Без устройства нет и применённого профиля: UI не должен показывать
+        // «профиль применён» без пада (аудит 2026-12-13, P3-9). При переподключении
+        // pending_profile применится и имя восстановится.
+        s.active_profile_name = None;
         // Отключение устройства снимает mute вывода (защита от залипания).
         s.output_mute_until_ms = None;
         s.frames_hz = 0;
@@ -375,17 +379,12 @@ fn run_session_inner(
     let mut device_op: Option<device_op::DeviceOpRunner> = None;
     // Аудит 2026-12-10 (этап 2): незавершённая запись прошлой сессии
     // (журнал намерения) — сначала аварийный откат к бэкапу, потом очередь.
-    if let Some(op) = device_op::recovery_op() {
-        tracing::warn!(
-            "обнаружена незавершённая запись конфига (журнал намерения), откат к бэкапу"
-        );
-        let is_led = op.is_led();
-        device_op = Some(device_op::DeviceOpRunner::new(op, Instant::now()));
-        if let Ok(mut s) = shared_state.lock() {
-            s.device_op_busy = true;
-            s.busy_device_op_is_led = is_led;
-        }
-    }
+    // Аудит 2026-12-13 (P3-2): откат ждёт подтверждения модели ответом
+    // 0xEC — блоб LED/конфига не переносим между моделями V1 (журнал V4P
+    // на Vader 2 давал вечный «откат не подтверждён»). Пока откат ждёт,
+    // очередь конфигов не берётся: новая запись перезаписала бы журнал.
+    let mut recovery_op: Option<ipc::DeviceConfigOp> = device_op::recovery_op();
+    let recovery_model: Option<String> = device_op::recovery_journal_model();
     // Модель V1: до ответа 0xEC ведём себя как с Vader 4 Pro (прежнее
     // поведение). Ответ info уточняет карту кнопок, масштабы сенсоров и
     // доступность записи конфига.
@@ -431,7 +430,7 @@ fn run_session_inner(
         }
         // Берём queued-операцию конфига из IPC: один владелец hidraw —
         // сессия; второй процесс в устройство не пишет.
-        if device_op.is_none() {
+        if device_op.is_none() && recovery_op.is_none() {
             let queued = shared_state.lock().ok().and_then(|mut s| {
                 // TTL: протухшую в очереди операцию не выполняем (этап 2).
                 ipc::expire_pending_device_op(&mut s, Instant::now());
@@ -450,7 +449,9 @@ fn run_session_inner(
                 Some(op)
             });
             if let Some(op) = queued {
-                device_op = Some(device_op::DeviceOpRunner::new(op, Instant::now()));
+                let mut runner = device_op::DeviceOpRunner::new(op, Instant::now());
+                runner.set_device_model(v1_model.name());
+                device_op = Some(runner);
             }
         }
         // Пейсинг хост-опроса: раз в 100 мс перечитываем целевую
@@ -634,6 +635,29 @@ fn run_session_inner(
             if let Some((info_buf, info_len)) = info_report {
                 apply_info_response(&info_buf[..info_len], &mut v1_model, shared_state);
                 info_received = true;
+                // Модель подтверждена — решаем судьбу recovery-отката (P3-2).
+                if let Some(op) = recovery_op.take() {
+                    let mismatch = recovery_model
+                        .as_deref()
+                        .is_some_and(|m| m != v1_model.name());
+                    if mismatch {
+                        device_op::archive_mismatched_journal(
+                            &device_op::default_backup_dir(),
+                            recovery_model.as_deref().unwrap_or_default(),
+                            v1_model.name(),
+                        );
+                    } else {
+                        tracing::warn!(
+                            "обнаружена незавершённая запись конфига (журнал намерения), откат к бэкапу"
+                        );
+                        let is_led = op.is_led();
+                        device_op = Some(device_op::DeviceOpRunner::new(op, Instant::now()));
+                        if let Ok(mut s) = shared_state.lock() {
+                            s.device_op_busy = true;
+                            s.busy_device_op_is_led = is_led;
+                        }
+                    }
+                }
             }
         } else if !got_any && last_input.elapsed() > STALL_TIMEOUT {
             anyhow::bail!("поток ввода завис: нет входных репортов дольше {STALL_TIMEOUT:?}");
@@ -1809,5 +1833,21 @@ mod tests {
         assert!(info_retry_due(t0, t0 + Duration::from_secs(2), false));
         // Полученный ответ больше не перезапрашиваем.
         assert!(!info_retry_due(t0, t0 + Duration::from_secs(10), true));
+    }
+
+    /// Аудит 2026-12-13 (P3-9): без устройства UI не должен показывать
+    /// «профиль применён» — имя активного профиля очищается при отключении.
+    #[test]
+    fn disconnect_clears_active_profile_name() {
+        let shared = Arc::new(Mutex::new(ipc::SharedState::default()));
+        {
+            let mut s = shared.lock().unwrap();
+            s.device_connected = true;
+            s.active_profile_name = Some("aim".into());
+        }
+        clear_session_state(&shared);
+        let s = shared.lock().unwrap();
+        assert!(!s.device_connected);
+        assert!(s.active_profile_name.is_none());
     }
 }

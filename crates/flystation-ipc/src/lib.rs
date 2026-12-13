@@ -1079,4 +1079,185 @@ mod tests {
         drop(third);
         let _ = fs::remove_file(path);
     }
+
+    /// Тесты IPC-клиента против мок-сервера на Unix-сокете
+    /// (аудит 2026-12-13, P3-8): roundtrip, дедлайн, обрыв, мусор,
+    /// лимиты размера в обе стороны.
+    #[cfg(unix)]
+    mod client {
+        use super::*;
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        fn mock_socket(tag: &str) -> (PathBuf, UnixListener) {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "flystation-ipc-mock-{tag}-{}-{nonce}.sock",
+                std::process::id()
+            ));
+            let _ = fs::remove_file(&path);
+            let listener = UnixListener::bind(&path).unwrap();
+            (path, listener)
+        }
+
+        /// Принять одно соединение, прочитать запрос, ответить функцией.
+        fn serve_once(
+            listener: UnixListener,
+            respond: impl FnOnce(Request) -> Response + Send + 'static,
+        ) -> std::thread::JoinHandle<()> {
+            std::thread::spawn(move || {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut line = String::new();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                if reader.read_line(&mut line).is_err() {
+                    return;
+                }
+                let req = decode_request(&line).expect("валидный запрос клиента");
+                let payload = encode_response(&respond(req)).unwrap();
+                let _ = stream.write_all(payload.as_bytes());
+                let _ = stream.flush();
+            })
+        }
+
+        fn status_fixture() -> DaemonStatus {
+            DaemonStatus {
+                protocol_version: PROTOCOL_VERSION,
+                daemon_version: "0.1.0".into(),
+                pid: 4242,
+                uptime_ms: 1000,
+                device_connected: true,
+                device_path: Some("/dev/hidraw3".into()),
+                device_kind: "flydigi-v1".into(),
+                frames_hz: 1000,
+                polling_rate_hz: 0,
+                latency_p50_us: 100,
+                latency_p95_us: 200,
+                latency_max_us: 300,
+            }
+        }
+
+        #[test]
+        fn request_at_roundtrip_ping_and_status() {
+            let (path, listener) = mock_socket("roundtrip");
+            let server = serve_once(listener, |req| {
+                assert!(matches!(req, Request::Ping));
+                Response::ok()
+            });
+            let resp = request_at(&path, &Request::Ping, Duration::from_secs(2)).unwrap();
+            assert!(resp.ok);
+            server.join().unwrap();
+
+            let (path2, listener2) = mock_socket("status");
+            let server2 = serve_once(listener2, |req| {
+                assert!(matches!(req, Request::Status));
+                Response::status(status_fixture())
+            });
+            let resp = request_at(&path2, &Request::Status, Duration::from_secs(2)).unwrap();
+            let s = resp.status.expect("статус в ответе");
+            assert_eq!(s.pid, 4242);
+            assert_eq!(s.device_kind, "flydigi-v1");
+            server2.join().unwrap();
+            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(&path2);
+        }
+
+        #[test]
+        fn request_at_times_out_on_silent_server() {
+            let (path, listener) = mock_socket("timeout");
+            let server = std::thread::spawn(move || {
+                let Ok((_stream, _)) = listener.accept() else {
+                    return;
+                };
+                // Держим соединение открытым дольше клиентского дедлайна.
+                std::thread::sleep(Duration::from_millis(400));
+            });
+            let err = request_at(&path, &Request::Ping, Duration::from_millis(100))
+                .expect_err("молчащий сервер должен дать таймаут");
+            // SO_RCVTIMEO на Linux даёт EAGAIN (WouldBlock), общий дедлайн — TimedOut.
+            assert!(
+                matches!(
+                    err.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ),
+                "kind={:?}",
+                err.kind()
+            );
+            server.join().unwrap();
+            let _ = fs::remove_file(&path);
+        }
+
+        #[test]
+        fn request_at_eof_and_garbage_are_errors() {
+            let (path, listener) = mock_socket("eof");
+            let server = std::thread::spawn(move || {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                // Запрос прочитан (иначе закрытие даст RST вместо EOF),
+                // ответ не отправлен — чистое закрытие без ответа.
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+            });
+            let err = request_at(&path, &Request::Ping, Duration::from_secs(2))
+                .expect_err("обрыв без ответа — ошибка");
+            assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+            server.join().unwrap();
+            let _ = fs::remove_file(&path);
+
+            let (path2, listener2) = mock_socket("garbage");
+            let server2 = std::thread::spawn(move || {
+                let Ok((mut stream, _)) = listener2.accept() else {
+                    return;
+                };
+                let _ = stream.write_all(b"not-json\n");
+            });
+            assert!(request_at(&path2, &Request::Ping, Duration::from_secs(2)).is_err());
+            server2.join().unwrap();
+            let _ = fs::remove_file(&path2);
+        }
+
+        #[test]
+        fn response_size_cap_enforced() {
+            let (path, listener) = mock_socket("oversize");
+            let server = std::thread::spawn(move || {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                // Поток без newline больше лимита: клиент обязан оборвать чтение.
+                let junk = vec![b'x'; MAX_RESPONSE_BYTES + 1];
+                let _ = stream.write_all(&junk);
+            });
+            let err = request_at(&path, &Request::Ping, Duration::from_secs(5))
+                .expect_err("ответ сверх лимита должен отклоняться");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            server.join().unwrap();
+            let _ = fs::remove_file(&path);
+        }
+
+        #[test]
+        fn oversized_request_rejected_before_connect() {
+            let req = Request::ApplyProfile {
+                toml: "x".repeat(MAX_REQUEST_BYTES + 1),
+            };
+            // Пути заведомо нет: проверка размера обязана сработать до connect.
+            let path = std::env::temp_dir().join("flystation-ipc-mock-absent.sock");
+            let _ = fs::remove_file(&path);
+            let err = request_at(&path, &req, Duration::from_secs(2))
+                .expect_err("запрос сверх лимита должен отклоняться");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
+
+        #[test]
+        fn absent_socket_is_connection_error() {
+            let path = std::env::temp_dir().join("flystation-ipc-mock-absent2.sock");
+            let _ = fs::remove_file(&path);
+            assert!(request_at(&path, &Request::Ping, Duration::from_secs(2)).is_err());
+        }
+    }
 }

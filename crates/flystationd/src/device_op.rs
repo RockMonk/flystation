@@ -111,6 +111,9 @@ pub struct DeviceOpRunner {
     /// сессией откатом из журнала (аудит 2026-12-10, этап 2).
     journal_written: bool,
     backup_path_str: Option<String>,
+    /// Модель V1, под которую выполняется запись: пишется в журнал,
+    /// чтобы recovery-откат не достался другой модели (аудит P3-2).
+    device_model: Option<String>,
     /// Последний прочитанный блоб (кэш для GetDeviceBlob).
     last_blob: Vec<u8>,
 }
@@ -154,6 +157,7 @@ impl DeviceOpRunner {
             backup,
             journal_written,
             backup_path_str: None,
+            device_model: None,
             last_blob: Vec::new(),
             stage: Stage::Drain,
             deadline: now + DRAIN,
@@ -166,6 +170,11 @@ impl DeviceOpRunner {
             backup_dir: default_backup_dir(),
             result: None,
         }
+    }
+
+    /// Модель устройства, под которую пишется блоб (журнал намерения).
+    pub fn set_device_model(&mut self, model: &str) {
+        self.device_model = Some(model.to_string());
     }
 
     /// Последний прочитанный блоб (для кэша GetDeviceBlob в демоне).
@@ -591,12 +600,15 @@ impl DeviceOpRunner {
     }
 
     fn write_journal(&self, backup_path: &std::path::Path) -> std::io::Result<()> {
-        let text = format!(
-            "kind={}\nbackup_path={}\nbackup_len={}\n",
+        let mut text = format!(
+            "kind={}\nbackup_path={}\nbackup_len={}\ndevice=flydigi-v1\n",
             if self.blob_led { "led" } else { "config" },
             backup_path.display(),
             self.backup.len()
         );
+        if let Some(model) = &self.device_model {
+            text.push_str(&format!("model={model}\n"));
+        }
         std::fs::write(self.journal_path(), text)
     }
 
@@ -661,7 +673,48 @@ pub fn recovery_op() -> Option<DeviceConfigOp> {
     recovery_op_from_journal(&default_backup_dir())
 }
 
-fn default_backup_dir() -> PathBuf {
+/// Модель устройства из журнала намерения (строка `model=`). None —
+/// журнала нет или строки нет: журналы до 2026-12-13 модель не записывали,
+/// их откат выполняется как раньше (аудит 2026-12-13, P3-2).
+pub fn recovery_journal_model() -> Option<String> {
+    let text = std::fs::read_to_string(default_backup_dir().join(JOURNAL_FILE_NAME)).ok()?;
+    text.lines()
+        .find_map(|l| l.strip_prefix("model="))
+        .map(|m| m.trim().to_string())
+}
+
+/// Журнал незавершённой записи от другой модели устройства: откат
+/// пропускается, журнал архивируется с warn. Блоб LED/конфига поколения V1
+/// не переносим между моделями — чужой откат давал вечный «откат не
+/// подтверждён» и журнал, переживающий все сессии (аудит 2026-12-13, P3-2).
+pub fn archive_mismatched_journal(
+    backup_dir: &std::path::Path,
+    journal_model: &str,
+    current_model: &str,
+) {
+    let journal = backup_dir.join(JOURNAL_FILE_NAME);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let archive = backup_dir.join(format!("pending-device-write.archived-{stamp}.txt"));
+    match std::fs::rename(&journal, &archive) {
+        Ok(()) => tracing::warn!(
+            journal_model,
+            current_model,
+            archive = %archive.display(),
+            "журнал незавершённой записи относится к другой модели устройства: откат пропущен, журнал архивирован"
+        ),
+        Err(e) => tracing::warn!(
+            error = %e,
+            journal_model,
+            current_model,
+            "не удалось архивировать журнал чужой модели; откат пропущен"
+        ),
+    }
+}
+
+pub fn default_backup_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("flystation")
@@ -685,17 +738,17 @@ pub fn prune_backups(dir: &std::path::Path, keep: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
+    let paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     // Имя несёт millis-штамп; сортируем по нему (численно, не лексически).
-    let mut files: Vec<(u64, PathBuf)> = entries
-        .flatten()
-        .map(|e| e.path())
+    let mut files: Vec<(u64, PathBuf)> = paths
+        .iter()
         .filter_map(|p| {
             let name = p.file_name()?.to_str()?;
             let rest = name
                 .strip_prefix("led-")
                 .or_else(|| name.strip_prefix("config-"))?;
             let stamp = rest.strip_suffix(".bin")?.parse::<u64>().ok()?;
-            Some((stamp, p))
+            Some((stamp, p.clone()))
         })
         .collect();
     files.sort_by_key(|(stamp, _)| *stamp);
@@ -704,6 +757,24 @@ pub fn prune_backups(dir: &std::path::Path, keep: usize) {
         if protected.as_deref() == Some(path.as_path()) {
             continue;
         }
+        let _ = std::fs::remove_file(&path);
+    }
+    // Архивы журналов чужой модели (P3-2) — тоже с лимитом.
+    let mut archived: Vec<(u64, PathBuf)> = paths
+        .iter()
+        .filter_map(|p| {
+            let name = p.file_name()?.to_str()?;
+            let stamp = name
+                .strip_prefix("pending-device-write.archived-")?
+                .strip_suffix(".txt")?
+                .parse::<u64>()
+                .ok()?;
+            Some((stamp, p.clone()))
+        })
+        .collect();
+    archived.sort_by_key(|(stamp, _)| *stamp);
+    let excess = archived.len().saturating_sub(keep);
+    for (_, path) in archived.into_iter().take(excess) {
         let _ = std::fs::remove_file(&path);
     }
 }
@@ -925,6 +996,14 @@ mod tests {
             std::fs::write(dir.join(format!("led-{}.bin", 2000 + i)), b"x").unwrap();
         }
         std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        // Архивы журналов чужой модели (P3-2) — тоже с лимитом keep.
+        for i in 0..12u64 {
+            std::fs::write(
+                dir.join(format!("pending-device-write.archived-{}.txt", 3000 + i)),
+                b"kind=led\n",
+            )
+            .unwrap();
+        }
         // Журнал ссылается на самый старый бэкап — он защищён.
         let protected = dir.join("config-1000.bin");
         std::fs::write(
@@ -950,6 +1029,10 @@ mod tests {
         assert!(!left.contains(&"config-1001.bin".to_string()));
         let bins = left.iter().filter(|n| n.ends_with(".bin")).count();
         assert_eq!(bins, 11);
+        // 12 архивов − 2 лишних = 10 новейших.
+        assert!(!left.contains(&"pending-device-write.archived-3000.txt".to_string()));
+        assert!(!left.contains(&"pending-device-write.archived-3001.txt".to_string()));
+        assert!(left.contains(&"pending-device-write.archived-3011.txt".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1405,6 +1488,49 @@ mod tests {
         let res = r.tick(&mut io, t).unwrap().unwrap();
         assert!(res.contains("LED-конфиг"));
         assert!(!dir.join(JOURNAL_FILE_NAME).exists(), "журнал очищен");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Аудит 2026-12-13 (P3-2): журнал несёт модель устройства; журнал
+    /// чужой модели архивируется с warn вместо вечного «откат не подтверждён».
+    #[test]
+    fn journal_model_mismatch_archives_instead_of_rollback() {
+        let dir = tmp_dir("journal-model");
+        let backup_blob = steady_blob([0, 0, 255]);
+        let backup_path = dir.join("led-1000.bin");
+        std::fs::write(&backup_path, &backup_blob).unwrap();
+        let mut r = DeviceOpRunner::new(
+            DeviceConfigOp::SetLedSteady {
+                rgb: [255, 0, 0],
+                brightness: Some(100),
+            },
+            Instant::now(),
+        )
+        .with_backup_dir(dir.clone());
+        r.set_device_model("Vader 4 Pro");
+        r.backup = backup_blob.clone();
+        r.write_journal(&backup_path).unwrap();
+        let text = std::fs::read_to_string(dir.join(JOURNAL_FILE_NAME)).unwrap();
+        assert!(text.contains("device=flydigi-v1"), "{text}");
+        assert!(text.contains("model=Vader 4 Pro"), "{text}");
+        // Та же модель — откат доступен.
+        assert!(recovery_op_from_journal(&dir).is_some());
+        // Другая модель — архив; журнал больше не триггерит откат.
+        archive_mismatched_journal(&dir, "Vader 4 Pro", "Vader 2");
+        assert!(!dir.join(JOURNAL_FILE_NAME).exists());
+        assert!(recovery_op_from_journal(&dir).is_none());
+        let archives: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("pending-device-write.archived-")
+            })
+            .collect();
+        assert_eq!(archives.len(), 1);
+        let archived = std::fs::read_to_string(archives[0].path()).unwrap();
+        assert!(archived.contains("model=Vader 4 Pro"), "{archived}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

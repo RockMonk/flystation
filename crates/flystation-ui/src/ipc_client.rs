@@ -396,3 +396,78 @@ pub async fn set_led_streamlined(speed: u8, brightness: Option<u8>) -> Result<()
         Err(e) => Err(e),
     }
 }
+
+/// Аудит 2026-12-13 (P3-8): файловые операции IPC-клиента (импорт/экспорт
+/// профилей). Сокетные вызовы покрыты тестами flystation-ipc (mock-сервер)
+/// и flystation-cli (exit-коды/guard на mock-сокете).
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID_PROFILE: &str =
+        "name = \"test\"\ndevice = \"flydigi-v1\"\n\n[[layers]]\nname = \"base\"\n[layers.map]\n";
+
+    fn tmp_path(tag: &str) -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "flystation-ui-ipc-test-{tag}-{}-{nonce}",
+            std::process::id()
+        ))
+    }
+
+    #[tokio::test]
+    async fn import_valid_profile_returns_name_and_toml() {
+        let path = tmp_path("import-ok");
+        std::fs::write(&path, VALID_PROFILE).unwrap();
+        let (name, toml) = import_profile_file(path.display().to_string())
+            .await
+            .expect("валидный профиль импортируется");
+        assert_eq!(name, "test");
+        assert_eq!(toml, VALID_PROFILE);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[tokio::test]
+    async fn import_rejects_garbage_and_invalid_profile() {
+        let path = tmp_path("import-bad");
+        std::fs::write(&path, "это не toml {{{").unwrap();
+        let err = import_profile_file(path.display().to_string())
+            .await
+            .expect_err("мусор не импортируется");
+        assert!(err.contains("неверный профиль"), "{err}");
+
+        // Синтаксически валидный TOML, но профиль без слоёв — не проходит
+        // валидацию движка.
+        std::fs::write(&path, "name = \"x\"\ndevice = \"flydigi-v1\"\n").unwrap();
+        let err = import_profile_file(path.display().to_string())
+            .await
+            .expect_err("профиль без слоёв не импортируется");
+        assert!(err.contains("без слоёв"), "{err}");
+
+        let err = import_profile_file(path.with_extension("absent").display().to_string())
+            .await
+            .expect_err("несуществующий файл не читается");
+        assert!(err.contains("не удалось прочитать"), "{err}");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[tokio::test]
+    async fn export_writes_file_and_reports_errors() {
+        let path = tmp_path("export-ok");
+        let returned = export_profile_file(path.display().to_string(), VALID_PROFILE.into())
+            .await
+            .expect("экспорт в доступный каталог");
+        assert_eq!(returned, path.display().to_string());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), VALID_PROFILE);
+        std::fs::remove_file(&path).ok();
+
+        let bad = path.join("nested").join("file.toml");
+        let err = export_profile_file(bad.display().to_string(), VALID_PROFILE.into())
+            .await
+            .expect_err("несуществующий каталог — ошибка");
+        assert!(err.contains("не удалось записать"), "{err}");
+    }
+}
