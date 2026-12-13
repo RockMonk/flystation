@@ -69,9 +69,16 @@ cargo run -p flystation-cli -- logs
 
 ## Двойной ввод в Steam/SDL
 
-Для DInput-режима физическое устройство скрывается от SDL/Steam через ignore-hints из `contrib/environment.d/flystation.conf`. После изменения environment.d нужен перелогин или перезапуск Steam с импортированным окружением.
+Физический геймпад Flydigi скрывается udev-отвязкой игрового интерфейса (`contrib/udev/70-flystation.rules`) и помощником `flystation-hid-switch` — динамически, что совместимо с родным режимом (native). SDL ignore-hints из `contrib/environment.d/flystation.conf` применяются только к Switch Pro (057e:2009): Flydigi в список не входят, иначе статический ignore гасил бы native-режим. После изменения environment.d нужен перелогин или перезапуск Steam с импортированным окружением.
 
-На некоторых ядрах CachyOS `HIDIOCGRAB` недоступен для hidraw, поэтому grab в демоне best-effort, а основное скрытие выполняют SDL ignore-hints и udev-правила из `contrib/udev/`.
+На некоторых ядрах CachyOS `HIDIOCGRAB` недоступен для hidraw, поэтому grab в демоне best-effort, а основное скрытие выполняют udev-правила и помощник из `contrib/udev/` + `contrib/helper/`.
+
+## Игра не видит геймпад в родном режиме (native)
+
+1. Проверьте, что помощник установлен: `/usr/local/bin/flystation-hid-switch` и sudoers-правило (`contrib/helper` + `contrib/sudoers.d`), пользователь демона в группе `flystation`. Без помощника игровой интерфейс остаётся отвязанным от hid-generic, и игры его не видят (клавиатура/мышь профиля при этом работают).
+2. Проверьте, что в `SDL_GAMECONTROLLER_IGNORE_DEVICES` окружения нет Flydigi (`0x04b4/0x2412`, `0x37d7/…`): старая версия `environment.d/flystation.conf` содержала их, и SDL/Steam игнорировали пад даже после перезапуска игры. Обновите конфиг из contrib и перелогиньтесь; демон пишет предупреждение в лог, когда ignore мешает native.
+3. Перезапустите игру: уже запущенная игра может не подхватить вернувшееся устройство.
+4. Для Switch Pro запись `0x057e/0x2009` остаётся в ignore-списке (скрытие grab+ignore) — native на Switch требует убрать её вручную.
 
 ## Медленное изменение размера окна
 

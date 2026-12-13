@@ -2248,7 +2248,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                         && !is_switch_pro(state)
                         && !is_sony(state);
                     if native_v1 {
-                        push_toast(state, "родной режим: игровой интерфейс возвращён системе; если игра уже запущена, перезапустите её".into());
+                        push_toast(state, "родной режим: игровой интерфейс возвращён системе; если игра уже запущена, перезапустите её; если игра не видит геймпад — проверьте environment.d (SDL ignore)".into());
                     }
                 }
                 Err(e) => push_toast(state, format!("сервис отклонил профиль: {e}")),

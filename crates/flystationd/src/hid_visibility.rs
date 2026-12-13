@@ -49,6 +49,52 @@ pub fn desired_bound(output_device: &str) -> bool {
     input_engine::profile::is_native_output(output_device)
 }
 
+/// Есть ли VID/PID в списке `SDL_GAMECONTROLLER_IGNORE_DEVICES`
+/// (запятая-разделённые записи `0xVID/0xPID`, hex без учёта регистра).
+/// Чистая функция — тестируется без окружения.
+pub fn sdl_ignore_contains(env_value: &str, vid: u16, pid: u16) -> bool {
+    env_value.split(',').any(|entry| {
+        let Some((v, p)) = entry.trim().split_once('/') else {
+            return false;
+        };
+        let parse = |s: &str| {
+            u16::from_str_radix(
+                s.trim().trim_start_matches("0x").trim_start_matches("0X"),
+                16,
+            )
+            .ok()
+        };
+        parse(v) == Some(vid) && parse(p) == Some(pid)
+    })
+}
+
+/// В native-режиме статический SDL-ignore гасит возврат интерфейса:
+/// SDL/Steam читают список из окружения при старте, и игра не увидит
+/// физический геймпад даже после перезапуска (аудит 2026-12-13, P1-2).
+/// Демон предупреждает один раз за сессию; исправление — убрать запись
+/// из ~/.config/environment.d/flystation.conf и перелогиниться.
+/// `sdl_ignore_env` читается вызывающим один раз за сессию (окружение
+/// процесса не меняется) — без аллокаций в горячем цикле.
+pub fn warn_if_native_sdl_ignored(
+    vid: u16,
+    pid: u16,
+    output_device: &str,
+    sdl_ignore_env: &str,
+    warned: &mut bool,
+) {
+    if *warned || !desired_bound(output_device) {
+        return;
+    }
+    if sdl_ignore_contains(sdl_ignore_env, vid, pid) {
+        *warned = true;
+        tracing::warn!(
+            vid = format_args!("{vid:04x}"),
+            pid = format_args!("{pid:04x}"),
+            "native-режим: SDL/Steam игнорирует это устройство через SDL_GAMECONTROLLER_IGNORE_DEVICES в окружении — игра не увидит физический геймпад; уберите запись из environment.d/flystation.conf и перелогиньтесь"
+        );
+    }
+}
+
 /// (есть ли хоть один игровой интерфейс, все ли привязаны).
 /// Второе — None при смешанном состоянии интерфейсов.
 fn game_interfaces_state() -> (bool, Option<bool>) {
@@ -263,6 +309,28 @@ mod tests {
         assert!(desired_bound("native"));
         assert!(!desired_bound("xinput"));
         assert!(!desired_bound("switch-pro"));
+    }
+
+    #[test]
+    fn sdl_ignore_list_parsing() {
+        let list = "0x04b4/0x2412,0x37d7/0x3001,0x057e/0x2009";
+        assert!(sdl_ignore_contains(list, 0x04b4, 0x2412));
+        assert!(sdl_ignore_contains(list, 0x37d7, 0x3001));
+        assert!(sdl_ignore_contains(list, 0x057e, 0x2009));
+        assert!(!sdl_ignore_contains(list, 0x045e, 0x028e));
+        assert!(!sdl_ignore_contains(list, 0x054c, 0x0ce6));
+        // Регистр hex и пробелы не важны; битые записи пропускаются.
+        assert!(sdl_ignore_contains(
+            " 0X04B4 / 0X2412 ,junk",
+            0x04b4,
+            0x2412
+        ));
+        assert!(!sdl_ignore_contains("", 0x04b4, 0x2412));
+        assert!(!sdl_ignore_contains("0x04b4", 0x04b4, 0x2412));
+        // Новый конфиг (аудит 2026-12-13): Flydigi убраны, Switch остался.
+        let new_list = "0x057e/0x2009";
+        assert!(!sdl_ignore_contains(new_list, 0x04b4, 0x2412));
+        assert!(sdl_ignore_contains(new_list, 0x057e, 0x2009));
     }
 
     #[test]

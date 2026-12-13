@@ -1929,3 +1929,17 @@ V4P, затем Switch Pro), по выбору пользователя.
   - Создан AUDIT-2026-12-13.md: 2 новых P1 (потеря device-info при прореженном опросе V1 → модель не определяется; native-режим гасится статическим SDL-ignore из environment.d), 7 P2 (гистерезис зон, аллокации горячего пути, направленные зоны триггеров, retention, метрики, гонки IPC, монолит app.rs 7147 строк), 9 P3; план исправлений этапами A–D.
   - Сводка: 42 256 строк Rust, 62 файла, 8 крейтов; тестовый код ~11,7 тыс. строк (~28%); UI — 46% кода. Рост с 2026-12-10: +43% кода, +121 тест.
 Исправления по находкам — отдельными этапами (план в аудите); код в этом заходе не менялся.
+
+2026-12-13 — Аудит 2026-12-13, этап A: оба P1 (device-info при прореженном опросе; native vs SDL-ignore)
+P1-1. Ответ device-info терялся при прореженном опросе (125/250/500 Гц): запрос слался один раз при старте, а обработка была else if после input-репорта — в одном батче info выбрасывался навсегда. Модель V1 не определялась (Vader 2/Apex 4 разбирались как V4P: мусорный gyro, фантомные цифровые триггеры), device_info не публиковался, гейт блокировал LED-запись.
+  - crates/flystationd/src/main.rs: info-ответ обрабатывается НЕЗАВИСИМО от input-репорта того же батча (apply_info_response); запрос device-info повторяется раз в 2 с, пока ответ не получен (info_retry_due) — защита и от потери самого запроса (~15% потерь донгла).
+P1-2. Native-режим гасился статическим SDL-ignore: contrib/environment.d содержал Flydigi в SDL_GAMECONTROLLER_IGNORE_DEVICES, а SDL читает список при старте — игра не видела пад даже после перезапуска. (На машине владельца установленный конфиг от 2026-12-09 уже был исправлен вручную — contrib отставал; фикс синхронизирует репозиторий и закрывает проблему для новых установок и Switch.)
+  - contrib/environment.d/flystation.conf: Flydigi убраны из ignore-списка (их скрывает udev-отвязка iface 0 + помощник — динамически, совместимо с native); остался только Switch Pro 0x057e/0x2009; SDL_JOYSTICK_HIDAPI_FLYDIGI=0 сохранён.
+  - crates/flystationd/src/hid_visibility.rs: sdl_ignore_contains (чистый парсер списка) + warn_if_native_sdl_ignored — демон предупреждает один раз за сессию, когда native активен, а окружение игнорирует устройство (env читается один раз, без аллокаций в горячем цикле).
+  - crates/flystationd/src/main.rs: предупреждение подключено в V1-сессии (VID/PID из discovery по пути) и в Switch-сессии (057e:2009).
+  - UI-тост native дополнен подсказкой про environment.d; docs/PROFILES.md, docs/TROUBLESHOOTING.md (новый раздел «Игра не видит геймпад в родном режиме»), README (стандарты вывода, 386 тестов) обновлены.
+Проверка:
+  - cargo fmt --check — OK; clippy --workspace --all-targets -D warnings — OK.
+  - cargo test --workspace — 386 passed, 0 failed (+3: info_response_applied_alongside_input_report, info_request_retries_until_received, sdl_ignore_list_parsing).
+  - cargo build --release — OK.
+  - Живые проверки за владельцем: Vader 2 на 125/250/500 Гц (модель определяется, LED пишется); native в SDL-игре (помощник и udev-правило на машине установлены; установленный environment.d уже без Flydigi — перелогин не требуется).

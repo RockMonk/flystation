@@ -8,7 +8,7 @@
 > Работают passthrough, виртуальный пад, ремап, профили с горячей заменой, активаторы,
 > Shift-слои, слоты, комбо, зоны, gyro→mouse/stick, flick stick, stick→mouse и
 > mouse→stick, конфигурация устройства (LED, кривые стиков, backup/restore) и GUI на iced.
-> Автоматическая проверка: `cargo test --workspace` — 383 теста, `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
+> Автоматическая проверка: `cargo test --workspace` — 386 тестов, `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
 > Дальше: фаза 7 — упаковка и релиз **v0.1 Linux**; опционально 6b (per-app/tray),
 > 8 (другие геймпады), 9 (Windows).
 > См. [`RESEARCH.md`](./RESEARCH.md), [`PLAN.md`](./PLAN.md), [`FIXES.txt`](./FIXES.txt), [`docs/PROFILES.md`](./docs/PROFILES.md), [`docs/DEVICE_SUPPORT_RESEARCH.md`](./docs/DEVICE_SUPPORT_RESEARCH.md) и [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md).
@@ -20,6 +20,7 @@
 - Switch Pro Controller (057e:2009, USB/Bluetooth HID): стандартный репорт 0x30, кнопки по позиции как в SDL, Capture, калибровки стиков из SPI, IMU для gyro, HD-вибрация, батарея и светодиод P1; профили `device = "switch-pro"`, физический evdev скрывается grab-ом и SDL ignore.
 - Sony DualShock 4 (`054c:05c4`/`09cc`/`0ba0`), DualSense (`054c:0ce6`) и DualSense Edge (`054c:0df2`) через ядро `hid-playstation`: evdev gamepad + Motion Sensors (gyro/accel), нормализация осей по AbsInfo, вибрация FF_RUMBLE, лепестки Edge → M1–M4; профили `device = "dualshock4"` / `"dualsense"` / `"dualsense-edge"`. Статус **experimental**: тачпад, lightbar, батарея и адаптивные триггеры пока не поддерживаются.
 - Виртуальный пад (uinput), клавиатура и мышь; ремап кнопка→кнопка/клавиша/мышь, mute, swap.
+- Стандарт вывода профиля `output_device = xinput / switch-pro / native`. В native виртуального пада нет: игры видят физический геймпад в исходном стандарте, профиль добавляет только клавиатуру/мышь. Игровой интерфейс Flydigi автоматически возвращается системе через root-помощник (`contrib/helper` + sudoers); скрытие в виртуальных режимах — udev-отвязка интерфейса, а не статический SDL-ignore (он гасил бы native).
 - Профили TOML: hot-reload, 4 слота с хоткеями, Shift-слои, шорткаты. Профиль применяется только к своему типу геймпада; чужой профиль можно просмотреть на его схеме пада, но нельзя применить.
 - Общий уровень вибрации профиля (`rumble_level`, 0–100%) для игровой FF и комбо, с тестом в панели «Виброотклик».
 - Активаторы single/double/triple/long/start/release, turbo, toggle.
