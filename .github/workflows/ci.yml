@@ -40,6 +40,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # uinput-loopback тесту нужен доступный /dev/uinput (на раннере
+      # он root-only). Если устройства нет — тест вежливо пропускается.
+      - name: Enable /dev/uinput for loopback tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo modprobe uinput || true
+          sudo chmod a+rw /dev/uinput || true
+
       - name: Test
         run: cargo test --workspace
 
