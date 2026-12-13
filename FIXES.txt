@@ -2018,3 +2018,9 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
 Проверка:
   - cargo fmt --check — OK; clippy --workspace --all-targets -D warnings — OK; cargo test --workspace — 418 passed, 0 failed; cargo build --release — OK.
   - PKGBUILD/AUR остаётся отложенным (AppImage — текущий формат распространения).
+
+2026-12-13 — CI: первый прогон на GitHub упал на uinput-loopback (раннер без доступа к /dev/uinput)
+  - platform/linux.rs: uinput_evdev_loopback_button_and_axis при недоступном /dev/uinput вежливо пропускается (eprintln + return) вместо паники; на машине владельца тест выполняется полностью.
+  - .github/workflows/ci.yml: шаг «Enable /dev/uinput for loopback tests» (modprobe uinput + chmod a+rw, Linux-only) — штатно тест на CI выполняется, а не пропускается.
+  - Причина: репозиторий новый, CI ни разу не запускался; на раннере /dev/uinput root-only (PermissionDenied), локально ACL uaccess даёт доступ.
+  - Проверка: fmt/clippy чисто, platform 25 тестов зелёные (loopback выполнен, не пропущен).
