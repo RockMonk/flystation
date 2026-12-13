@@ -1377,6 +1377,43 @@ fn motion_text_fields_reject_non_finite_and_clamp() {
 }
 
 #[test]
+fn gyro_target_chip_applies_to_motion_and_draft() {
+    // Цель gyro (мышь/стик) в essentials: сообщение должно долетать
+    // и до MotionSettings, и до черновика профиля (иначе gyro→mouse
+    // из essentials не применится никогда).
+    use input_engine::gyro::GyroTarget;
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        motion: Some(MotionSettings::from(&Profile::default())),
+        ..Default::default()
+    };
+    let _ = update(
+        &mut state,
+        Message::Motion(MotionMessage::GyroTarget(GyroTarget::Stick)),
+    );
+    assert_eq!(
+        state.motion.as_ref().unwrap().gyro.target,
+        GyroTarget::Stick
+    );
+    assert_eq!(
+        state.draft.as_ref().unwrap().current().gyro.target,
+        GyroTarget::Stick
+    );
+    let _ = update(
+        &mut state,
+        Message::Motion(MotionMessage::GyroTarget(GyroTarget::Mouse)),
+    );
+    assert_eq!(
+        state.motion.as_ref().unwrap().gyro.target,
+        GyroTarget::Mouse
+    );
+    assert_eq!(
+        state.draft.as_ref().unwrap().current().gyro.target,
+        GyroTarget::Mouse
+    );
+}
+
+#[test]
 fn palette_toggle_and_run_navigates() {
     let mut state = FlyStation::default();
     assert!(!state.palette_open);

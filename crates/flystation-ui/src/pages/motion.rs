@@ -10,10 +10,15 @@ use crate::widgets::number_field::number_field;
 use flystation_ipc::MotionSettings;
 use iced::widget::{button, checkbox, column, row, text, text_input};
 use iced::Element;
+use input_engine::gyro::GyroTarget;
 
 #[derive(Debug, Clone)]
 pub enum MotionMessage {
     GyroEnabled(bool),
+    /// Цель gyro: мышь (gyro→mouse) или виртуальный стик. Раньше
+    /// жила только в advanced-блоке профиля — в essentials её не было
+    /// видно, и gyro→mouse было не найти.
+    GyroTarget(GyroTarget),
     GyroInvertX(bool),
     GyroInvertY(bool),
     GyroInvertZ(bool),
@@ -52,6 +57,19 @@ fn nf<'a>(
     )
 }
 
+/// Чип выбора цели gyro (мышь/стик) в essentials.
+fn target_chip<'a>(
+    label: &'static str,
+    active: bool,
+    target: GyroTarget,
+) -> Element<'a, MotionMessage> {
+    button(text(label).size(13))
+        .style(theme::chip_style(active))
+        .padding([5, 12])
+        .on_press(MotionMessage::GyroTarget(target))
+        .into()
+}
+
 pub fn view<'a>(
     m: &'a MotionSettings,
     mouse_sensitivity_text: &'a str,
@@ -61,6 +79,20 @@ pub fn view<'a>(
     column![
         text("Gyro").size(14),
         checkbox("Gyro включён", m.gyro.enabled).on_toggle(MotionMessage::GyroEnabled),
+        row![
+            text("Цель gyro").size(13).style(theme::muted_style),
+            target_chip(
+                "мышь",
+                m.gyro.target == GyroTarget::Mouse,
+                GyroTarget::Mouse
+            ),
+            target_chip(
+                "стик",
+                m.gyro.target == GyroTarget::Stick,
+                GyroTarget::Stick
+            ),
+        ]
+        .spacing(8),
         checkbox("Инверсия X", m.gyro.invert_x).on_toggle(MotionMessage::GyroInvertX),
         checkbox("Инверсия Y", m.gyro.invert_y).on_toggle(MotionMessage::GyroInvertY),
         checkbox("Инверсия Z", m.gyro.invert_z).on_toggle(MotionMessage::GyroInvertZ),

@@ -5240,6 +5240,7 @@ fn update_motion(state: &mut FlyStation, msg: MotionMessage) -> Task<Message> {
 fn apply_motion_to_settings(m: &mut MotionSettings, msg: MotionMessage) {
     match msg {
         MotionMessage::GyroEnabled(v) => m.gyro.enabled = v,
+        MotionMessage::GyroTarget(v) => m.gyro.target = v,
         MotionMessage::GyroInvertX(v) => m.gyro.invert_x = v,
         MotionMessage::GyroInvertY(v) => m.gyro.invert_y = v,
         MotionMessage::GyroInvertZ(v) => m.gyro.invert_z = v,
@@ -5281,6 +5282,7 @@ fn apply_motion_message(
 ) {
     match msg {
         MotionMessage::GyroEnabled(v) => m.gyro.enabled = v,
+        MotionMessage::GyroTarget(v) => m.gyro.target = v,
         MotionMessage::GyroInvertX(v) => m.gyro.invert_x = v,
         MotionMessage::GyroInvertY(v) => m.gyro.invert_y = v,
         MotionMessage::GyroInvertZ(v) => m.gyro.invert_z = v,
