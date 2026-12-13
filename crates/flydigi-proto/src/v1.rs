@@ -135,6 +135,13 @@ impl V1Model {
         matches!(self, Self::Vader2Pro | Self::Vader2)
     }
 
+    /// Есть ли отдельный LED-блоб (команды 229/231, как у V4P).
+    /// У Vader 2 / 2 Pro его нет (живой пад на 229 молчит): подсветка —
+    /// Basic LED в основном конфиге поколения V1 (байты 14..24).
+    pub fn has_separate_led_blob(self) -> bool {
+        !matches!(self, Self::Vader2Pro | Self::Vader2)
+    }
+
     /// Есть ли отдельная вибрация триггеров. В V1-команде rumble байты
     /// LT/RT есть всегда, но моторы триггеров поддерживает только V4P.
     pub fn has_trigger_rumble(self) -> bool {
@@ -663,8 +670,10 @@ mod tests {
             assert!(!m.config_writable(), "{m:?}");
             assert!(!m.has_sensors(), "{m:?}");
             assert!(m.has_packed_gyro(), "{m:?}");
+            assert!(!m.has_separate_led_blob(), "{m:?}");
         }
         assert!(!V1Model::Vader4Pro.has_packed_gyro());
+        assert!(V1Model::Vader4Pro.has_separate_led_blob());
         assert!(V1Model::Vader4Pro.has_sensors());
         assert!(V1Model::Apex4.has_sensors() && V1Model::Vader3Pro.has_sensors());
     }

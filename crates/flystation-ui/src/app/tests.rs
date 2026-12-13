@@ -1414,6 +1414,43 @@ fn gyro_target_chip_applies_to_motion_and_draft() {
 }
 
 #[test]
+fn tick_does_not_auto_retry_failed_device_reads() {
+    // Регрессия (2026-12-13): после ошибки чтения tick снова запускал
+    // задачу — на странице «Устройство» чтение шло бесконечно.
+    let mut state = FlyStation {
+        status: Some(connected_status()),
+        device_info: Some(flystation_ipc::DeviceInfo {
+            device_type: 85, // Vader 4 Pro: has_led_config=true в caps
+            firmware: 0,
+            battery: 0,
+            cpu: 0,
+            connection: 0,
+            sensor: 0,
+            mac: [0; 4],
+        }),
+        page: Page::Device,
+        led_error: Some("не отвечает".into()),
+        device_error: Some("не отвечает".into()),
+        ..Default::default()
+    };
+    let _ = update(&mut state, Message::Tick);
+    assert!(
+        !state.led_in_flight,
+        "LED-чтение не должно перезапускаться после ошибки"
+    );
+    assert!(
+        !state.device_in_flight,
+        "чтение конфига не должно перезапускаться после ошибки"
+    );
+    // Без ошибки автоподстановка работает как раньше.
+    state.led_error = None;
+    state.device_error = None;
+    let _ = update(&mut state, Message::Tick);
+    assert!(state.led_in_flight);
+    assert!(state.device_in_flight);
+}
+
+#[test]
 fn palette_toggle_and_run_navigates() {
     let mut state = FlyStation::default();
     assert!(!state.palette_open);

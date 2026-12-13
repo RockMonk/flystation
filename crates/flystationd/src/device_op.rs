@@ -12,7 +12,8 @@
 use crate::ipc::DeviceConfigOp;
 use flydigi_proto::config::{
     config_name_v1, is_v1_config, parse_config, parse_config_v1, parse_led_config,
-    read_config_request, serialize_led_write_blob, write_ack, ConfigReader, ConfigWriteSession,
+    read_config_request, serialize_config_v1, serialize_led_write_blob, write_ack, ConfigReader,
+    ConfigWriteSession,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -79,7 +80,12 @@ enum Stage {
 
 pub struct DeviceOpRunner {
     op: DeviceConfigOp,
+    /// Маршрут результата: LED-слот (true) или конфиг (false).
     led: bool,
+    /// Транспорт блоба: LED-блоб (229/231) vs основной конфиг (235/234).
+    /// У V1-операций записи LED (V2/V2P) транспорт — основной конфиг
+    /// (патч Basic LED), маршрут результата — LED-слот.
+    blob_led: bool,
     phase: Phase,
     stage: Stage,
     deadline: Instant,
@@ -112,6 +118,11 @@ pub struct DeviceOpRunner {
 impl DeviceOpRunner {
     pub fn new(op: DeviceConfigOp, now: Instant) -> Self {
         let led = op.is_led();
+        let blob_led = led
+            && !matches!(
+                op,
+                DeviceConfigOp::SetLedV1Steady { .. } | DeviceConfigOp::SetLedV1Streamlined { .. }
+            );
         // Аварийный откат (Rollback*): бэкап уже на руках — сразу запись.
         let (phase, backup, journal_written) = match &op {
             DeviceConfigOp::RollbackLed { backup }
@@ -125,7 +136,7 @@ impl DeviceOpRunner {
         };
         let is_rollback = phase == Phase::WriteNew;
         Self {
-            reader: ConfigReader::new(led),
+            reader: ConfigReader::new(blob_led),
             write_blob: if is_rollback {
                 backup.clone()
             } else {
@@ -138,6 +149,7 @@ impl DeviceOpRunner {
             },
             op,
             led,
+            blob_led,
             phase,
             backup,
             journal_written,
@@ -182,10 +194,10 @@ impl DeviceOpRunner {
     pub fn feed(&mut self, report: &[u8]) {
         match self.stage {
             Stage::Read => {
-                self.reader.feed(report, self.led);
+                self.reader.feed(report, self.blob_led);
             }
             Stage::Write => {
-                if let Some(ack) = write_ack(report, self.led) {
+                if let Some(ack) = write_ack(report, self.blob_led) {
                     if let Some(session) = self.session.as_mut() {
                         if session.on_ack(ack) {
                             self.acked = true;
@@ -346,7 +358,7 @@ impl DeviceOpRunner {
     }
 
     fn begin_read(&mut self, io: &mut impl ConfigIo, now: Instant) {
-        if let Err(e) = io.write(&read_config_request(self.led, 0)) {
+        if let Err(e) = io.write(&read_config_request(self.blob_led, 0)) {
             self.fail(format!("не удалось отправить запрос чтения конфига: {e}"));
             return;
         }
@@ -365,7 +377,7 @@ impl DeviceOpRunner {
 
     fn begin_or_resume_write(&mut self, io: &mut impl ConfigIo, now: Instant) {
         if self.session.is_none() {
-            match ConfigWriteSession::try_new(&self.write_blob, 0, self.led) {
+            match ConfigWriteSession::try_new(&self.write_blob, 0, self.blob_led) {
                 Ok(session) => {
                     self.session = Some(session);
                 }
@@ -415,7 +427,7 @@ impl DeviceOpRunner {
         self.last_blob = blob.clone();
         match self.phase {
             Phase::ReadInfo => {
-                let summary = if self.led {
+                let summary = if self.blob_led {
                     parse_led_config(&blob).map(|cfg| led_summary(&cfg, blob.len()))
                 } else {
                     device_summary_any(&blob)
@@ -428,6 +440,28 @@ impl DeviceOpRunner {
                     match &self.op {
                         DeviceConfigOp::SetLedBlob { blob } => return Ok(blob.clone()),
                         DeviceConfigOp::SetDeviceConfig { blob } => return Ok(blob.clone()),
+                        // V1 (Vader 2/2 Pro): патчим только Basic LED в
+                        // прочитанном основном конфиге, остальное — байт-в-байт.
+                        DeviceConfigOp::SetLedV1Steady { rgb, brightness } => {
+                            let mut cfg = parse_config_v1(&self.backup)?;
+                            cfg.led.color0 = *rgb;
+                            cfg.led.color1 = *rgb;
+                            if let Some(b) = brightness {
+                                cfg.led.light = basic_led_light(*b);
+                            }
+                            // mode не трогаем: прошивка рендерит цвет и при
+                            // сохранённом mode (живой V2: mode=0, period=30).
+                            return Ok(serialize_config_v1(&cfg));
+                        }
+                        DeviceConfigOp::SetLedV1Streamlined { speed, brightness } => {
+                            let mut cfg = parse_config_v1(&self.backup)?;
+                            cfg.led.mode = 1; // LedModeStreamlined (enum flydigictl)
+                            cfg.led.period = led_speed_to_period(*speed);
+                            if let Some(b) = brightness {
+                                cfg.led.light = basic_led_light(*b);
+                            }
+                            return Ok(serialize_config_v1(&cfg));
+                        }
                         _ => {}
                     }
                     let mut cfg = parse_led_config(&self.backup)?;
@@ -480,7 +514,7 @@ impl DeviceOpRunner {
             }
             Phase::ReadBack => {
                 if config_blobs_match(&self.new_blob, &blob) {
-                    let summary = if self.led {
+                    let summary = if self.blob_led {
                         parse_led_config(&blob).map(|cfg| led_summary(&cfg, blob.len()))
                     } else {
                         device_summary_any(&blob)
@@ -500,7 +534,7 @@ impl DeviceOpRunner {
                 }
             }
             Phase::RollbackRead => {
-                let kind = if self.led {
+                let kind = if self.blob_led {
                     "LED-блобом"
                 } else {
                     "конфигом"
@@ -548,7 +582,7 @@ impl DeviceOpRunner {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let prefix = if self.led { "led" } else { "config" };
+        let prefix = if self.blob_led { "led" } else { "config" };
         self.backup_dir.join(format!("{prefix}-{stamp}.bin"))
     }
 
@@ -559,7 +593,7 @@ impl DeviceOpRunner {
     fn write_journal(&self, backup_path: &std::path::Path) -> std::io::Result<()> {
         let text = format!(
             "kind={}\nbackup_path={}\nbackup_len={}\n",
-            if self.led { "led" } else { "config" },
+            if self.blob_led { "led" } else { "config" },
             backup_path.display(),
             self.backup.len()
         );
@@ -641,6 +675,24 @@ pub fn config_blobs_match(written: &[u8], readback: &[u8]) -> bool {
     written[..n] == readback[..n]
         && written[n..].iter().all(|b| *b == 0)
         && readback[n..].iter().all(|b| *b == 0)
+}
+
+/// Яркость Basic LED из UI-процентов (0..100) в байт устройства:
+/// шкала Light у V1 — полный диапазон байта (дефолт SDK 150).
+fn basic_led_light(brightness_pct: u8) -> u8 {
+    ((brightness_pct as u16 * 255) / 100) as u8
+}
+
+/// Скорость streamlined (UI 0..100) → период Basic LED. Та же
+/// логарифмическая шкала, что `speed_to_loop_time` на странице
+/// подсветки UI: 0 — медленно (50), 100 — предельно быстро (0).
+fn led_speed_to_period(speed: u8) -> u8 {
+    let v = speed as f32;
+    if v >= 100.0 {
+        return 0;
+    }
+    let lt = 50.0_f32.powf((100.0 - v) / 100.0);
+    lt.round().clamp(1.0, 50.0) as u8
 }
 
 pub fn led_summary(cfg: &flydigi_proto::config::LedConfig, bytes: usize) -> String {
@@ -743,7 +795,9 @@ pub fn device_summary(cfg: &flydigi_proto::config::DeviceConfig) -> String {
 mod tests {
     use super::*;
     use flydigi_proto::config::{
-        parse_config, serialize_config, serialize_led_write_blob, CONFIG_BLOB_LEN, LED_BLOB_LEN,
+        parse_config, parse_config_v1, serialize_config, serialize_config_v1,
+        serialize_led_write_blob, BasicLed, DeviceConfigV1, MotionConfigV1, CONFIG_BLOB_LEN,
+        LED_BLOB_LEN,
     };
 
     #[derive(Default)]
@@ -945,6 +999,86 @@ mod tests {
         let s2 = device_summary_any(&raw).unwrap();
         assert!(s2.contains("Основной конфиг устройства"), "{s2}");
         assert!(!s2.contains("поколение V1"), "{s2}");
+    }
+
+    /// Синтетический V1-блоб на 520 байт (52 пакета чтения) по земельным
+    /// меткам живого Vader 2: имя GBK, LED (32, mode 0, period 30,
+    /// цвета 00 74 FF), дефолтные стики.
+    fn v1_blob() -> Vec<u8> {
+        let cfg = DeviceConfigV1 {
+            version: [0, 1],
+            name_raw: [
+                0xce, 0xd2, 0xb5, 0xc4, 0xc4, 0xac, 0xc8, 0xcf, 0xc5, 0xe4, 0xd6, 0xc3,
+            ],
+            led: BasicLed {
+                header: 32,
+                mode: 0,
+                period: 30,
+                light: 0,
+                color0: [0, 116, 255],
+                color1: [0, 116, 255],
+            },
+            keys: [0xFF; 32],
+            joy: [0, 64, 64, 127, 127, 0, 64, 64, 127, 127],
+            reserved_66_76: [0, 127, 127, 255, 255, 0, 127, 127, 255, 255],
+            motion: MotionConfigV1::default(),
+            motor_level: 0,
+            lunpan: [0, 0],
+            macro_tail: vec![0; CONFIG_BLOB_LEN - 86],
+        };
+        serialize_config_v1(&cfg)
+    }
+
+    #[test]
+    fn set_led_v1_steady_patches_basic_led_in_main_config() {
+        // V1-модель: чтение/запись идут основным конфигом (235/234),
+        // патчится только Basic LED, остальное — байт-в-байт из бэкапа.
+        let dir = tmp_dir("v1led");
+        let now = Instant::now();
+        let backup_blob = v1_blob();
+        assert_eq!(backup_blob.len(), CONFIG_BLOB_LEN);
+        let mut expected_cfg = parse_config_v1(&backup_blob).unwrap();
+        expected_cfg.led.color0 = [255, 0, 0];
+        expected_cfg.led.color1 = [255, 0, 0];
+        expected_cfg.led.light = 255; // brightness 100% → байт 255
+        let expected_blob = serialize_config_v1(&expected_cfg);
+        let mut r = DeviceOpRunner::new(
+            DeviceConfigOp::SetLedV1Steady {
+                rgb: [255, 0, 0],
+                brightness: Some(100),
+            },
+            now,
+        )
+        .with_backup_dir(dir.clone());
+        let mut io = MockIo::default();
+        let mut t = now;
+        advance(&mut io, &mut r, &mut t);
+        assert_eq!(io.written[0][1], 235, "транспорт чтения — основной конфиг");
+        for p in read_packets(&backup_blob, false) {
+            r.feed(&p);
+        }
+        r.tick(&mut io, t);
+        drive_write_for(&mut io, &mut r, &mut t, false);
+        assert_eq!(r.phase, Phase::ReadBack);
+        assert_eq!(io.written[1][1], 234, "транспорт записи — основной конфиг");
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&expected_blob, false) {
+            r.feed(&p);
+        }
+        let res = r.tick(&mut io, t).unwrap().unwrap();
+        assert!(res.contains("поколение V1"), "{res}");
+        assert!(!dir.join(JOURNAL_FILE_NAME).exists(), "журнал очищен");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn led_speed_to_period_matches_ui_scale() {
+        assert_eq!(led_speed_to_period(0), 50);
+        assert_eq!(led_speed_to_period(100), 0);
+        assert_eq!(led_speed_to_period(50), 7);
+        assert_eq!(basic_led_light(0), 0);
+        assert_eq!(basic_led_light(50), 127);
+        assert_eq!(basic_led_light(100), 255);
     }
 
     /// Прокрутить запись блоба с ACK на каждый пакет.
