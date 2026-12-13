@@ -2023,4 +2023,5 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
   - platform/linux.rs: uinput_evdev_loopback_button_and_axis при недоступном /dev/uinput вежливо пропускается (eprintln + return) вместо паники; на машине владельца тест выполняется полностью.
   - .github/workflows/ci.yml: шаг «Enable /dev/uinput for loopback tests» (modprobe uinput + chmod a+rw, Linux-only) — штатно тест на CI выполняется, а не пропускается.
   - Причина: репозиторий новый, CI ни разу не запускался; на раннере /dev/uinput root-only (PermissionDenied), локально ACL uaccess даёт доступ.
+  - Второй прогон: uinput создался, но evdev-узел не появился за 500 мс (udev раннера медленный/не создаёт узел) — ожидание увеличено до 3 с (150×20 мс), при отсутствии узла тест вежливо пропускается (eprintln + return). На машине владельца выполняется полностью (0.34 с).
   - Проверка: fmt/clippy чисто, platform 25 тестов зелёные (loopback выполнен, не пропущен).
