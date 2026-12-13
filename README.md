@@ -1,95 +1,170 @@
-# FlyStation (рабочее название)
+# FlyStation
 
-Нативная альтернатива **Flydigi Space Station + reWASD** для Linux на **Rust**,
-спроектированная под будущий порт на **Windows**. Первый геймпад — **Flydigi Vader 4 Pro**,
-архитектура расширяема на другие устройства. UI — **iced**.
+[![CI](https://github.com/RockMonk/flystation/actions/workflows/ci.yml/badge.svg)](https://github.com/RockMonk/flystation/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-> Статус: **фазы 0–6 выполнены и проверены на Vader 4 Pro**; 2026-12-06 добавлена поддержка XInput-режима. Аудит 2026-12-13 (`AUDIT-2026-12-13.md`): этапы A–C выполнены — P1 (device-info V1, native vs SDL-ignore), P2 движка/демона (гистерезис зон, горячий путь без аллокаций, retention, метрики, IPC) и структурная чистка (разбиение `app.rs` на `app/*`, тесты CLI/IPC, пин toolchain); остаётся этап D — релиз v0.1. Фаза 7 (2026-12-07): фаззинг парсера на proptest, фикс границ ConfigReader, ExecStart сервиса по реальному пути демона; PKGBUILD отложен — нет адреса апстрима. Фаза 4b (2026-12-09): radial-меню в профиле с выбором сектора правым стиком. Поддержка Switch Pro Controller (2026-12-09): протокол 0x30 по hidraw, калибровки SPI, IMU, HD-вибрация, профили `switch-pro`. Кросс-стандартный вывод: `output_device` профиля (`xinput` / `switch-pro`) пересоздаёт виртуальный пад — uinput Xbox 360 или uhid Switch Pro; добавлены действия GyroToggle/GyroOn/GyroOff.
-> Работают passthrough, виртуальный пад, ремап, профили с горячей заменой, активаторы,
-> Shift-слои, слоты, комбо, зоны, gyro→mouse/stick, flick stick, stick→mouse и
-> mouse→stick, конфигурация устройства (LED, кривые стиков, backup/restore) и GUI на iced.
-> Автоматическая проверка: `cargo test --workspace` — 418 тестов, `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
-> Дальше: фаза 7 — упаковка и релиз **v0.1 Linux**; опционально 6b (per-app/tray),
-> 8 (другие геймпады), 9 (Windows).
-> См. [`RESEARCH.md`](./RESEARCH.md), [`PLAN.md`](./PLAN.md), [`FIXES.txt`](./FIXES.txt), [`docs/PROFILES.md`](./docs/PROFILES.md), [`docs/DEVICE_SUPPORT_RESEARCH.md`](./docs/DEVICE_SUPPORT_RESEARCH.md) и [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md).
+A native **Linux** gamepad remapper and device-configuration tool for **Flydigi**
+controllers — an open alternative to **Flydigi Space Station + reWASD**.
+Written in **Rust**, GUI on **iced**, designed with a future Windows port in mind.
 
-## Что уже работает
-- Чтение Vader 4 Pro: все кнопки (M1–M4, C/Z), стики, триггеры, gyro, крестовина.
-- Flydigi Apex 4 (DeviceType 84), Vader 3 Pro (80/81), Vader 2 Pro (22) и Vader 2 (20/21/23) — тот же V1-протокол (`04b4:2412`): модель определяется по ответу `0xEC`, кнопки и сенсоры разбираются per-model (у Apex 4 нет C/Z и моторов триггеров, другие масштабы gyro/accel, цифровые биты триггеров не используются; у Vader 2/2 Pro нет триггерных моторов; gyro — две упакованные 12-битные оси в байтах 4–6 vendor-репорта во всех режимах, accel и roll отсутствуют; подсветка — Basic LED в основном конфиге поколения V1 (отдельного LED-блоба нет)). Статус **experimental**: для Apex 4/Vader 3 Pro запись отключена (только чтение); для Vader 2/2 Pro запись подсветки включена (патч Basic LED основного конфига, проверено на железе: steady-цвета и выключение), основной конфиг — только чтение; профили `device = "apex4"` / `"vader3pro"` / `"vader2pro"` / `"vader2"`.
-- XInput-режим через донгл (045e:028e, evdev/xpad): универсальный «XInput Controller», Xbox-раскладка UI без M1–M4, C/Z, gyro и LED; вибрация триггеров отображается на моторы грипов.
-- Switch Pro Controller (057e:2009, USB/Bluetooth HID): стандартный репорт 0x30, кнопки по позиции как в SDL, Capture, калибровки стиков из SPI, IMU для gyro, HD-вибрация, батарея и светодиод P1; профили `device = "switch-pro"`, физический evdev скрывается grab-ом и SDL ignore.
-- Sony DualShock 4 (`054c:05c4`/`09cc`/`0ba0`), DualSense (`054c:0ce6`) и DualSense Edge (`054c:0df2`) через ядро `hid-playstation`: evdev gamepad + Motion Sensors (gyro/accel), нормализация осей по AbsInfo, вибрация FF_RUMBLE, лепестки Edge → M1–M4; профили `device = "dualshock4"` / `"dualsense"` / `"dualsense-edge"`. Статус **experimental**: тачпад, lightbar, батарея и адаптивные триггеры пока не поддерживаются.
-- Виртуальный пад (uinput), клавиатура и мышь; ремап кнопка→кнопка/клавиша/мышь, mute, swap.
-- Стандарт вывода профиля `output_device = xinput / switch-pro / native`. В native виртуального пада нет: игры видят физический геймпад в исходном стандарте, профиль добавляет только клавиатуру/мышь. Игровой интерфейс Flydigi автоматически возвращается системе через root-помощник (`contrib/helper` + sudoers); скрытие в виртуальных режимах — udev-отвязка интерфейса, а не статический SDL-ignore (он гасил бы native).
-- Профили TOML: hot-reload, 4 слота с хоткеями, Shift-слои, шорткаты. Профиль применяется только к своему типу геймпада; чужой профиль можно просмотреть на его схеме пада, но нельзя применить.
-- Общий уровень вибрации профиля (`rumble_level`, 0–100%) для игровой FF и комбо, с тестом в панели «Виброотклик».
-- Активаторы single/double/triple/long/start/release, turbo, toggle.
-- Комбо/макросы с паузами, вибрацией и циклами.
-- Radial-меню: 2–8 секторов в профиле, открытие удержанием кнопки, выбор правым стиком, действие сектора при отпускании (клавиша/кнопка/мышь/макрос); открытое меню показывается колесом в окне приложения.
-- Deadzones, кривые, зоны стиков/триггеров.
-- Gyro→mouse/stick, flick stick, virtual gyro, stick→mouse, mouse→stick.
-- Конфигурация устройства: LED steady/streamlined, stick-curve, device-config
-  backup/restore; запись только по safety-модели (бэкап, read-back, откат).
-- GUI на iced (редизайн 2026-12-11, карта — `docs/UI_REDESIGN_MAP.md`): тёмная
-  «аппаратная» тема-токены (Inter/JetBrains Mono встроены), топбар с устройством/
-  профилем/undo-redo/паузой вывода и командной палитрой Ctrl+K, capability-driven
-  сайдбар с бейджами, hero-карточки устройства, apply-bar с числом изменений,
-  тосты с действиями («Отменить» удаление профиля), тестер ввода с записью CSV,
-  адаптивность <1200/<900px и навигация геймпадом по разделам UI; данные — через
-  единый `DeviceBackend`-адаптер (реальный IPC-демон или `FLYSTATION_UI_MOCK=1`).
-- FF-passthrough с watchdog, hotplug и переподключение, метрики латентности.
+**[Русская версия / Russian version](./README.ru.md)**
 
-## В планах
-- Фаза 7: упаковка и релиз Linux v0.1 (PKGBUILD/AUR, systemd, udev, документация, fuzz).
-- 6b: per-app автопрофили и tray-иконка.
-- 8: другие геймпады; 9: порт на Windows.
+> ## ⚠️ Early alpha — v0.1.0-alpha
+> This is an **early alpha** release. The core is covered by **418 automated tests**
+> (unit, property-based, fuzzing, mock-IPC integration) and runs on real hardware,
+> but only some device paths have been hardware-verified (see the honest status
+> table below). Expect rough edges. Device-config writes always follow a
+> **backup → write → read-back → rollback** safety model, but you use this software
+> at your own risk.
 
-## Цель проекта
-Полный паритет с Flydigi Space Station + reWASD: чтение пада, виртуальные геймпады
-(Xbox/DS4/Switch), ремап уровня reWASD, конфигурация устройства (LED, кривые, вибро,
-макросы), работа без root (udev, systemd user service); позже — порт на Windows
-(ViGEmBus/HidHide).
+> ## 🤖 AI-assisted development
+> This project was developed with **substantial AI assistance** (the Qwen Code CLI
+> agent) under human direction: the owner defines requirements, reviews every
+> change and performs **all hardware testing**. Most of the code, tests and
+> documentation were AI-generated.
 
-## Архитектура
-Cargo workspace, ядро без ОС-зависимостей, всё ОС-специфичное за PAL (`platform`):
+## What it does
 
-| Крейт | Назначение |
+A daemon reads the physical gamepad (hidraw / evdev), applies a **TOML mapping
+profile** in a pure, deterministic input engine, and emits the result through
+virtual devices: an **Xbox 360 pad** (uinput), a **Switch Pro Controller** (uhid),
+and **keyboard + mouse**. The device itself can also be configured (LED, stick
+curves, config backup/restore) over the Flydigi protocol. A GUI (iced) and a CLI
+talk to the daemon over a Unix-socket JSON IPC.
+
+- **Remapping**: button → button / key / mouse, activators
+  (single/double/triple/long/start/release), turbo, toggle, swap, mute.
+- **Profiles**: hot-swap, 4 slots with hotkeys, Shift layers, shortcuts; a profile
+  applies only to its own device kind.
+- **Combos/macros** with pauses, rumble and loops; **recording macros from the pad**.
+- **Radial menus**: 2–8 sectors, opened by holding a button, sector picked with the
+  right stick, action fired on release; live wheel overlay in the GUI.
+- **Analog**: deadzones, response curves, stick/trigger zones (with hysteresis).
+- **Gyro → mouse/stick**, flick stick, virtual gyro, stick → mouse, mouse → stick.
+- **Output standard per profile**: `output_device = xinput / switch-pro / native`.
+  In `native` mode there is no virtual pad — games see the physical controller in
+  its original standard, and the profile only adds keyboard/mouse.
+- **Device config**: LED steady/streamlined, stick curves, backup/restore —
+  writes only through the safety model (backup, intent journal, read-back,
+  verified rollback, crash recovery).
+- **GUI**: dark "hardware" theme, capability-driven sections per device, vector pad
+  diagrams with live highlighting, undo/redo draft with explicit "Apply", command
+  palette (Ctrl+K), input tester with CSV export, toasts with actions.
+- FF-passthrough with watchdog, hotplug/reconnect, latency metrics.
+
+## Device support — honest status
+
+### ✅ Verified on real hardware
+
+| Device / mode | What was tested |
 |---|---|
-| `flydigi-proto` | протоколы V1/Switch/XInput, discovery (hidapi), `DeviceState` |
-| `input-engine` | движок маппинга (чистая логика, тестируемые часы) |
-| `vdev` | модели виртуальных устройств |
-| `platform` | PAL: Linux (evdev/uinput/uhid/udev) / Windows — заглушка Фазы 9 (ViGEm/SendInput позже) |
-| `flystationd` | демон + логирование (tracing); автономно только на Linux |
-| `flystation-ipc` | IPC-протокол демона (Unix-сокет на Linux, JSON; named pipes на Windows — Фаза 9) |
-| `flystation-cli` | CLI (clap) |
-| `flystation-ui` | GUI (iced) |
+| **Flydigi Vader 4 Pro** (2.4G dongle, DInput, V1 protocol `04b4:2412`) | All buttons incl. M1–M4/C/Z, sticks, triggers, gyro, D-pad; remapping, profiles, Shift layers, combos, zones, radial menu, gyro→mouse; LED & stick-curve writes, config backup/restore; macro recording |
+| **Vader 4 Pro in XInput mode** (dongle `045e:028e`, evdev/xpad) | Connection, buttons/sticks, Xbox layout, profile separation, rumble |
+| **Vader 4 Pro in Switch Pro mode over Bluetooth** (`057e:2009`) | Buttons, D-pad, sticks, HD rumble, IMU gyro→mouse (axis mapping confirmed), no double input |
+| **Flydigi Vader 2 / Vader 2 Pro** (`04b4:2412`, DeviceType 20/21/22/23) | Model detection via `0xEC` info response, packed 12-bit gyro parsing, **LED writes** (steady colors + off, hardware-verified); main config is read-only |
 
-## Сборка и запуск
+### 🧪 Experimental — implemented, NOT hardware-verified
+
+| Device / mode | Notes |
+|---|---|
+| **Flydigi Apex 4** (DeviceType 84), **Vader 3 Pro** (80/81) | Same V1 protocol, per-model parsing; **writes disabled** (read-only) until a tester confirms |
+| **Sony DualShock 4 / DualSense / DualSense Edge** (`054c:05c4/09cc/0ba0/0ce6/0df2`) | Via kernel `hid-playstation` (evdev + motion sensors), Edge paddles → M1–M4. **No hardware tester yet.** Touchpad, lightbar, battery and adaptive triggers are not supported |
+| **Switch Pro Controller over USB** | Bluetooth path verified; USB handshake implemented but not live-tested |
+| **Vader 2 at 125/250/500 Hz polling** | Throttled-read fixes are unit-tested; live check pending |
+| **Native output mode in SDL/Steam games** | Visibility switching (udev unbind + root helper) implemented and unit-tested; live in-game check pending |
+
+### ❌ Not implemented yet
+
+- Per-app auto-profiles and tray icon (phase 6b).
+- Windows port (phase 9) — the PAL layer is a stub with explicit errors; the
+  workspace builds on Windows but the daemon does not run there.
+- Virtual DS4 output; Sony touchpad/lightbar/battery/adaptive triggers.
+- PKGBUILD/AUR package (AppImage is the current distribution format).
+
+## Download & run (AppImage, early alpha)
+
+Grab `FlyStation-0.1.0-alpha-x86_64.AppImage` from
+[Releases](https://github.com/RockMonk/flystation/releases):
+
+```bash
+chmod +x FlyStation-0.1.0-alpha-x86_64.AppImage
+./FlyStation-0.1.0-alpha-x86_64.AppImage
+```
+
+The AppImage bundles the GUI, the daemon and the CLI; the GUI auto-starts the
+daemon. **System integration is not installed by the AppImage** — for full
+functionality install the contrib files once (see below).
+
+### System integration (recommended)
+
+```bash
+# Hide the physical Flydigi game interface in virtual modes (udev unbind of iface 0):
+sudo install -m644 contrib/udev/70-flystation.rules /etc/udev/rules.d/
+# Root helper for native mode (bind/unbind via sudo -n, group %flystation):
+sudo install -m755 contrib/helper/flystation-hid-switch /usr/local/bin/
+sudo install -m640 contrib/sudoers.d/flystation-hid /etc/sudoers.d/
+# SDL environment (Switch Pro ignore + Flydigi vendor-iface guard):
+install -Dm644 contrib/environment.d/flystation.conf ~/.config/environment.d/flystation.conf
+sudo udevadm control --reload && sudo udevadm trigger
+```
+
+Without the udev rule the physical pad stays visible to games in virtual modes
+(double input). Without the helper, `native` mode cannot return the game interface
+to the system (keyboard/mouse still work). Re-login after installing environment.d.
+Details and troubleshooting: [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md).
+
+## Build from source
+
+Linux build deps: `libudev`, `libxkbcommon`, `wayland`, `pkg-config`
+(for hidapi and iced/wgpu). On Arch/CachyOS these are usually present.
+Rust toolchain is pinned in `rust-toolchain.toml` (1.98.1).
+
 ```bash
 cargo build --workspace
-cargo test --workspace
+cargo test --workspace            # 418 tests
 cargo clippy --workspace --all-targets -- -D warnings
 
-cargo run -p flystationd          # демон
+cargo run -p flystationd          # daemon
 cargo run -p flystation-cli -- info
-cargo run -p flystation-ui        # окно iced
+cargo run -p flystation-ui        # GUI (FLYSTATION_UI_MOCK=1 for a mock backend)
 ```
 
-### Логирование
-`tracing`: stderr + ротация файлов (`~/.local/state/flystation/logs`). Управление через `RUST_LOG`:
-```bash
-RUST_LOG=flydigi_proto=trace,input_engine=debug cargo run -p flystationd
-```
+Logging: `tracing` to stderr + daily-rotated files in `~/.local/state/flystation/logs`
+(14 newest kept). Control with `RUST_LOG`, e.g.
+`RUST_LOG=flydigi_proto=trace,input_engine=debug cargo run -p flystationd`.
 
-### Linux-зависимости для сборки
-`libudev`, `libxkbcommon`, `wayland`, `pkg-config` (для hidapi и iced/wgpu).
-На Arch/CachyOS пакеты обычно уже установлены.
+## Architecture
 
-## Тесты
-- Unit: парсер на fixtures, движок на `VirtualClock`, профиль roundtrip.
-- Property (proptest): аналоговые преобразования.
-- Integration: mock I/O + loopback виртуальных устройств.
-- CI: GitHub Actions, матрица **ubuntu + windows** (fmt/clippy/test), плюс `cargo audit` и `cargo deny` (лицензии/источники). На Windows workspace собирается и тестируется общее ядро, UI и заглушки; демон автономно на Windows пока не поддерживается (Фаза 9) и завершается явной ошибкой.
+Cargo workspace; the core is OS-independent, everything OS-specific lives behind
+a PAL (`platform`). Full description: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md).
 
-## Лицензия
-GPL-3.0-or-later, полный текст — [`LICENSE`](./LICENSE).
+| Crate | Role |
+|---|---|
+| `flydigi-proto` | V1/Switch/XInput/Sony protocols, discovery (hidapi), `DeviceState` |
+| `input-engine` | pure deterministic mapping engine (injectable clock, zero-alloc hot path) |
+| `vdev` | virtual device models / key codes |
+| `platform` | PAL: Linux (evdev/uinput/uhid/udev) / Windows stub (phase 9) |
+| `flystationd` | daemon + tracing logging; standalone on Linux only |
+| `flystation-ipc` | daemon IPC protocol (Unix socket, NDJSON; limits, peercred, deadlines) |
+| `flystation-cli` | CLI (clap) |
+| `flystation-ui` | GUI (iced), capability-driven, `DeviceBackend` adapter with mock |
+
+Tests: parser fixtures, engine on a `VirtualClock`, proptest property tests,
+parser fuzzing, mock-I/O device-config cycles, uinput loopback, mock-socket IPC
+and CLI exit-code tests. CI: GitHub Actions matrix **ubuntu + windows**
+(fmt/clippy/test) plus `cargo audit` and `cargo deny`.
+
+## Documentation
+
+- [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) — how it works, module by module
+- [`docs/PROFILES.md`](./docs/PROFILES.md) — TOML profile reference
+- [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md) — double input, native mode, permissions
+- [`docs/DEVICE_SUPPORT_RESEARCH.md`](./docs/DEVICE_SUPPORT_RESEARCH.md) — protocol research
+- [`RESEARCH.md`](./RESEARCH.md), [`PLAN.md`](./PLAN.md) — original research & roadmap
+- [`FIXES.txt`](./FIXES.txt) — changelog of every fix (Russian)
+- [`AUDIT-2026-12-13.md`](./AUDIT-2026-12-13.md) — latest full audit (Russian)
+
+## License
+
+**MIT** — see [`LICENSE`](./LICENSE). Relicensed from GPL-3.0-or-later on
+2026-12-13 to be maximally permissive for modification and reuse.
