@@ -240,19 +240,19 @@ pub struct AnalogZone {
     pub direction: ZoneDirection,
 }
 
+/// Гистерезис границ активной зоны (аудит 2026-12-13, P2-1): зона
+/// удерживается, пока величина не выйдет за границы, расширенные на эту
+/// величину (2% хода). Дрожание на границе больше не даёт поток
+/// press/release на частоте кадров.
+pub const ZONE_HYSTERESIS: f32 = 0.02;
+
 impl AnalogZone {
     pub fn contains(&self, magnitude: f32) -> bool {
         (magnitude >= self.min && magnitude < self.max)
             || (self.max >= 1.0 && magnitude >= self.min && magnitude <= 1.0)
     }
 
-    /// Проверка с учётом направления: x/y — нормализованное отклонение
-    /// стика -1.0..=1.0 (вверх — y < 0, как в evdev). Для триггеров
-    /// направление всегда Any, поэтому вызов с (0, 0) тоже проходит.
-    pub fn contains_directional(&self, magnitude: f32, x: f32, y: f32) -> bool {
-        if !self.contains(magnitude) {
-            return false;
-        }
+    fn direction_matches(&self, x: f32, y: f32) -> bool {
         match self.direction {
             ZoneDirection::Any => true,
             ZoneDirection::Up => y < -0.2 && y.abs() >= x.abs(),
@@ -260,6 +260,28 @@ impl AnalogZone {
             ZoneDirection::Left => x < -0.2 && x.abs() >= y.abs(),
             ZoneDirection::Right => x > 0.2 && x.abs() >= y.abs(),
         }
+    }
+
+    /// Проверка с учётом направления: x/y — нормализованное отклонение
+    /// стика -1.0..=1.0 (вверх — y < 0, как в evdev). Для триггеров
+    /// направление всегда Any, поэтому вызов с (0, 0) тоже проходит.
+    pub fn contains_directional(&self, magnitude: f32, x: f32, y: f32) -> bool {
+        self.contains(magnitude) && self.direction_matches(x, y)
+    }
+
+    /// Удержание уже активной зоны: границы расширены на hyst (вход —
+    /// обычными contains/contains_directional, выход — этими).
+    pub fn contains_hyst(&self, magnitude: f32, hyst: f32) -> bool {
+        let min = (self.min - hyst).max(0.0);
+        let max = self.max + hyst;
+        (magnitude >= min && magnitude < max)
+            || (max >= 1.0 && magnitude >= min && magnitude <= 1.0)
+    }
+
+    /// Удержание активной направленной зоны: гистерезис по величине,
+    /// направление должно совпадать (смена направления — выход).
+    pub fn contains_directional_hyst(&self, magnitude: f32, x: f32, y: f32, hyst: f32) -> bool {
+        self.contains_hyst(magnitude, hyst) && self.direction_matches(x, y)
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -310,10 +332,19 @@ impl AnalogZone {
     }
 }
 
-pub fn validate_zones(zones: &[AnalogZone]) -> Result<(), String> {
+/// Валидация списка зон. `trigger` — зоны триггера: направление для
+/// них не поддерживается движком (одна ось), поэтому отклоняется
+/// валидацией, а не молча игнорируется (аудит 2026-12-13, P2-3).
+pub fn validate_zones(zones: &[AnalogZone], trigger: bool) -> Result<(), String> {
     let mut names = std::collections::HashSet::new();
     for z in zones {
         z.validate()?;
+        if trigger && z.direction != ZoneDirection::Any {
+            return Err(format!(
+                "зона {}: направление задаётся только для стиков",
+                z.name
+            ));
+        }
         if !names.insert(z.name.as_str()) {
             return Err(format!("зона повторяется: {}", z.name));
         }

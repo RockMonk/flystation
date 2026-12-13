@@ -648,7 +648,7 @@ impl Profile {
             if !s.curve.is_valid() {
                 return Err("невалидная кривая стика".into());
             }
-            validate_zones(&s.zones)?;
+            validate_zones(&s.zones, false)?;
         }
         for t in [&self.analog.left_trigger, &self.analog.right_trigger] {
             if !(0.0..=0.9).contains(&t.deadzone) {
@@ -657,7 +657,7 @@ impl Profile {
             if !t.curve.is_valid() {
                 return Err("невалидная кривая триггера".into());
             }
-            validate_zones(&t.zones)?;
+            validate_zones(&t.zones, true)?;
         }
         // Ссылки зон на именованные сущности: синтаксис проверен выше в
         // validate_zones, здесь — существование слоя/комбо/radial-меню,

@@ -268,8 +268,10 @@ impl GyroProcessor {
         *self = Self::default();
     }
 
-    /// `active` решает вызывающий по activation_button/invert.
-    /// `dt_ms` — дробный dt кадра в мс (демон считает по Instant).
+    /// `active` решает вызывающий: activation_button/invert И разрешённый
+    /// enabled (мастер-переключатель GyroOn/Off поверх профиля) — так
+    /// движок не клонирует настройки на каждый кадр (аудит 2026-12-13,
+    /// P2-2). `dt_ms` — дробный dt кадра в мс (демон считает по Instant).
     pub fn process(
         &mut self,
         settings: &GyroSettings,
@@ -279,7 +281,7 @@ impl GyroProcessor {
         active: bool,
     ) -> GyroOutput {
         let mut out = GyroOutput::default();
-        if !settings.enabled || !active {
+        if !active {
             self.smoothed_pitch = 0.0;
             self.smoothed_yaw = 0.0;
             self.remainder_x = 0.0;

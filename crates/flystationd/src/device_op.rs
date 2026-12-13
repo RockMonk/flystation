@@ -668,6 +668,52 @@ fn default_backup_dir() -> PathBuf {
         .join("device-backups")
 }
 
+/// Сколько бэкапов конфигов хранить (аудит 2026-12-13, P2-4).
+pub const BACKUPS_KEEP: usize = 10;
+
+/// Retention бэкапов: оставить keep новейших led-*.bin/config-*.bin.
+/// Бэкап, на который ссылается журнал незавершённой записи, защищён от
+/// удаления (аварийный откат обязан его найти). Чужие файлы не трогаются.
+pub fn prune_backups(dir: &std::path::Path, keep: usize) {
+    let protected: Option<PathBuf> = std::fs::read_to_string(dir.join(JOURNAL_FILE_NAME))
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|l| l.strip_prefix("backup_path="))
+                .map(|p| PathBuf::from(p.trim()))
+        });
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    // Имя несёт millis-штамп; сортируем по нему (численно, не лексически).
+    let mut files: Vec<(u64, PathBuf)> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter_map(|p| {
+            let name = p.file_name()?.to_str()?;
+            let rest = name
+                .strip_prefix("led-")
+                .or_else(|| name.strip_prefix("config-"))?;
+            let stamp = rest.strip_suffix(".bin")?.parse::<u64>().ok()?;
+            Some((stamp, p))
+        })
+        .collect();
+    files.sort_by_key(|(stamp, _)| *stamp);
+    let excess = files.len().saturating_sub(keep);
+    for (_, path) in files.into_iter().take(excess) {
+        if protected.as_deref() == Some(path.as_path()) {
+            continue;
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// Retention в штатном каталоге бэкапов (вызов при старте демона и после
+/// завершения операции с конфигом).
+pub fn prune_default_backups() {
+    prune_backups(&default_backup_dir(), BACKUPS_KEEP);
+}
+
 /// Сравнение записанного блоба с read-back: общий префикс обязан
 /// совпасть, хвосты за его пределами — быть нулевыми.
 pub fn config_blobs_match(written: &[u8], readback: &[u8]) -> bool {
@@ -865,6 +911,46 @@ mod tests {
     fn advance(io: &mut MockIo, r: &mut DeviceOpRunner, now: &mut Instant) {
         *now += DRAIN + Duration::from_millis(1);
         assert!(r.tick(io, *now).is_none());
+    }
+
+    /// Аудит 2026-12-13 (P2-4): retention бэкапов хранит keep новейших,
+    /// не трогает чужие файлы и защищает бэкап активного журнала.
+    #[test]
+    fn prune_backups_keeps_newest_and_protects_journal_backup() {
+        let dir = tmp_dir("prune");
+        for i in 0..12u64 {
+            std::fs::write(dir.join(format!("config-{}.bin", 1000 + i)), b"x").unwrap();
+        }
+        for i in 0..4u64 {
+            std::fs::write(dir.join(format!("led-{}.bin", 2000 + i)), b"x").unwrap();
+        }
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        // Журнал ссылается на самый старый бэкап — он защищён.
+        let protected = dir.join("config-1000.bin");
+        std::fs::write(
+            dir.join(JOURNAL_FILE_NAME),
+            format!(
+                "kind=config\nbackup_path={}\nbackup_len=1\n",
+                protected.display()
+            ),
+        )
+        .unwrap();
+        prune_backups(&dir, 10);
+        let left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        // 16 бэкапов − 6 лишних = 10, но защищённый старый остаётся сверх
+        // лимита: 11 бэкапов + журнал + notes.txt.
+        assert!(left.contains(&"config-1000.bin".to_string()));
+        assert!(left.contains(&"led-2003.bin".to_string()));
+        assert!(left.contains(&"notes.txt".to_string()));
+        assert!(left.contains(&JOURNAL_FILE_NAME.to_string()));
+        assert!(!left.contains(&"config-1001.bin".to_string()));
+        let bins = left.iter().filter(|n| n.ends_with(".bin")).count();
+        assert_eq!(bins, 11);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

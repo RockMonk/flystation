@@ -47,6 +47,10 @@ fn main() -> anyhow::Result<()> {
 fn run_daemon() -> anyhow::Result<()> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "flystationd starting");
 
+    // Retention бэкапов конфигов при старте (аудит 2026-12-13, P2-4);
+    // бэкап активного журнала защищён внутри prune_backups.
+    device_op::prune_default_backups();
+
     let _instance = flystation_ipc::SingleInstance::acquire()?;
     let shared_state = Arc::new(Mutex::new(SharedState::default()));
     IpcServer::bind(shared_state.clone())?.spawn();
@@ -669,6 +673,9 @@ fn run_session_inner(
                         }
                     }
                 }
+                // Retention бэкапов после завершения операции (P2-4):
+                // при успехе журнал очищен, при неудаче его бэкап защищён.
+                device_op::prune_default_backups();
             }
         }
         // IPC-rumble от CLI/UI: общий помощник для всех трёх сессий.
@@ -994,7 +1001,6 @@ fn run_switch_session_inner(
                     .map(|t| t.elapsed().as_secs_f32() * 1000.0)
                     .unwrap_or(16.0);
                 last_frame = Some(Instant::now());
-                let process_start = Instant::now();
                 let out = engine.process_with_dt(&s, s.timestamp_ms, dt_ms);
                 if last_live
                     .map(|t| t.elapsed() >= LIVE_INTERVAL)
@@ -1061,7 +1067,9 @@ fn run_switch_session_inner(
                         }
                     }
                 }
-                metrics.observe(process_start.elapsed());
+                // Единая точка метрик со всеми сессиями: read→send
+                // (аудит 2026-12-13, P2-5; раньше здесь было engine→send).
+                metrics.observe(last_input.elapsed());
             }
         } else if last_input.elapsed() > STALL_TIMEOUT {
             anyhow::bail!("поток Switch Pro завис: нет репортов 0x30 дольше {STALL_TIMEOUT:?}");
