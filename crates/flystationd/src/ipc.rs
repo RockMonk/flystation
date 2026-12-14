@@ -757,8 +757,12 @@ impl IpcServer {
                 }
             },
             Request::SetDeviceBlob { led, blob } => {
+                // Поколение V1 (Vader 2/2 Pro, версия 0.1) разбирается
+                // своим парсером — новый parse_config его отклоняет.
                 let valid = if led {
                     flydigi_proto::config::parse_led_config(&blob).map(|_| ())
+                } else if flydigi_proto::config::is_v1_config(&blob) {
+                    flydigi_proto::config::parse_config_v1(&blob).map(|_| ())
                 } else {
                     flydigi_proto::config::parse_config(&blob).map(|_| ())
                 };

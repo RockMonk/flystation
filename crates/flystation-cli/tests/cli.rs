@@ -82,6 +82,15 @@ fn config_blob_file(dir: &Path) -> PathBuf {
     file
 }
 
+/// Файл поколения V1 (Vader 2/2 Pro): 520 байт, версия 0.1.
+fn v1_config_blob_file(dir: &Path) -> PathBuf {
+    let file = dir.join("config-v1.bin");
+    let mut blob = vec![0u8; 520];
+    blob[1] = 1;
+    std::fs::write(&file, blob).unwrap();
+    file
+}
+
 #[test]
 fn help_exits_zero() {
     let dir = tmp_dir("help");
@@ -177,6 +186,32 @@ fn restore_nonzero_config_id_rejected() {
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("config_id != 0"), "{stderr}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Регрессия: restore отклонял блобы поколения V1 (версия 0.1, Vader 2)
+/// новым парсером — «неподдерживаемая версия конфига: 0.1».
+#[test]
+fn restore_via_mock_daemon_accepts_v1_blob() {
+    let dir = tmp_dir("restore-v1");
+    let file = v1_config_blob_file(&dir);
+    let server = mock_daemon(
+        &dir,
+        vec![
+            flystation_ipc::Response::ok(),
+            flystation_ipc::Response::ok(),
+            flystation_ipc::Response::device_summary("V1-конфиг записан, read-back совпал".into()),
+        ],
+    );
+    let out = cli(&dir, &["device-config", "restore", file.to_str().unwrap()]);
+    server.join().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("восстановлен"), "{stdout}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
