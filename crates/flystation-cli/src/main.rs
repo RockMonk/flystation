@@ -899,8 +899,12 @@ fn main() -> anyhow::Result<()> {
                 } => {
                     let new_blob = std::fs::read(&file)
                         .map_err(|e| anyhow::anyhow!("не удалось прочитать файл: {e}"))?;
+                    // Поколение V1 (Vader 2/2 Pro, версия 0.1) разбирается
+                    // своим парсером — новый parse_config его отклоняет.
                     if let Err(e) = if led {
                         flydigi_proto::config::parse_led_config(&new_blob).map(|_| ())
+                    } else if flydigi_proto::config::is_v1_config(&new_blob) {
+                        flydigi_proto::config::parse_config_v1(&new_blob).map(|_| ())
                     } else {
                         flydigi_proto::config::parse_config(&new_blob).map(|_| ())
                     } {
