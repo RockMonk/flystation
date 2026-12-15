@@ -599,10 +599,11 @@ impl IpcServer {
                 }
             }
             Request::ApplyProfile { toml } => {
-                let profile = match input_engine::profile::Profile::from_toml(&toml) {
+                let mut profile = match input_engine::profile::Profile::from_toml(&toml) {
                     Ok(p) => p,
                     Err(e) => return Response::error(format!("неверный профиль: {e}")),
                 };
+                resolve_profile_rumble(&mut profile);
                 if let Err(e) = profile.validate() {
                     return Response::error(format!("профиль не прошёл валидацию: {e}"));
                 }
@@ -619,9 +620,19 @@ impl IpcServer {
                 }
                 match self.state.lock() {
                     Ok(mut s) => {
+                        // Внедрённые паттерны — в применяемый TOML: движок
+                        // получает разрешённые ссылки на библиотеку.
+                        let resolved_toml = match profile.to_toml() {
+                            Ok(t) => t,
+                            Err(e) => {
+                                return Response::error(format!(
+                                    "не удалось сериализовать профиль: {e}"
+                                ))
+                            }
+                        };
                         s.pending_profile = Some(PendingProfile {
                             name: profile.name.clone(),
-                            toml,
+                            toml: resolved_toml,
                         });
                         Response::profile_name(profile.name)
                     }
@@ -629,10 +640,11 @@ impl IpcServer {
                 }
             }
             Request::SaveProfile { toml } => {
-                let profile = match input_engine::profile::Profile::from_toml(&toml) {
+                let mut profile = match input_engine::profile::Profile::from_toml(&toml) {
                     Ok(p) => p,
                     Err(e) => return Response::error(format!("неверный профиль: {e}")),
                 };
+                resolve_profile_rumble(&mut profile);
                 if let Err(e) = profile.validate() {
                     return Response::error(format!("профиль не прошёл валидацию: {e}"));
                 }
@@ -653,6 +665,34 @@ impl IpcServer {
                 match delete_profile_toml(&name, active.as_deref()) {
                     Ok(()) => Response::ok(),
                     Err(e) => Response::error(e),
+                }
+            }
+            Request::ListRumblePatterns => {
+                let lib = load_rumble_library();
+                Response::rumble_patterns(lib.patterns)
+            }
+            Request::SaveRumblePattern { pattern } => {
+                if let Err(e) = pattern.validate() {
+                    return Response::error(format!("неверный паттерн вибрации: {e}"));
+                }
+                let mut lib = load_rumble_library();
+                lib.upsert(pattern);
+                if let Err(e) = lib.validate() {
+                    return Response::error(format!("библиотека паттернов: {e}"));
+                }
+                match save_rumble_library(&lib) {
+                    Ok(()) => Response::ok(),
+                    Err(e) => Response::error(format!("не удалось сохранить паттерн: {e}")),
+                }
+            }
+            Request::DeleteRumblePattern { name } => {
+                let mut lib = load_rumble_library();
+                if !lib.remove(&name) {
+                    return Response::error(format!("паттерн не найден: {name}"));
+                }
+                match save_rumble_library(&lib) {
+                    Ok(()) => Response::ok(),
+                    Err(e) => Response::error(format!("не удалось удалить паттерн: {e}")),
                 }
             }
             Request::GetLedConfig { force } => match self.state.lock() {
@@ -1112,11 +1152,13 @@ pub fn load_slot_profile(slot: usize) -> Option<PendingProfile> {
     let dir = profiles_dir();
     let path = resolve_slot_path(&dir, slot)?;
     let toml = std::fs::read_to_string(path).ok()?;
-    let profile = input_engine::profile::Profile::from_toml(&toml).ok()?;
+    let mut profile = input_engine::profile::Profile::from_toml(&toml).ok()?;
+    resolve_profile_rumble(&mut profile);
     profile.validate().ok()?;
+    let resolved = profile.to_toml().ok()?;
     Some(PendingProfile {
         name: profile.name,
-        toml,
+        toml: resolved,
     })
 }
 
@@ -1224,6 +1266,64 @@ fn save_profile_toml(name: &str, toml: &str) -> std::io::Result<()> {
         dir.join(format!("{stem}.toml"))
     });
     write_file_atomic(&path, toml)
+}
+
+/// Глобальная библиотека паттернов вибрации (фича rumble patterns, этап 2).
+/// Файл `~/.config/flystation/rumble-patterns.toml`; профили ссылаются на
+/// паттерны по имени, демон разрешает ссылки при применении.
+pub fn rumble_library_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(flystation_ipc::runtime_dir)
+        .join("flystation")
+        .join("rumble-patterns.toml")
+}
+
+/// Читает библиотеку; отсутствующий/невалидный файл → пустая библиотека
+/// (демон продолжает работу, как с профилями).
+fn load_rumble_library() -> input_engine::rumble::RumblePatternLibrary {
+    let Ok(text) = std::fs::read_to_string(rumble_library_path()) else {
+        return Default::default();
+    };
+    toml::from_str(&text).unwrap_or_default()
+}
+
+fn save_rumble_library(lib: &input_engine::rumble::RumblePatternLibrary) -> std::io::Result<()> {
+    let path = rumble_library_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let text = toml::to_string(lib)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    write_file_atomic(&path, &text)
+}
+
+/// Разрешает ссылки `Layer.rumble` на паттерны: встроенные в профиль
+/// определения перекрывают библиотечные по имени, недостающие берутся из
+/// глобальной библиотеки. Вызывается до validate при применении/сохранении
+/// профиля. Паттерн, не найденный ни в профиле, ни в библиотеке, остаётся
+/// неразрешённым — validate вернёт ошибку «паттерн не найден».
+pub fn resolve_profile_rumble(profile: &mut input_engine::profile::Profile) {
+    let lib = load_rumble_library();
+    resolve_profile_rumble_with(profile, &lib);
+}
+
+/// Чистая часть разрешения: внедряет паттерны из библиотеки для ссылок
+/// `Layer.rumble`, не определённых в самом профиле (встроенные перекрывают).
+pub fn resolve_profile_rumble_with(
+    profile: &mut input_engine::profile::Profile,
+    lib: &input_engine::rumble::RumblePatternLibrary,
+) {
+    let needed: std::collections::BTreeSet<String> = profile
+        .layers
+        .iter()
+        .flat_map(|l| l.rumble.values().map(|b| b.pattern.clone()))
+        .filter(|name| !profile.rumble_patterns.iter().any(|p| &p.name == name))
+        .collect();
+    for name in needed {
+        if let Some(p) = lib.get(&name) {
+            profile.rumble_patterns.push(p.clone());
+        }
+    }
 }
 
 /// Путь файла профиля по stem из ListProfiles. Stem приходит от
@@ -1491,5 +1591,61 @@ mod tests {
         let mut off = state_with_device_type(Some(85));
         off.device_connected = false;
         assert!(device_op_write_gate_error(&off).is_some());
+    }
+
+    #[test]
+    fn resolve_profile_rumble_injects_library_patterns() {
+        use input_engine::rumble::{
+            RumbleBinding, RumbleMode, RumblePattern, RumblePatternLibrary, RumbleStep,
+        };
+        let recoil = RumblePattern {
+            name: "recoil".into(),
+            steps: vec![RumbleStep::Rumble {
+                left: 200,
+                right: 200,
+                left_trigger: 0,
+                right_trigger: 0,
+                duration_ms: 60,
+            }],
+            looped: true,
+        };
+        // Профиль ссылается на паттерн, но не встраивает его.
+        let mut p = input_engine::profile::Profile::default();
+        p.layers[0].rumble.insert(
+            "RB".into(),
+            RumbleBinding {
+                pattern: "recoil".into(),
+                mode: RumbleMode::WhileHeld,
+            },
+        );
+        assert!(p.validate().is_err(), "без библиотеки ссылка не разрешена");
+        let mut lib = RumblePatternLibrary::default();
+        lib.upsert(recoil.clone());
+        resolve_profile_rumble_with(&mut p, &lib);
+        assert_eq!(p.rumble_patterns.len(), 1);
+        assert!(p.validate().is_ok());
+        // Повторное разрешение не дублирует.
+        resolve_profile_rumble_with(&mut p, &lib);
+        assert_eq!(p.rumble_patterns.len(), 1);
+        // Встроенный паттерн перекрывает библиотечный.
+        let mut p2 = input_engine::profile::Profile::default();
+        p2.rumble_patterns.push(RumblePattern {
+            name: "recoil".into(),
+            steps: vec![RumbleStep::Pause { ms: 10 }],
+            looped: false,
+        });
+        p2.layers[0].rumble.insert(
+            "RB".into(),
+            RumbleBinding {
+                pattern: "recoil".into(),
+                mode: RumbleMode::Toggle,
+            },
+        );
+        resolve_profile_rumble_with(&mut p2, &lib);
+        assert_eq!(p2.rumble_patterns.len(), 1, "встроенный не дублируется");
+        assert!(
+            !p2.rumble_patterns[0].looped,
+            "встроенный перекрыл библиотеку"
+        );
     }
 }
