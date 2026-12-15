@@ -518,11 +518,18 @@ fn main() -> anyhow::Result<()> {
                 }
                 Ok(false) => {
                     let dev = open_device(None)?;
-                    dev.write(&flydigi_proto::v1::rumble_packet(left, right, lt, rt))?;
                     println!(
                         "вибрация {secs}с напрямую (left={left} right={right} lt={lt} rt={rt})"
                     );
-                    std::thread::sleep(Duration::from_secs(secs));
+                    // Моторы V1 (Vader 2/2P) авто-останавливаются: освежаем
+                    // команду каждые 50 мс, пока идёт вибрация, иначе короткий
+                    // импульс при любой силе/длительности (железо 2026-12-15).
+                    let deadline = Instant::now() + Duration::from_secs(secs);
+                    let packet = flydigi_proto::v1::rumble_packet(left, right, lt, rt);
+                    while Instant::now() < deadline {
+                        dev.write(&packet)?;
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
                     dev.write(&flydigi_proto::v1::rumble_packet(0, 0, 0, 0))?;
                 }
                 Err(e) => anyhow::bail!(e),
