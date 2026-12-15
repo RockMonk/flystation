@@ -21,9 +21,10 @@ use crate::gyro::{virtual_gyro, GyroActivationMode, GyroProcessor};
 use crate::layers::{LayerStack, ShortcutDetector, SlotHotkeyDetector};
 use crate::profile::{Action, Profile};
 use crate::radial::{sector_from_stick, RadialSnapshot, RADIAL_PULSE_MS};
+use crate::rumble::RumbleMode;
 use crate::stick_mouse::{MouseToStickProcessor, StickSide, StickToMouseProcessor};
 use flydigi_proto::{Buttons, DeviceState, Hat};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 // Канонический список кнопок и разбор имён живут в протокольном крейте:
@@ -52,6 +53,18 @@ pub struct RumbleEvent {
     pub left_trigger: u8,
     pub right_trigger: u8,
     pub duration_ms: u64,
+}
+
+impl RumbleEvent {
+    /// Нулевой импульс: немедленно гасит combo-слот микшера (стоп
+    /// привязки по отпусканию/toggle). Демон ставит until=now.
+    pub const STOP: Self = Self {
+        left: 0,
+        right: 0,
+        left_trigger: 0,
+        right_trigger: 0,
+        duration_ms: 0,
+    };
 }
 
 /// Release-события, которые обязан дослать вызывающий (демон) перед
@@ -341,6 +354,12 @@ pub struct Engine {
     /// комбо не отпустит кнопку или не завершится (аудит 2026-12-10:
     /// раньше кнопка жила один кадр события и пропадала на Pause).
     combo_held_buttons: Vec<(usize, Buttons)>,
+    /// Привязки вибрации поверх маппингов: плееры паттернов по каноническому
+    /// имени кнопки-источника (изолированы от Action::Combo).
+    rumble_players: BTreeMap<String, ComboPlayer>,
+    /// Предрасчёт: есть ли в профиле привязки вибрации — горячий путь
+    /// пропускает обработку без аллокаций (как has_button_shift, P2-2).
+    has_rumble_bindings: bool,
     /// Предыдущая активность маппингов зон: (zone_idx, map_idx) -> активна.
     /// Зоны клавиш/мыши работают по фронту входа/выхода, а не по уровню:
     /// после `release_held` активная зона не пережмёт код сама.
@@ -654,6 +673,8 @@ impl Engine {
             zone_turbo: HashMap::new(),
             zone_toggle: HashMap::new(),
             combo_held_buttons: Vec::new(),
+            rumble_players: BTreeMap::new(),
+            has_rumble_bindings: profile.layers.iter().any(|l| !l.rumble.is_empty()),
             zone_prev_active: HashMap::new(),
             zone_suppressed: std::collections::HashSet::new(),
             turbo_blocked: [false; N],
@@ -700,6 +721,7 @@ impl Engine {
             }
         }
         self.combo_held_buttons.clear();
+        self.rumble_players.clear();
         self.combo_stick = [None; 2];
         self.combo_trigger = [None; 2];
         self.pulse_until = [0; N];
@@ -779,6 +801,8 @@ impl Engine {
         self.combo_stick = [None; 2];
         self.combo_trigger = [None; 2];
         self.combo_held_buttons.clear();
+        self.rumble_players.clear();
+        self.has_rumble_bindings = self.profile.layers.iter().any(|l| !l.rumble.is_empty());
         self.zone_turbo.clear();
         self.zone_prev_active.clear();
         self.zone_suppressed.clear();
@@ -1476,6 +1500,17 @@ impl Engine {
                 .retain(|(owner, _)| running.contains(owner));
         }
 
+        // Привязки вибрации поверх маппингов (паттерны): после комбо,
+        // вне заимствования активного слоя. Поток rumble_events — общий
+        // с комбо к микшеру демона.
+        self.process_rumble_bindings(
+            input.buttons,
+            now_ms,
+            active_layer_idx,
+            layer_changed,
+            &mut rumble_events,
+        );
+
         // Зоны стиков/триггеров (p4-4): величина по сырому вводу, до
         // deadzone и кривой (посчитана в начале кадра выше — Shift зоны
         // нужен активному слою). Вход в зону = нажатие маппингов,
@@ -1903,6 +1938,125 @@ impl Engine {
             gyro_on: self.gyro_master_on.unwrap_or(self.profile.gyro.enabled),
         }
     }
+
+    /// Привязки вибрации поверх маппингов (`Layer.rumble`): изолированная
+    /// подсистема, не трогающая `Action::Combo`. Паттерн понижается до комбо
+    /// и проигрывается `ComboPlayer`; события Rumble идут в `rumble_events`
+    /// (тот же поток к микшеру демона, что у комбо). WhileHeld — старт по
+    /// нажатию, стоп по отпусканию; Toggle — старт/стоп по нажатию. Стоп
+    /// эмитит нулевой импульс, чтобы combo-слот микшера погас немедленно.
+    /// Вызывается после блока заимствования активного слоя.
+    fn process_rumble_bindings(
+        &mut self,
+        buttons: Buttons,
+        now_ms: u64,
+        active_layer_idx: usize,
+        layer_changed: bool,
+        rumble_events: &mut Vec<RumbleEvent>,
+    ) {
+        if !self.has_rumble_bindings {
+            return;
+        }
+        // Смена слоя: гасим привязки прежнего слоя (источник может быть не
+        // привязан в новом); фронт пересчитается с was=false.
+        if layer_changed && !self.rumble_players.is_empty() {
+            rumble_events.push(RumbleEvent::STOP);
+            self.rumble_players.clear();
+        }
+        let prev = self.prev_buttons;
+        let mut stopped = false;
+        {
+            let layer = &self.profile.layers[active_layer_idx];
+            let patterns = &self.profile.rumble_patterns;
+            for (name, binding) in &layer.rumble {
+                let Some(flag) = parse_button(name) else {
+                    continue;
+                };
+                let pressed = buttons.contains(flag);
+                let was = !layer_changed && prev.contains(flag);
+                let press_edge = pressed && !was;
+                let release_edge = was && !pressed;
+                if !press_edge && !release_edge {
+                    continue;
+                }
+                let Some(pattern) = patterns.iter().find(|p| p.name == binding.pattern) else {
+                    continue;
+                };
+                let canon = canonical_button_name(flag).unwrap_or(name.as_str());
+                match binding.mode {
+                    RumbleMode::WhileHeld => {
+                        if press_edge {
+                            let mut player = ComboPlayer::new(pattern.to_combo());
+                            player.start(now_ms);
+                            self.rumble_players.insert(canon.to_string(), player);
+                        } else if release_edge {
+                            if let Some(player) = self.rumble_players.get_mut(canon) {
+                                if player.is_running() {
+                                    player.stop();
+                                    stopped = true;
+                                }
+                            }
+                        }
+                    }
+                    RumbleMode::Toggle => {
+                        if press_edge {
+                            let running = self
+                                .rumble_players
+                                .get(canon)
+                                .map(|p| p.is_running())
+                                .unwrap_or(false);
+                            if running {
+                                if let Some(player) = self.rumble_players.get_mut(canon) {
+                                    player.stop();
+                                }
+                                stopped = true;
+                            } else {
+                                let mut player = ComboPlayer::new(pattern.to_combo());
+                                player.start(now_ms);
+                                self.rumble_players.insert(canon.to_string(), player);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if stopped {
+            // Нулевой импульс гасит combo-слот; активные плееры ниже
+            // перезапишут его своими событиями в этом же кадре (демон
+            // применяет rumble_events по порядку, последний выигрывает).
+            rumble_events.push(RumbleEvent::STOP);
+        }
+        let mut finished: Vec<String> = Vec::new();
+        for (key, player) in &mut self.rumble_players {
+            if !player.is_running() {
+                continue;
+            }
+            for ev in player.update(now_ms) {
+                if let ComboEvent::Rumble {
+                    left,
+                    right,
+                    left_trigger,
+                    right_trigger,
+                    duration_ms,
+                } = ev
+                {
+                    rumble_events.push(RumbleEvent {
+                        left,
+                        right,
+                        left_trigger,
+                        right_trigger,
+                        duration_ms,
+                    });
+                }
+            }
+            if !player.is_running() {
+                finished.push(key.clone());
+            }
+        }
+        for key in finished {
+            self.rumble_players.remove(&key);
+        }
+    }
 }
 
 impl Default for Profile {
@@ -1916,12 +2070,14 @@ impl Default for Profile {
                 map: Default::default(),
                 activators: Default::default(),
                 activator_bindings: Vec::new(),
+                rumble: Default::default(),
             }],
             analog: Default::default(),
             shortcuts: Default::default(),
             slot_hotkeys: Default::default(),
             combos: Default::default(),
             radial_menus: Default::default(),
+            rumble_patterns: Default::default(),
             gyro: Default::default(),
             stick_to_mouse: Default::default(),
             mouse_to_stick: Default::default(),
@@ -1946,12 +2102,14 @@ mod tests {
                 map,
                 activators: Default::default(),
                 activator_bindings: Vec::new(),
+                rumble: Default::default(),
             }],
             analog: Default::default(),
             shortcuts: Default::default(),
             slot_hotkeys: Default::default(),
             combos: Default::default(),
             radial_menus: Default::default(),
+            rumble_patterns: Default::default(),
             gyro: Default::default(),
             stick_to_mouse: Default::default(),
             mouse_to_stick: Default::default(),
@@ -2309,12 +2467,14 @@ mod tests {
                     map: base_map,
                     activators: Default::default(),
                     activator_bindings: Vec::new(),
+                    rumble: Default::default(),
                 },
                 Layer {
                     name: "aim".into(),
                     map: aim_map,
                     activators: Default::default(),
                     activator_bindings: Vec::new(),
+                    rumble: Default::default(),
                 },
             ],
             analog: Default::default(),
@@ -2322,6 +2482,7 @@ mod tests {
             slot_hotkeys: Default::default(),
             combos: Default::default(),
             radial_menus: Default::default(),
+            rumble_patterns: Default::default(),
             gyro: Default::default(),
             stick_to_mouse: Default::default(),
             mouse_to_stick: Default::default(),
@@ -2371,12 +2532,14 @@ mod tests {
                     map: base_map,
                     activators: Default::default(),
                     activator_bindings: Vec::new(),
+                    rumble: Default::default(),
                 },
                 Layer {
                     name: "aim".into(),
                     map: Default::default(),
                     activators: Default::default(),
                     activator_bindings: Vec::new(),
+                    rumble: Default::default(),
                 },
             ],
             ..profile_with(BTreeMap::new())
@@ -2517,6 +2680,134 @@ mod tests {
         assert!(!out.key_events[1].pressed);
         let out = e.process(&state(Buttons::empty()), 16);
         assert!(out.key_events.is_empty());
+    }
+
+    /// Профиль с паттерном вибрации и привязкой на RB (поверх пустого map).
+    fn rumble_profile(mode: crate::rumble::RumbleMode, looped: bool) -> Profile {
+        let mut p = profile_with(BTreeMap::new());
+        p.rumble_patterns.push(crate::rumble::RumblePattern {
+            name: "p".into(),
+            steps: vec![
+                crate::rumble::RumbleStep::Rumble {
+                    left: 200,
+                    right: 200,
+                    left_trigger: 0,
+                    right_trigger: 0,
+                    duration_ms: 60,
+                },
+                crate::rumble::RumbleStep::Pause { ms: 40 },
+            ],
+            looped,
+        });
+        p.layers[0].rumble.insert(
+            "RB".into(),
+            crate::rumble::RumbleBinding {
+                pattern: "p".into(),
+                mode,
+            },
+        );
+        p
+    }
+
+    fn rumble_pulses(out: &EngineOutput) -> usize {
+        out.rumble_events.iter().filter(|e| e.left == 200).count()
+    }
+
+    #[test]
+    fn rumble_while_held_starts_on_press_stops_on_release() {
+        let mut e = Engine::new(rumble_profile(crate::rumble::RumbleMode::WhileHeld, true));
+        // Нажатие — импульс вибрации.
+        let out = e.process(&state(Buttons::RB), 0);
+        assert_eq!(rumble_pulses(&out), 1);
+        // Удержание — плеер активен, новых импульсов в этом кадре нет.
+        let out = e.process(&state(Buttons::RB), 16);
+        assert_eq!(rumble_pulses(&out), 0);
+        // Отпускание — немедленный стоп (нулевой импульс).
+        let out = e.process(&state(Buttons::empty()), 100);
+        assert!(
+            out.rumble_events.contains(&RumbleEvent::STOP),
+            "стоп по отпусканию: {:?}",
+            out.rumble_events
+        );
+        // После стопа вибрации нет.
+        let out = e.process(&state(Buttons::empty()), 116);
+        assert!(out.rumble_events.is_empty());
+    }
+
+    #[test]
+    fn rumble_toggle_starts_on_press_stops_on_second_press() {
+        let mut e = Engine::new(rumble_profile(crate::rumble::RumbleMode::Toggle, true));
+        let out = e.process(&state(Buttons::RB), 0);
+        assert_eq!(rumble_pulses(&out), 1);
+        // Отпускание НЕ гасит toggle.
+        let out = e.process(&state(Buttons::empty()), 16);
+        assert!(!out.rumble_events.contains(&RumbleEvent::STOP));
+        // Повторное нажатие — стоп.
+        let out = e.process(&state(Buttons::RB), 200);
+        assert!(out.rumble_events.contains(&RumbleEvent::STOP));
+    }
+
+    #[test]
+    fn rumble_looped_repeats_while_held() {
+        let mut e = Engine::new(rumble_profile(crate::rumble::RumbleMode::WhileHeld, true));
+        let mut pulses = 0;
+        // Период паттерна 100 мс (60 вибрация + 40 пауза); держим RB ~256 мс.
+        for t in (0..=256).step_by(16) {
+            pulses += rumble_pulses(&e.process(&state(Buttons::RB), t));
+        }
+        assert!(pulses >= 3, "цикл должен повторяться: {pulses} импульсов");
+    }
+
+    #[test]
+    fn rumble_non_looped_plays_once() {
+        let mut p = rumble_profile(crate::rumble::RumbleMode::WhileHeld, false);
+        // Один импульс без паузы: плеер завершается после длительности.
+        p.rumble_patterns[0].steps = vec![crate::rumble::RumbleStep::Rumble {
+            left: 200,
+            right: 200,
+            left_trigger: 0,
+            right_trigger: 0,
+            duration_ms: 60,
+        }];
+        let mut e = Engine::new(p);
+        let mut pulses = 0;
+        for t in (0..=200).step_by(16) {
+            pulses += rumble_pulses(&e.process(&state(Buttons::RB), t));
+        }
+        assert_eq!(pulses, 1, "не-looped паттерн играет один раз");
+    }
+
+    #[test]
+    fn rumble_overlay_independent_of_action() {
+        // RB → ЛКМ (обычный маппинг) + вибрация поверх: оба эффекта.
+        let mut p = rumble_profile(crate::rumble::RumbleMode::WhileHeld, true);
+        p.layers[0].map.insert(
+            "RB".into(),
+            Action::MouseButton {
+                button: "BTN_LEFT".into(),
+            },
+        );
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let out = e.process(&state(Buttons::RB), 0);
+        assert!(
+            out.mouse_events
+                .iter()
+                .any(|m| m.button == "BTN_LEFT" && m.pressed),
+            "ЛКМ нажат"
+        );
+        assert_eq!(rumble_pulses(&out), 1, "вибрация поверх маппинга");
+    }
+
+    #[test]
+    fn rumble_set_profile_clears_players() {
+        let mut e = Engine::new(rumble_profile(crate::rumble::RumbleMode::Toggle, true));
+        let out = e.process(&state(Buttons::RB), 0);
+        assert_eq!(rumble_pulses(&out), 1);
+        // Смена профиля на пустой — привязки гасятся, вибрации нет.
+        let _ = e.set_profile(profile_with(BTreeMap::new()));
+        let out = e.process(&state(Buttons::empty()), 100);
+        assert!(out.rumble_events.is_empty());
     }
 
     #[test]
@@ -2761,6 +3052,7 @@ mod tests {
             )]),
             activators: Default::default(),
             activator_bindings: Vec::new(),
+            rumble: Default::default(),
         });
         p.layers.push(Layer {
             name: "deep".into(),
@@ -2772,6 +3064,7 @@ mod tests {
             )]),
             activators: Default::default(),
             activator_bindings: Vec::new(),
+            rumble: Default::default(),
         });
         assert!(p.validate().is_ok());
         let mut e = Engine::new(p);
@@ -3668,6 +3961,7 @@ mod tests {
             map: Default::default(),
             activators: Default::default(),
             activator_bindings: Vec::new(),
+            rumble: Default::default(),
         });
         p.analog.left_stick.zones = vec![crate::analog::AnalogZone {
             name: "walk".into(),
@@ -3796,12 +4090,14 @@ mod tests {
             map: aim,
             activators: Default::default(),
             activator_bindings: Vec::new(),
+            rumble: Default::default(),
         });
         p.layers.push(Layer {
             name: "deep".into(),
             map: deep,
             activators: Default::default(),
             activator_bindings: Vec::new(),
+            rumble: Default::default(),
         });
         assert!(p.validate().is_ok());
         let mut e = Engine::new(p);
@@ -3850,6 +4146,7 @@ mod tests {
             map: aim,
             activators: Default::default(),
             activator_bindings: Vec::new(),
+            rumble: Default::default(),
         });
         let mut e = Engine::new(p);
         let out = e.process(&state(Buttons::A), 0);
