@@ -1,6 +1,7 @@
 # Архитектура FlyStation
 
-Дата: 2026-12-13; обновлено после этапов A–C аудита 2026-12-13 (8 крейтов, 418 тестов).
+Дата: 2026-12-13; обновлено после этапов A–C аудита 2026-12-13 и работы по
+Vader 2 (вибро/конфиг, 2026-12-13/14) — 8 крейтов, 419 тестов.
 
 FlyStation — нативная Linux-альтернатива Flydigi Space Station + reWASD: демон читает
 физический геймпад, применяет профиль маппинга (кнопки → клавиши/мышь/другие кнопки,
@@ -289,14 +290,15 @@ Rumble, SetOutputMute, SetPollingRate, GetInputEvents, Export/ImportProfile.
 
 ## 7. Тесты, сборка, CI
 
-- 418 тестов: flydigi-proto 64 + 11 (proptest-fuzz парсеров, диапазон 0..=64 байт),
+- 419 тестов: flydigi-proto 64 + 11 (proptest-fuzz парсеров, диапазон 0..=64 байт),
   input-engine 132 + 1 (VirtualClock, property-тесты владельцев/зон; hot_path_alloc —
   счётчик аллокаций: 0 за 1000 кадров), flystation-ui 121 (update-тесты
   черновика/поллинга/захвата + импорт/экспорт профилей), flystationd 35
   (mock-устройство device_op, recovery-журнал, IPC slow-loris/peercred/лимиты),
   platform 25 (uinput loopback, FF-трекер, hotplug), flystation-ipc 16
   (клиент против mock-сервера: roundtrip/таймаут/обрыв/лимиты),
-  flystation-cli 4 + 8 (чистые функции; exit-коды/guard/запись на mock-сокете), vdev 1.
+  flystation-cli 4 + 9 (чистые функции; exit-коды/guard/запись на mock-сокете,
+  restore V1-блоба версии 0.1), vdev 1.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
 - CI (GitHub Actions): ubuntu + windows матрица (fmt/clippy/test), отдельные job
   `cargo audit` и `cargo deny`; экшены запинены по SHA, `permissions: contents: read`.

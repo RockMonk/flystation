@@ -10,7 +10,7 @@ Written in **Rust**, GUI on **iced**, designed with a future Windows port in min
 **[Русская версия / Russian version](./README.ru.md)**
 
 > ## ⚠️ Early alpha — v0.1.0-alpha
-> This is an **early alpha** release. The core is covered by **418 automated tests**
+> This is an **early alpha** release. The core is covered by **419 automated tests**
 > (unit, property-based, fuzzing, mock-IPC integration) and runs on real hardware,
 > but only some device paths have been hardware-verified (see the honest status
 > table below). Expect rough edges. Device-config writes always follow a
@@ -121,7 +121,7 @@ Rust toolchain is pinned in `rust-toolchain.toml` (1.98.1).
 
 ```bash
 cargo build --workspace
-cargo test --workspace            # 418 tests
+cargo test --workspace            # 419 tests
 cargo clippy --workspace --all-targets -- -D warnings
 
 cargo run -p flystationd          # daemon
