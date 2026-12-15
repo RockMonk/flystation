@@ -489,6 +489,57 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
             });
             Task::none()
         }
+        LayoutMessage::SetRumblePattern(pattern) => {
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) else {
+                    return;
+                };
+                match pattern {
+                    Some(name) => {
+                        let mode = layer
+                            .rumble
+                            .get(&selected)
+                            .map(|b| b.mode)
+                            .unwrap_or_default();
+                        layer.rumble.insert(
+                            selected.clone(),
+                            input_engine::rumble::RumbleBinding {
+                                pattern: name,
+                                mode,
+                            },
+                        );
+                    }
+                    None => {
+                        layer.rumble.remove(&selected);
+                    }
+                }
+            });
+            Task::none()
+        }
+        LayoutMessage::SetRumbleMode(mode) => {
+            let Some(selected) = state.layout_selected.clone() else {
+                return Task::none();
+            };
+            let layer_name = layout_layer_name(state);
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit(|profile| {
+                if let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) {
+                    if let Some(b) = layer.rumble.get_mut(&selected) {
+                        b.mode = mode;
+                    }
+                }
+            });
+            Task::none()
+        }
         LayoutMessage::NumberEditStarted(target) => start_number_edit(state, target),
         LayoutMessage::NumberTextChanged(text) => {
             change_number_text(state, text);
