@@ -7,6 +7,7 @@ use crate::analog::{
 use crate::combos::Combo;
 use crate::gyro::GyroSettings;
 use crate::layers::{Shortcut, SlotHotkey, MAX_LAYERS};
+use crate::rumble::{RumbleBinding, RumblePattern, MAX_RUMBLE_PATTERNS};
 use crate::stick_mouse::{MouseToStickSettings, StickToMouseSettings};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -183,6 +184,11 @@ pub struct Profile {
     /// Radial-меню по имени (Фаза 4b); Action::Radial ссылается на них.
     #[serde(default)]
     pub radial_menus: Vec<RadialMenu>,
+    /// Паттерны вибрации по имени; назначаются поверх маппингов кнопок
+    /// (`Layer.rumble`). Встроенные определения перекрывают глобальную
+    /// библиотеку по имени (переносимость профиля).
+    #[serde(default)]
+    pub rumble_patterns: Vec<RumblePattern>,
     /// Gyro→mouse/stick, flick stick и виртуальный gyro (Фаза 4).
     #[serde(default)]
     pub gyro: GyroSettings,
@@ -280,6 +286,11 @@ pub struct Layer {
     /// legacy-активатором из `activators` или без него).
     #[serde(default)]
     pub activator_bindings: Vec<ActivatorBinding>,
+    /// Вибрация поверх маппинга кнопки: кнопка → привязка паттерна.
+    /// Не требует действия в `map` (паттерн может быть единственным
+    /// эффектом кнопки); обычно добавляется к существующему действию.
+    #[serde(default)]
+    pub rumble: BTreeMap<String, RumbleBinding>,
 }
 
 /// Привязка «активатор → действие» для кнопки: срабатывание
@@ -632,6 +643,20 @@ impl Profile {
                 }
             }
         }
+        {
+            if self.rumble_patterns.len() > MAX_RUMBLE_PATTERNS {
+                return Err(format!(
+                    "паттернов вибрации не больше {MAX_RUMBLE_PATTERNS}"
+                ));
+            }
+            let mut pattern_names = std::collections::HashSet::new();
+            for pattern in &self.rumble_patterns {
+                pattern.validate()?;
+                if !pattern_names.insert(pattern.name.as_str()) {
+                    return Err(format!("паттерн вибрации повторяется: {}", pattern.name));
+                }
+            }
+        }
         if !self.gyro.is_valid() {
             return Err("невалидные настройки gyro".into());
         }
@@ -750,6 +775,24 @@ impl Profile {
                 }
                 self.validate_action(action)?;
             }
+            // Привязки вибрации: кнопка известна, паттерн существует.
+            // Действие в map не требуется (вибро может быть единственным
+            // эффектом кнопки).
+            for (src, binding) in &layer.rumble {
+                if crate::engine::parse_button(src).is_none() {
+                    return Err(format!("вибрация на неизвестной кнопке: {src}"));
+                }
+                if !self
+                    .rumble_patterns
+                    .iter()
+                    .any(|p| p.name == binding.pattern)
+                {
+                    return Err(format!(
+                        "вибрация {src}: паттерн не найден: {}",
+                        binding.pattern
+                    ));
+                }
+            }
         }
         // Дополнительные привязки активаторов: кнопка с действием в
         // map, вид не Start и не повторяет legacy-активатор или другую
@@ -856,11 +899,13 @@ mod tests {
                 map,
                 activators: Default::default(),
                 activator_bindings: Vec::new(),
+                rumble: Default::default(),
             }],
             shortcuts: Default::default(),
             slot_hotkeys: Default::default(),
             combos: Default::default(),
             radial_menus: Default::default(),
+            rumble_patterns: Default::default(),
             gyro: Default::default(),
             stick_to_mouse: Default::default(),
             mouse_to_stick: Default::default(),
@@ -972,6 +1017,7 @@ mod tests {
             map: Default::default(),
             activators: Default::default(),
             activator_bindings: Vec::new(),
+            rumble: Default::default(),
         });
         p.combos.push(Combo {
             name: "reload".into(),
@@ -1183,6 +1229,7 @@ mod tests {
             map: Default::default(),
             activators: Default::default(),
             activator_bindings: Vec::new(),
+            rumble: Default::default(),
         });
         p.layers[0].map.insert(
             "C".into(),

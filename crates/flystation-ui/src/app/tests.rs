@@ -827,6 +827,7 @@ fn zone_mapping_editor_all_button_modes() {
         map: Default::default(),
         activators: Default::default(),
         activator_bindings: Vec::new(),
+        rumble: Default::default(),
     });
     p.combos.push(Combo {
         name: "reload".into(),

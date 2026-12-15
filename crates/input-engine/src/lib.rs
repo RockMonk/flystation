@@ -17,4 +17,5 @@ pub mod analog;
 pub mod combos;
 pub mod gyro;
 pub mod layers;
+pub mod rumble;
 pub mod stick_mouse;
