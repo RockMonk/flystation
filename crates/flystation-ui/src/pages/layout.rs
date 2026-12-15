@@ -253,6 +253,84 @@ pub fn button_names_for_kind(kind: &str) -> Vec<String> {
         .collect()
 }
 
+/// Блок «Вибрация при нажатии» в инспекторе кнопки: паттерн поверх
+/// маппинга (не заменяет действие) + режим while_held/toggle. Пишет
+/// `Layer.rumble[button]`. Показывается только при наличии вибро у
+/// устройства; пустая библиотека — подсказка создать паттерн.
+pub fn rumble_overlay<'a>(
+    profile: &'a Profile,
+    selected: Option<&str>,
+    layer_name: &str,
+    library: &'a [input_engine::rumble::RumblePattern],
+    has_rumble: bool,
+) -> Element<'a, LayoutMessage> {
+    use input_engine::rumble::RumbleMode;
+    if !has_rumble {
+        return column![].into();
+    }
+    let Some(btn) = selected else {
+        return column![text("Вибрация при нажатии: выберите кнопку на схеме")
+            .size(12)
+            .style(theme::muted_style)]
+        .into();
+    };
+    let binding = profile
+        .layers
+        .iter()
+        .find(|l| l.name == layer_name)
+        .and_then(|l| l.rumble.get(btn));
+    let mut col = column![text("Вибрация при нажатии").size(14)].spacing(6);
+    if library.is_empty() {
+        col = col.push(
+            text("Создайте паттерн в разделе «Паттерны вибрации», затем назначьте его здесь")
+                .size(12)
+                .style(theme::muted_style),
+        );
+        return col.into();
+    }
+    let options: Vec<String> = library.iter().map(|p| p.name.clone()).collect();
+    let current = binding.map(|b| b.pattern.clone());
+    col = col.push(
+        row![
+            pick_list(options, current, |name| {
+                LayoutMessage::SetRumblePattern(Some(name))
+            })
+            .placeholder("нет вибрации")
+            .text_size(13),
+            button(text("Убрать").size(12))
+                .style(theme::secondary_style)
+                .padding([4, 10])
+                .on_press(LayoutMessage::SetRumblePattern(None)),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center),
+    );
+    if let Some(b) = binding {
+        col = col.push(
+            row![
+                button(text("Пока зажато").size(12))
+                    .style(theme::chip_style(b.mode == RumbleMode::WhileHeld))
+                    .padding([4, 10])
+                    .on_press(LayoutMessage::SetRumbleMode(RumbleMode::WhileHeld)),
+                button(text("Toggle").size(12))
+                    .style(theme::chip_style(b.mode == RumbleMode::Toggle))
+                    .padding([4, 10])
+                    .on_press(LayoutMessage::SetRumbleMode(RumbleMode::Toggle)),
+            ]
+            .spacing(6),
+        );
+        col = col.push(
+            text(
+                "«Пока зажато» — играть/циклить пока кнопка нажата, стоп по отпусканию; \
+                 Toggle — нажал старт, нажал ещё раз стоп.",
+            )
+            .size(11)
+            .style(theme::muted_style),
+        );
+    }
+    col.into()
+}
+
 #[derive(Debug, Clone)]
 pub enum LayoutMessage {
     SelectButton(String),
@@ -277,6 +355,10 @@ pub enum LayoutMessage {
     ApplyPreset(String),
     ClearBinding,
     ToggleAdvanced,
+    /// Вибрация поверх маппинга кнопки: выбор паттерна (None — убрать)
+    /// и режима (while_held / toggle).
+    SetRumblePattern(Option<String>),
+    SetRumbleMode(input_engine::rumble::RumbleMode),
     /// Комбо (одновременное нажатие): редактор целей.
     ChordTargetKindChanged(usize, ChordTargetKind),
     ChordTargetChanged(usize, String),

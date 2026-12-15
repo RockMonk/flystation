@@ -130,7 +130,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 state.motion_error = None;
                 tasks.push(motion_task(state, false));
             }
-            if panel == MappingPanel::RumblePatterns {
+            if matches!(panel, MappingPanel::RumblePatterns | MappingPanel::Button) {
                 tasks.push(rumble_lib_task(state, false));
             }
             Task::batch(tasks)

@@ -288,25 +288,45 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             recent: macro_recorder::recent_lines(&rec.events, rec.start_wall_ms, 8),
         });
     let inspector_body: Element<'_, Message> = match panel {
-        MappingPanel::Button => layout::button_inspector(
-            profile,
-            if (xinput || switch_pro)
+        MappingPanel::Button => {
+            let button_selected = if (xinput || switch_pro)
                 && matches!(
                     state.layout_selected.as_deref(),
                     Some("M1" | "M2" | "M3" | "M4" | "C" | "Z")
-                )
-            {
+                ) {
                 None
             } else {
                 state.layout_selected.as_deref()
-            },
-            &layer_name,
-            state.layout_key_capture,
-            state.advanced_open,
-            state.number_edit.as_ref(),
-            kind,
-        )
-        .map(Message::Layout),
+            };
+            // Вибро доступно у всех подключённых устройств/режимов.
+            let has_rumble = state
+                .status
+                .as_ref()
+                .map(|s| s.device_connected)
+                .unwrap_or(false);
+            column![
+                layout::button_inspector(
+                    profile,
+                    button_selected,
+                    &layer_name,
+                    state.layout_key_capture,
+                    state.advanced_open,
+                    state.number_edit.as_ref(),
+                    kind,
+                )
+                .map(Message::Layout),
+                layout::rumble_overlay(
+                    profile,
+                    button_selected,
+                    &layer_name,
+                    &state.rumble_lib,
+                    has_rumble,
+                )
+                .map(Message::Layout),
+            ]
+            .spacing(12)
+            .into()
+        }
         MappingPanel::Analog => analog::control_editor(
             profile,
             state.analog_control,

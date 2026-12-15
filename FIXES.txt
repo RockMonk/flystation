@@ -2096,3 +2096,9 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
   - data-слой: adapter trait + DaemonBackend + MockBackend (list/save/delete_rumble_patterns), ipc_client (IPC List/Save/Delete), задачи rumble_lib/save/delete_task; SetPanel(RumblePatterns) грузит библиотеку.
   - number_edit: RumblePatternStrength/Duration/Pause + submit_number_edit (клампы 255/10000/60000).
 Проверка: cargo test --workspace — 434 passed (+2 UI: мутации конструктора/клампы, number_edit паттернов); clippy/fmt чистые. Привязка к кнопкам через UI — этап 4 (инспектор раскладки).
+
+2026-12-15 — Паттерны вибрации: этап 4 (оверлей «Вибрация при нажатии» в инспекторе кнопки)
+  - pages/layout.rs: rumble_overlay — блок в инспекторе кнопки: pick_list паттернов библиотеки (+ «Убрать»), чипы режима «Пока зажато»/Toggle, подсказки; пишет Layer.rumble[button] поверх маппинга (действие не заменяется). Гейт по device_connected (вибро есть у всех устройств/режимов); пустая библиотека — подсказка создать паттерн.
+  - LayoutMessage::SetRumblePattern(Option<String>)/SetRumbleMode(RumbleMode); update_layout.rs — draft.edit layer.rumble insert/remove/set-mode (режим сохраняется при смене паттерна).
+  - view_mapping.rs: панель Button = инспектор + rumble_overlay; SetPanel(Button/RumblePatterns) грузит библиотеку (pick_list оверлея).
+Проверка: cargo test --workspace — 435 passed (+1 UI: привязка паттерна/режима/убрать в инспекторе); clippy/fmt чистые. Полный UI-цикл: создать паттерн → назначить на кнопку → Применить → вибрация. Этапы 5–6 (превью, docs+железо) — далее.

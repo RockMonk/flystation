@@ -501,6 +501,48 @@ fn curve_preset_and_point_drag_edit_draft() {
 }
 
 #[test]
+fn inspector_rumble_overlay_binds_pattern_and_mode() {
+    use input_engine::rumble::RumbleMode;
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        layout_selected: Some("RB".into()),
+        ..Default::default()
+    };
+    // Назначение паттерна поверх маппинга (режим по умолчанию while_held).
+    let _ = update(
+        &mut state,
+        Message::Layout(LayoutMessage::SetRumblePattern(Some("recoil".into()))),
+    );
+    {
+        let p = state.draft.as_ref().unwrap().current();
+        let b = p.layers[0].rumble.get("RB").expect("привязка создана");
+        assert_eq!(b.pattern, "recoil");
+        assert_eq!(b.mode, RumbleMode::WhileHeld);
+    }
+    // Переключение режима.
+    let _ = update(
+        &mut state,
+        Message::Layout(LayoutMessage::SetRumbleMode(RumbleMode::Toggle)),
+    );
+    assert_eq!(
+        state.draft.as_ref().unwrap().current().layers[0]
+            .rumble
+            .get("RB")
+            .unwrap()
+            .mode,
+        RumbleMode::Toggle
+    );
+    // Убрать вибрацию.
+    let _ = update(
+        &mut state,
+        Message::Layout(LayoutMessage::SetRumblePattern(None)),
+    );
+    assert!(!state.draft.as_ref().unwrap().current().layers[0]
+        .rumble
+        .contains_key("RB"));
+}
+
+#[test]
 fn rumble_patterns_editor_mutates_and_clamps() {
     use input_engine::rumble::{RumblePattern, RumbleStep};
     let mut state = FlyStation::default();
