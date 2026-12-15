@@ -6,6 +6,7 @@
 
 use input_engine::gyro::GyroSettings;
 use input_engine::profile::Profile;
+use input_engine::rumble::RumblePattern;
 use input_engine::stick_mouse::{MouseToStickSettings, StickToMouseSettings};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -196,6 +197,16 @@ pub enum Request {
     SetPollingRate {
         hz: u16,
     },
+    /// Глобальная библиотека паттернов вибрации: вернуть список.
+    ListRumblePatterns,
+    /// Сохранить/обновить паттерн в глобальной библиотеке (upsert по имени).
+    SaveRumblePattern {
+        pattern: RumblePattern,
+    },
+    /// Удалить паттерн из глобальной библиотеки по имени.
+    DeleteRumblePattern {
+        name: String,
+    },
 }
 
 /// Настройки движения активного профиля: gyro, stick→mouse и mouse→stick.
@@ -366,6 +377,9 @@ pub struct Response {
     /// Сырой config-блоб устройства (GetDeviceBlob, этап 2 аудита).
     #[serde(default)]
     pub device_blob: Option<Vec<u8>>,
+    /// Глобальная библиотека паттернов вибрации (ListRumblePatterns).
+    #[serde(default)]
+    pub rumble_patterns: Option<Vec<RumblePattern>>,
 }
 
 impl Response {
@@ -385,6 +399,7 @@ impl Response {
             device_summary: None,
             input_events: None,
             device_blob: None,
+            rumble_patterns: None,
         }
     }
 
@@ -404,6 +419,7 @@ impl Response {
             device_summary: None,
             input_events: None,
             device_blob: None,
+            rumble_patterns: None,
         }
     }
 
@@ -423,6 +439,7 @@ impl Response {
             device_summary: None,
             input_events: None,
             device_blob: None,
+            rumble_patterns: None,
         }
     }
 
@@ -442,6 +459,27 @@ impl Response {
             device_summary: None,
             input_events: None,
             device_blob: None,
+            rumble_patterns: None,
+        }
+    }
+
+    pub fn rumble_patterns(patterns: Vec<RumblePattern>) -> Self {
+        Self {
+            ok: true,
+            error: None,
+            status: None,
+            device_info: None,
+            profiles: None,
+            profile_summaries: None,
+            profile_name: None,
+            motion_settings: None,
+            profile_toml: None,
+            live_state: None,
+            led_summary: None,
+            device_summary: None,
+            input_events: None,
+            device_blob: None,
+            rumble_patterns: Some(patterns),
         }
     }
 
@@ -461,6 +499,7 @@ impl Response {
             device_summary: None,
             input_events: None,
             device_blob: None,
+            rumble_patterns: None,
         }
     }
 
@@ -480,6 +519,7 @@ impl Response {
             device_summary: None,
             input_events: None,
             device_blob: None,
+            rumble_patterns: None,
         }
     }
 
@@ -499,6 +539,7 @@ impl Response {
             device_summary: None,
             input_events: None,
             device_blob: None,
+            rumble_patterns: None,
         }
     }
 
@@ -518,6 +559,7 @@ impl Response {
             device_summary: None,
             input_events: None,
             device_blob: None,
+            rumble_patterns: None,
         }
     }
 
@@ -537,6 +579,7 @@ impl Response {
             device_summary: None,
             input_events: None,
             device_blob: None,
+            rumble_patterns: None,
         }
     }
 
@@ -556,6 +599,7 @@ impl Response {
             device_summary: Some(summary),
             input_events: None,
             device_blob: None,
+            rumble_patterns: None,
         }
     }
 
@@ -589,6 +633,7 @@ impl Response {
             device_summary: None,
             input_events: None,
             device_blob: None,
+            rumble_patterns: None,
         }
     }
 
@@ -608,6 +653,7 @@ impl Response {
             device_summary: None,
             input_events: None,
             device_blob: None,
+            rumble_patterns: None,
         }
     }
 }

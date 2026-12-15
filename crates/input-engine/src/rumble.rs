@@ -152,6 +152,51 @@ pub struct RumbleBinding {
     pub mode: RumbleMode,
 }
 
+/// Глобальная библиотека паттернов (персистентность демона, обмен с UI).
+/// TOML-файл `~/.config/flystation/rumble-patterns.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RumblePatternLibrary {
+    #[serde(default)]
+    pub patterns: Vec<RumblePattern>,
+}
+
+impl RumblePatternLibrary {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.patterns.len() > MAX_RUMBLE_PATTERNS {
+            return Err(format!("паттернов не больше {MAX_RUMBLE_PATTERNS}"));
+        }
+        let mut names = std::collections::HashSet::new();
+        for p in &self.patterns {
+            p.validate()?;
+            if !names.insert(p.name.as_str()) {
+                return Err(format!("паттерн повторяется: {}", p.name));
+            }
+        }
+        Ok(())
+    }
+
+    /// Upsert по имени: заменяет существующий или добавляет новый.
+    pub fn upsert(&mut self, pattern: RumblePattern) {
+        if let Some(slot) = self.patterns.iter_mut().find(|p| p.name == pattern.name) {
+            *slot = pattern;
+        } else {
+            self.patterns.push(pattern);
+        }
+    }
+
+    /// Удаляет паттерн по имени; возвращает true, если он был.
+    pub fn remove(&mut self, name: &str) -> bool {
+        let before = self.patterns.len();
+        self.patterns.retain(|p| p.name != name);
+        self.patterns.len() != before
+    }
+
+    pub fn get(&self, name: &str) -> Option<&RumblePattern> {
+        self.patterns.iter().find(|p| p.name == name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,5 +296,38 @@ mod tests {
         let mut once = recoil();
         once.looped = false;
         assert_eq!(once.to_combo().repeat, 1);
+    }
+
+    #[test]
+    fn library_upsert_remove_get_validate() {
+        let mut lib = RumblePatternLibrary::default();
+        assert!(lib.validate().is_ok());
+        lib.upsert(recoil());
+        assert_eq!(lib.patterns.len(), 1);
+        assert!(lib.get("recoil").is_some());
+        // upsert по имени заменяет, не дублирует.
+        let mut edited = recoil();
+        edited.looped = false;
+        lib.upsert(edited);
+        assert_eq!(lib.patterns.len(), 1);
+        assert!(!lib.get("recoil").unwrap().looped);
+        assert!(lib.remove("recoil"));
+        assert!(!lib.remove("recoil"));
+        assert!(lib.get("recoil").is_none());
+        // дубли имён запрещены.
+        lib.upsert(recoil());
+        lib.patterns.push(recoil());
+        assert!(lib.validate().is_err());
+    }
+
+    #[test]
+    fn library_serde_roundtrip() {
+        let mut lib = RumblePatternLibrary::default();
+        lib.upsert(recoil());
+        let toml = toml::to_string(&lib).unwrap();
+        let back: RumblePatternLibrary = toml::from_str(&toml).unwrap();
+        assert_eq!(lib, back);
+        let empty: RumblePatternLibrary = toml::from_str("").unwrap();
+        assert!(empty.patterns.is_empty());
     }
 }
