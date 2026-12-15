@@ -344,6 +344,9 @@ fn run_session_inner(
     // Метрики латентности: report ts (hidraw read) → pad.send выполнен.
     // Раз в секунду: p50/p95/max, частота, максимальный размер батча.
     const METRICS_INTERVAL: Duration = Duration::from_secs(1);
+    // Моторы V1 (Vader 2/2P) авто-останавливаются: активную вибрацию
+    // освежаем каждые 50 мс, как Switch (см. rumble_refresh_due).
+    const RUMBLE_REFRESH: Duration = Duration::from_millis(50);
     // LiveState для UI собирается с частотой монитора (~30 Гц), а не
     // каждый кадр: имена кнопок/слой — строковые аллокации, ни к чему
     // делать их на 1000 Гц (аудит P2).
@@ -374,6 +377,10 @@ fn run_session_inner(
     // Единый арбитр вибрации: FF/IPC/комбо микшируются, стоп одного
     // источника не гасит остальные (аудит P1).
     let mut mixer = platform::RumbleMixer::default();
+    // Освежение rumble V1: последняя отправленная команда (l, r, lt, rt)
+    // и время отправки — для периодической переотправки активной вибрации.
+    let mut current_rumble: (u8, u8, u8, u8) = (0, 0, 0, 0);
+    let mut last_rumble_sent = Instant::now();
     // Операция с конфигом устройства — пошаговая машина состояний:
     // ввод продолжает идти между пакетами конфига (аудит P3).
     let mut device_op: Option<device_op::DeviceOpRunner> = None;
@@ -712,7 +719,8 @@ fn run_session_inner(
             mixer.set_ff(cmd);
         }
         mixer.set_level(engine.profile().rumble_level);
-        if let Some(cmd) = mixer.poll(Instant::now()) {
+        let rumble_now = Instant::now();
+        if let Some(cmd) = mixer.poll(rumble_now) {
             // У Apex 4 / Vader 3 Pro моторов триггеров нет: байты LT/RT
             // V1-команды для них не отправляем (нули вместо значений).
             let (lt, rt) = if v1_model.has_trigger_rumble() {
@@ -724,6 +732,7 @@ fn run_session_inner(
                 (0, 0)
             };
             let (l, r) = ((cmd.left >> 8) as u8, (cmd.right >> 8) as u8);
+            current_rumble = (l, r, lt, rt);
             tracing::debug!(
                 left = l,
                 right = r,
@@ -733,6 +742,14 @@ fn run_session_inner(
                 "rumble → устройство (V1)"
             );
             hid.write(&flydigi_proto::v1::rumble_packet(l, r, lt, rt))?;
+            last_rumble_sent = rumble_now;
+        } else if rumble_refresh_due(current_rumble, last_rumble_sent, rumble_now, RUMBLE_REFRESH) {
+            // Моторы Vader 2/2P авто-останавливаются: пока вибрация активна,
+            // освежаем команду каждые RUMBLE_REFRESH, иначе она обрывается
+            // коротким импульсом при любой силе/длительности (железо 2026-12-15).
+            let (l, r, lt, rt) = current_rumble;
+            hid.write(&flydigi_proto::v1::rumble_packet(l, r, lt, rt))?;
+            last_rumble_sent = rumble_now;
         }
         if last_metrics.elapsed() >= METRICS_INTERVAL {
             last_metrics = Instant::now();
@@ -1763,6 +1780,23 @@ fn info_retry_due(last_request: Instant, now: Instant, received: bool) -> bool {
     !received && now.duration_since(last_request) >= INFO_RETRY_INTERVAL
 }
 
+/// Пора ли освежить активную вибрацию V1. Моторы Vader 2/2 Pro
+/// авто-останавливаются: ненулевую команду нужно переотправлять не реже
+/// интервала, иначе вибрация обрывается коротким импульсом при любой
+/// силе/длительности. Подтверждено на железе 2026-12-15: одиночный пакет
+/// 0x0F даёт короткий слабый импульс, освежение ~50 мс — непрерывную
+/// сильную вибрацию (формат 6/12 байт не важен). V4P устойчив и без
+/// освежения — повторная отправка того же значения ему не вредит.
+#[cfg(target_os = "linux")]
+fn rumble_refresh_due(
+    current: (u8, u8, u8, u8),
+    last_sent: Instant,
+    now: Instant,
+    interval: Duration,
+) -> bool {
+    current != (0, 0, 0, 0) && now.saturating_duration_since(last_sent) >= interval
+}
+
 /// Применить ответ device info: уточнить модель V1 и опубликовать
 /// DeviceInfo для IPC-клиентов. Вызывается независимо от наличия
 /// input-репорта в том же батче (аудит 2026-12-13, P1-1).
@@ -1798,6 +1832,44 @@ fn apply_info_response(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    /// Регрессия (2026-12-15): моторы Vader 2/2P авто-останавливаются —
+    /// активную вибрацию нужно освежать, иначе короткий слабый импульс при
+    /// любой силе/длительности. Предикат: активна и прошёл интервал.
+    #[test]
+    fn v1_rumble_refresh_sustains_active_only() {
+        let t0 = Instant::now();
+        let interval = Duration::from_millis(50);
+        let active = (200u8, 120u8, 0u8, 0u8);
+        // Сразу после отправки и до интервала — не освежаем.
+        assert!(!rumble_refresh_due(active, t0, t0, interval));
+        assert!(!rumble_refresh_due(
+            active,
+            t0,
+            t0 + Duration::from_millis(49),
+            interval
+        ));
+        // Интервал прошёл — освежаем (и при большем промежутке).
+        assert!(rumble_refresh_due(
+            active,
+            t0,
+            t0 + Duration::from_millis(50),
+            interval
+        ));
+        assert!(rumble_refresh_due(
+            active,
+            t0,
+            t0 + Duration::from_millis(200),
+            interval
+        ));
+        // Стоп-команда не освежается никогда.
+        assert!(!rumble_refresh_due(
+            (0, 0, 0, 0),
+            t0,
+            t0 + Duration::from_secs(5),
+            interval
+        ));
+    }
 
     /// Батч прореженного чтения: input-репорт и info-ответ приходят вместе.
     /// Классификация выбирает оба, а применение info не зависит от input
