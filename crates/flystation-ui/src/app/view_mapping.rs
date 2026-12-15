@@ -261,6 +261,7 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         MappingPanel::Combos => MappingPanel::Combos,
         MappingPanel::Radial => MappingPanel::Radial,
         MappingPanel::Rumble => MappingPanel::Rumble,
+        MappingPanel::RumblePatterns => MappingPanel::RumblePatterns,
         MappingPanel::Bindings => MappingPanel::Bindings,
         MappingPanel::Tester => MappingPanel::Tester,
     };
@@ -377,6 +378,18 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             number_edit: state.number_edit.as_ref(),
         })
         .map(Message::Rumble),
+        MappingPanel::RumblePatterns => {
+            rumble_patterns::view(rumble_patterns::RumblePatternsViewState {
+                library: &state.rumble_lib,
+                selected: state.rumble_sel,
+                edit: state.rumble_edit.as_ref(),
+                advanced: state.rumble_advanced,
+                error: state.rumble_lib_error.as_deref(),
+                has_trigger_rumble: capabilities(state).has_trigger_rumble,
+                number_edit: state.number_edit.as_ref(),
+            })
+            .map(Message::RumblePatterns)
+        }
         MappingPanel::Bindings => {
             let caps = capabilities(state);
             layout::bindings_list(

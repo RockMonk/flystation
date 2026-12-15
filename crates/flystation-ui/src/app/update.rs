@@ -130,6 +130,9 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 state.motion_error = None;
                 tasks.push(motion_task(state, false));
             }
+            if panel == MappingPanel::RumblePatterns {
+                tasks.push(rumble_lib_task(state, false));
+            }
             Task::batch(tasks)
         }
         Message::ToggleGyroAdvanced => {
@@ -687,6 +690,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         Message::Combos(msg) => update_combos(state, msg),
         Message::Radial(msg) => update_radial(state, msg),
         Message::Rumble(msg) => update_rumble(state, msg),
+        Message::RumblePatterns(msg) => update_rumble_patterns(state, msg),
         Message::Settings(msg) => update_settings(state, msg),
         Message::AppSettingsLoaded(settings) => {
             state.app_settings = settings;
@@ -772,6 +776,9 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 Task::none()
             }
         },
+        Message::RumbleLibLoaded(result) => rumble_lib_loaded(state, result),
+        Message::RumblePatternSaved(result) => rumble_pattern_saved(state, result),
+        Message::RumblePatternDeleted(result) => rumble_pattern_deleted(state, result),
         Message::NamedProfileForApply(result) => match result {
             Ok((_name, toml)) => apply_profile_task(&state.backend, toml),
             Err(e) => {

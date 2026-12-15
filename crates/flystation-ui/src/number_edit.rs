@@ -49,6 +49,10 @@ pub enum NumberTarget {
     RumbleRightTrigger,
     RumbleDuration,
     RumbleLevel,
+    /// Паттерны вибрации: сила шага (общая), длительность, пауза.
+    RumblePatternStrength(usize),
+    RumblePatternDuration(usize),
+    RumblePatternPause(usize),
 }
 
 /// Буфер ручного ввода (пустой до первого символа).
@@ -101,6 +105,9 @@ pub fn input_id(target: &NumberTarget) -> text_input::Id {
         NumberTarget::RumbleRightTrigger => "num-rumble-rt".to_string(),
         NumberTarget::RumbleDuration => "num-rumble-duration".to_string(),
         NumberTarget::RumbleLevel => "num-rumble-level".to_string(),
+        NumberTarget::RumblePatternStrength(i) => format!("num-rp-strength-{i}"),
+        NumberTarget::RumblePatternDuration(i) => format!("num-rp-duration-{i}"),
+        NumberTarget::RumblePatternPause(i) => format!("num-rp-pause-{i}"),
     };
     text_input::Id::new(key)
 }

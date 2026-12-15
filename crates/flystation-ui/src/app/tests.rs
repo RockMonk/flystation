@@ -501,6 +501,134 @@ fn curve_preset_and_point_drag_edit_draft() {
 }
 
 #[test]
+fn rumble_patterns_editor_mutates_and_clamps() {
+    use input_engine::rumble::{RumblePattern, RumbleStep};
+    let mut state = FlyStation::default();
+    // Add создаёт редактируемый паттерн с одним шагом вибрации.
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::Add),
+    );
+    assert_eq!(state.rumble_edit.as_ref().unwrap().steps.len(), 1);
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::AddPauseStep),
+    );
+    assert_eq!(state.rumble_edit.as_ref().unwrap().steps.len(), 2);
+    // Сила: оба мотора одинаково, кламп 255.
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::StrengthChanged(0, 300.0)),
+    );
+    match &state.rumble_edit.as_ref().unwrap().steps[0] {
+        RumbleStep::Rumble { left, right, .. } => {
+            assert_eq!(*left, 255);
+            assert_eq!(*right, 255);
+        }
+        _ => panic!("ожидался шаг вибрации"),
+    }
+    // Длительность клампится 10000.
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::DurationChanged(0, 50000.0)),
+    );
+    match &state.rumble_edit.as_ref().unwrap().steps[0] {
+        RumbleStep::Rumble { duration_ms, .. } => assert_eq!(*duration_ms, 10_000),
+        _ => panic!(),
+    }
+    // Loop, reorder, delete.
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::LoopChanged(true)),
+    );
+    assert!(state.rumble_edit.as_ref().unwrap().looped);
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::MoveStepDown(0)),
+    );
+    assert!(matches!(
+        state.rumble_edit.as_ref().unwrap().steps[0],
+        RumbleStep::Pause { .. }
+    ));
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::DeleteStep(0)),
+    );
+    assert_eq!(state.rumble_edit.as_ref().unwrap().steps.len(), 1);
+    // Select копирует паттерн из библиотеки.
+    state.rumble_lib = vec![RumblePattern {
+        name: "lib".into(),
+        steps: vec![RumbleStep::Pause { ms: 5 }],
+        looped: false,
+    }];
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::Select(0)),
+    );
+    assert_eq!(state.rumble_sel, Some(0));
+    assert_eq!(state.rumble_edit.as_ref().unwrap().name, "lib");
+    // ToggleAdvanced переключает per-motor режим.
+    let adv = state.rumble_advanced;
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::ToggleAdvanced),
+    );
+    assert_ne!(state.rumble_advanced, adv);
+}
+
+#[test]
+fn rumble_patterns_number_edit_clamps() {
+    use input_engine::rumble::RumbleStep;
+    let mut state = FlyStation::default();
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::Add),
+    );
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::AddPauseStep),
+    );
+    // Сила: ручной ввод клампится 255.
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::NumberEditStarted(
+            NumberTarget::RumblePatternStrength(0),
+        )),
+    );
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::NumberTextChanged("999".into())),
+    );
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::NumberSubmitted),
+    );
+    match &state.rumble_edit.as_ref().unwrap().steps[0] {
+        RumbleStep::Rumble { left, .. } => assert_eq!(*left, 255),
+        _ => panic!(),
+    }
+    // Пауза: ручной ввод клампится 60000 (шаг 1).
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::NumberEditStarted(
+            NumberTarget::RumblePatternPause(1),
+        )),
+    );
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::NumberTextChanged("90000".into())),
+    );
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::NumberSubmitted),
+    );
+    match &state.rumble_edit.as_ref().unwrap().steps[1] {
+        RumbleStep::Pause { ms } => assert_eq!(*ms, 60_000),
+        _ => panic!(),
+    }
+}
+
+#[test]
 fn number_edit_applies_and_clamps_to_engine_limits() {
     use input_engine::combos::ComboStep;
     let mut state = FlyStation {

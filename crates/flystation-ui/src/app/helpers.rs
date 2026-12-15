@@ -49,6 +49,7 @@ pub fn nav_sections(state: &FlyStation) -> Vec<NavSection> {
     v.extend([
         NavSection::Macros,
         NavSection::Rumble,
+        NavSection::RumblePatterns,
         NavSection::Light,
         NavSection::Profiles,
         NavSection::Tester,
@@ -83,6 +84,9 @@ pub fn section_is_active(state: &FlyStation, section: NavSection) -> bool {
         }
         NavSection::Rumble => {
             state.page == Page::Mapping && state.mapping_panel == MappingPanel::Rumble
+        }
+        NavSection::RumblePatterns => {
+            state.page == Page::Mapping && state.mapping_panel == MappingPanel::RumblePatterns
         }
         NavSection::Tester => {
             state.page == Page::Mapping && state.mapping_panel == MappingPanel::Tester
@@ -120,6 +124,7 @@ pub fn activate_nav_section(state: &mut FlyStation, section: NavSection) -> Task
         NavSection::Gyro => go_panel(state, MappingPanel::Gyro),
         NavSection::Macros => go_panel(state, MappingPanel::Combos),
         NavSection::Rumble => go_panel(state, MappingPanel::Rumble),
+        NavSection::RumblePatterns => go_panel(state, MappingPanel::RumblePatterns),
         NavSection::Light => update(state, Message::Navigate(Page::Device)),
         NavSection::Tester => go_panel(state, MappingPanel::Tester),
         NavSection::Settings => update(state, Message::Navigate(Page::Settings)),
@@ -136,6 +141,7 @@ pub(crate) fn run_palette_action(state: &mut FlyStation, action: PaletteAction) 
         PaletteAction::GoGyro => activate_nav_section(state, NavSection::Gyro),
         PaletteAction::GoMacros => activate_nav_section(state, NavSection::Macros),
         PaletteAction::GoRumble => activate_nav_section(state, NavSection::Rumble),
+        PaletteAction::GoRumblePatterns => activate_nav_section(state, NavSection::RumblePatterns),
         PaletteAction::GoLight => activate_nav_section(state, NavSection::Light),
         PaletteAction::GoProfiles => activate_nav_section(state, NavSection::Profiles),
         PaletteAction::GoSettings => activate_nav_section(state, NavSection::Settings),
@@ -498,6 +504,33 @@ pub(crate) fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
                 state,
                 RumbleMessage::LevelChanged(value.clamp(0.0, 100.0) as f32),
             );
+        }
+        NumberTarget::RumblePatternStrength(j) => {
+            if let Some(p) = &mut state.rumble_edit {
+                if let Some(input_engine::rumble::RumbleStep::Rumble { left, right, .. }) =
+                    p.steps.get_mut(j)
+                {
+                    let v = value.clamp(0.0, 255.0) as u8;
+                    *left = v;
+                    *right = v;
+                }
+            }
+        }
+        NumberTarget::RumblePatternDuration(j) => {
+            if let Some(p) = &mut state.rumble_edit {
+                if let Some(input_engine::rumble::RumbleStep::Rumble { duration_ms, .. }) =
+                    p.steps.get_mut(j)
+                {
+                    *duration_ms = value.clamp(1.0, 10_000.0) as u64;
+                }
+            }
+        }
+        NumberTarget::RumblePatternPause(j) => {
+            if let Some(p) = &mut state.rumble_edit {
+                if let Some(input_engine::rumble::RumbleStep::Pause { ms }) = p.steps.get_mut(j) {
+                    *ms = value.clamp(0.0, 60_000.0) as u64;
+                }
+            }
         }
         NumberTarget::LedBrightness => {
             return update_device(

@@ -290,6 +290,49 @@ pub async fn delete_profile(name: String) -> Result<(), String> {
     }
 }
 
+/// Глобальная библиотека паттернов вибрации (фича rumble patterns).
+pub async fn list_rumble_patterns() -> Result<Vec<input_engine::rumble::RumblePattern>, String> {
+    match req(Request::ListRumblePatterns, Duration::from_millis(500)).await {
+        Ok(resp) if resp.ok => Ok(resp.rumble_patterns.unwrap_or_default()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn save_rumble_pattern(
+    pattern: input_engine::rumble::RumblePattern,
+) -> Result<(), String> {
+    match req(
+        Request::SaveRumblePattern { pattern },
+        Duration::from_secs(2),
+    )
+    .await
+    {
+        Ok(resp) if resp.ok => Ok(()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис отклонил паттерн".into())),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn delete_rumble_pattern(name: String) -> Result<(), String> {
+    match req(
+        Request::DeleteRumblePattern { name },
+        Duration::from_secs(2),
+    )
+    .await
+    {
+        Ok(resp) if resp.ok => Ok(()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис отклонил удаление".into())),
+        Err(e) => Err(e),
+    }
+}
+
 /// LED-конфиг устройства: демон ставит чтение в очередь сессии,
 /// поэтому при первом вызове может прийти ошибка «читается» —
 /// вызывающий код повторяет запрос через секунду.

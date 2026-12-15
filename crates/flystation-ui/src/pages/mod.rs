@@ -7,4 +7,5 @@ pub mod overview;
 pub mod profiles;
 pub mod radial;
 pub mod rumble;
+pub mod rumble_patterns;
 pub mod settings;

@@ -28,6 +28,7 @@ use crate::pages::overview;
 use crate::pages::profiles::{self, ProfilesMessage};
 use crate::pages::radial::{self, RadialMessage};
 use crate::pages::rumble::{self, RumbleMessage};
+use crate::pages::rumble_patterns::{self, RumblePatternsMessage};
 use crate::pages::settings::{self as settings_page, AppSettings, SettingsMessage};
 use crate::service;
 use crate::theme;
@@ -97,6 +98,8 @@ pub enum MappingPanel {
     Combos,
     Radial,
     Rumble,
+    /// Паттерны вибрации: глобальная библиотека + конструктор шагов.
+    RumblePatterns,
     Bindings,
     /// Тестер ввода: raw-значения из LiveState + запись CSV.
     Tester,
@@ -168,6 +171,14 @@ pub struct FlyStation {
     rumble_left_trigger: f32,
     rumble_right_trigger: f32,
     rumble_duration_ms: f32,
+    /// Панель «Паттерны вибрации»: глобальная библиотека (из демона),
+    /// выбранный индекс и локальная редактируемая копия паттерна.
+    rumble_lib: Vec<input_engine::rumble::RumblePattern>,
+    rumble_lib_error: Option<String>,
+    rumble_lib_in_flight: bool,
+    rumble_sel: Option<usize>,
+    rumble_edit: Option<input_engine::rumble::RumblePattern>,
+    rumble_advanced: bool,
     number_edit: Option<NumberEdit>,
     service_installed: bool,
     service_busy: bool,
@@ -280,6 +291,12 @@ impl Default for FlyStation {
             rumble_left_trigger: 0.0,
             rumble_right_trigger: 0.0,
             rumble_duration_ms: 500.0,
+            rumble_lib: Vec::new(),
+            rumble_lib_error: None,
+            rumble_lib_in_flight: false,
+            rumble_sel: None,
+            rumble_edit: None,
+            rumble_advanced: false,
             number_edit: None,
             service_installed: false,
             service_busy: false,
@@ -375,6 +392,7 @@ pub enum Message {
     Combos(CombosMessage),
     Radial(RadialMessage),
     Rumble(RumbleMessage),
+    RumblePatterns(RumblePatternsMessage),
     Settings(SettingsMessage),
     AppSettingsLoaded(AppSettings),
     AppSettingsSaved(Result<(), String>),
@@ -383,6 +401,9 @@ pub enum Message {
     DeviceConfigLoaded(u64, Result<String, String>),
     LedWriteDone(Result<(), String>),
     RumbleTestDone(Result<(), String>),
+    RumbleLibLoaded(Result<Vec<input_engine::rumble::RumblePattern>, String>),
+    RumblePatternSaved(Result<(), String>),
+    RumblePatternDeleted(Result<(), String>),
     DaemonStarted(Result<bool, String>),
     MacroRecordTick,
     MacroEventsLoaded(u64, Result<Vec<InputEvent>, String>),
@@ -423,6 +444,7 @@ pub enum PaletteAction {
     GoGyro,
     GoMacros,
     GoRumble,
+    GoRumblePatterns,
     GoLight,
     GoProfiles,
     GoSettings,
@@ -454,6 +476,7 @@ mod update_motion;
 mod update_profiles;
 mod update_radial;
 mod update_rumble;
+mod update_rumble_patterns;
 mod update_settings;
 mod view_chrome;
 mod view_mapping;
@@ -473,6 +496,7 @@ pub(crate) use update_motion::*;
 pub(crate) use update_profiles::*;
 pub(crate) use update_radial::*;
 pub(crate) use update_rumble::*;
+pub(crate) use update_rumble_patterns::*;
 pub(crate) use update_settings::*;
 pub(crate) use view_chrome::*;
 pub(crate) use view_mapping::*;
@@ -491,6 +515,7 @@ pub enum NavSection {
     Gyro,
     Macros,
     Rumble,
+    RumblePatterns,
     Light,
     Profiles,
     Tester,
