@@ -467,16 +467,42 @@ cargo run -p flystation-ui   # окно iced
 RUST_LOG=flydigi_proto=trace cargo run -p flystation-cli -- info
 ```
 
-## 8. Ближайшие шаги
+## 8. Ближайшие шаги (обновлено 2026-12-15, аудит HEAD 859a16c)
 
-1. **Фаза 7 (следующая):** PKGBUILD/AUR, systemd user service, udev/environment.d,
-   руководство по профилям и troubleshooting, fuzz парсера, релиз **v0.1 Linux**.
-2. **6b (по запросу):** per-app автопрофили и tray-иконка.
-3. **4b:** radial menu — выполнено 2026-12-09 (см. раздел фазы 4b).
-4. **Фаза 8:** сначала 8a — общий evdev-backend и Sony DS4/DualSense
-   (`docs/DEVICE_SUPPORT_RESEARCH.md`); затем другие геймпады Flydigi
-   (Vader 3 Pro, Apex 3/4, Direwolf; затем V2 — Apex 5/6, Vader 5 Pro).
-5. **Фаза 9:** порт на Windows (ViGEmBus/HidHide/SendInput, named pipes), релиз v0.2.
+Аудит 2026-12-13 (этапы A–D) закрыт: P1/P2/P3 исправлены, `app.rs` разбит на
+`app/*`, retention/backoff/recovery-модель, тесты CLI/IPC, релицензия MIT,
+публикация github.com/RockMonk/flystation, тег **v0.1.0-alpha** + AppImage.
+419 тестов, clippy/fmt чистые, CI (ubuntu+windows+audit+deny) зелёный.
+
+1. **Фронтир — живой тест вибро Vader 2 (за владельцем).** Корень слабого вибро
+   найден: лимиты моторов в конфиге устройства (max 24/26 ≈ 10%). Патч max→255
+   записан и подтверждён read-back + независимым dump (байт-в-байт). Осталось
+   подтвердить силу/длительность вибрации в игре/тесте. **До подтверждения
+   AppImage не пересобирается.**
+2. **Ре-релиз (после п.1).** Тег v0.1.0-alpha = `74684d8`; 7 коммитов после него
+   (CI loopback-фиксы + V2 rumble/config_writable/restore-validation) в
+   опубликованный AppImage не вошли. Пересобрать AppImage, поднять тег
+   (v0.1.1-alpha или v0.1.0-alpha.2), обновить Release.
+3. **Фаза 7, остаток.** PKGBUILD/AUR — **разблокирован** (апстрим теперь есть:
+   RockMonk/flystation); systemd user service и udev/environment.d уже в
+   `contrib/` + установка из UI. Живые тесты hotplug/сна на железе.
+4. **Живые проверки за владельцем (подъём статусов выше experimental).**
+   Native-режим: установка помощника (`sudo install … contrib/helper + sudoers`,
+   группа `flystation`) + bind/unbind на железе; Vader 2 LED на 125/250/500 Гц;
+   Apex 4 / Vader 3 Pro / Sony DS4/DualSense — ждут тестеров (железа нет).
+   Streamlined LED на V2 и калибровка масштаба gyro V2 (2.0 °/с/LSB — оценка).
+5. **Фаза 6b (по запросу):** per-app автопрофили (foreground-app трекинг) и tray.
+6. **Фаза 8:** 8BitDo/GameSir XInput-автоопределение; V2-поколение Flydigi
+   (Apex 5/6, Vader 5 Pro — другой протокол, нужно живое устройство);
+   библиотека community-профилей, оверлей-прицел. Виртуальные DS4/Switch/
+   DualSense через uhid — селектор выхода в UI (частично есть switch-pro).
+7. **Фаза 9:** порт на Windows (ViGEmBus/SendInput/HidHide, named pipes,
+   installer), релиз v0.2. PAL-заглушка уже компилируется на Windows.
+
+**Мелкие долги (не блокируют):** V1-парсер не моделирует лимиты моторов
+(145..154 в `macro_tail`) — редактирование через UI/CLI недоступно, фикс был
+raw-патчем; CLI `led steady/streamlined` для V1 читает LED-блоб сначала (не
+работает на V2, UI-путь рабочий); radial-сектор по сырому стику (документировано).
 
 
 **Рабочее название** `flystation` — можно поменять до первого релиза.
