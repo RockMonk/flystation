@@ -154,6 +154,14 @@ pub trait DeviceBackend: Send + Sync {
         name: String,
     ) -> BoxFuture<'static, Result<(String, String), String>>;
     fn delete_profile(&self, name: String) -> BoxFuture<'static, Result<(), String>>;
+    fn list_rumble_patterns(
+        &self,
+    ) -> BoxFuture<'static, Result<Vec<input_engine::rumble::RumblePattern>, String>>;
+    fn save_rumble_pattern(
+        &self,
+        pattern: input_engine::rumble::RumblePattern,
+    ) -> BoxFuture<'static, Result<(), String>>;
+    fn delete_rumble_pattern(&self, name: String) -> BoxFuture<'static, Result<(), String>>;
     fn load_led_config(&self, force: bool) -> BoxFuture<'static, Result<String, String>>;
     fn load_device_config(&self, force: bool) -> BoxFuture<'static, Result<String, String>>;
     fn set_led_steady(
@@ -234,6 +242,20 @@ impl DeviceBackend for DaemonBackend {
     fn delete_profile(&self, name: String) -> BoxFuture<'static, Result<(), String>> {
         Box::pin(ipc_client::delete_profile(name))
     }
+    fn list_rumble_patterns(
+        &self,
+    ) -> BoxFuture<'static, Result<Vec<input_engine::rumble::RumblePattern>, String>> {
+        Box::pin(ipc_client::list_rumble_patterns())
+    }
+    fn save_rumble_pattern(
+        &self,
+        pattern: input_engine::rumble::RumblePattern,
+    ) -> BoxFuture<'static, Result<(), String>> {
+        Box::pin(ipc_client::save_rumble_pattern(pattern))
+    }
+    fn delete_rumble_pattern(&self, name: String) -> BoxFuture<'static, Result<(), String>> {
+        Box::pin(ipc_client::delete_rumble_pattern(name))
+    }
     fn load_led_config(&self, force: bool) -> BoxFuture<'static, Result<String, String>> {
         Box::pin(ipc_client::load_led_config(force))
     }
@@ -297,6 +319,7 @@ impl DeviceBackend for DaemonBackend {
 /// профиль в памяти, чтобы сценарии UI проходили без демона.
 pub struct MockBackend {
     profile_toml: std::sync::Mutex<String>,
+    rumble_library: std::sync::Mutex<Vec<input_engine::rumble::RumblePattern>>,
 }
 
 impl MockBackend {
@@ -306,6 +329,7 @@ impl MockBackend {
         let toml = profile.to_toml().unwrap_or_default();
         Self {
             profile_toml: std::sync::Mutex::new(toml),
+            rumble_library: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -441,6 +465,31 @@ impl DeviceBackend for MockBackend {
         Box::pin(async move { Ok((name, toml)) })
     }
     fn delete_profile(&self, _name: String) -> BoxFuture<'static, Result<(), String>> {
+        Box::pin(async move { Ok(()) })
+    }
+    fn list_rumble_patterns(
+        &self,
+    ) -> BoxFuture<'static, Result<Vec<input_engine::rumble::RumblePattern>, String>> {
+        let lib = self.rumble_library.lock().unwrap().clone();
+        Box::pin(async move { Ok(lib) })
+    }
+    fn save_rumble_pattern(
+        &self,
+        pattern: input_engine::rumble::RumblePattern,
+    ) -> BoxFuture<'static, Result<(), String>> {
+        let mut lib = self.rumble_library.lock().unwrap();
+        if let Some(slot) = lib.iter_mut().find(|p| p.name == pattern.name) {
+            *slot = pattern;
+        } else {
+            lib.push(pattern);
+        }
+        Box::pin(async move { Ok(()) })
+    }
+    fn delete_rumble_pattern(&self, name: String) -> BoxFuture<'static, Result<(), String>> {
+        self.rumble_library
+            .lock()
+            .unwrap()
+            .retain(|p| p.name != name);
         Box::pin(async move { Ok(()) })
     }
     fn load_led_config(&self, _force: bool) -> BoxFuture<'static, Result<String, String>> {

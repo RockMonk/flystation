@@ -219,7 +219,7 @@ pub(crate) fn topbar(state: &FlyStation) -> Element<'_, Message> {
 pub(crate) fn palette_panel(state: &FlyStation) -> Element<'_, Message> {
     let lang = state.app_settings.lang;
     let query = state.palette_query.to_lowercase();
-    let all: [(PaletteAction, &str, &str); 18] = [
+    let all: [(PaletteAction, &str, &str); 19] = [
         (PaletteAction::GoDevice, "Устройство", "Device"),
         (PaletteAction::GoButtons, "Кнопки", "Buttons"),
         (PaletteAction::GoSticks, "Стики", "Sticks"),
@@ -227,6 +227,11 @@ pub(crate) fn palette_panel(state: &FlyStation) -> Element<'_, Message> {
         (PaletteAction::GoGyro, "Гироскоп", "Gyro"),
         (PaletteAction::GoMacros, "Макросы", "Macros"),
         (PaletteAction::GoRumble, "Вибрация", "Rumble"),
+        (
+            PaletteAction::GoRumblePatterns,
+            "Паттерны вибрации",
+            "Rumble patterns",
+        ),
         (PaletteAction::GoLight, "Подсветка", "Lighting"),
         (PaletteAction::GoProfiles, "Профили", "Profiles"),
         (PaletteAction::GoSettings, "Настройки", "Settings"),
@@ -526,6 +531,11 @@ pub(crate) fn section_header(state: &FlyStation) -> Element<'_, Message> {
                 "nav_rumble",
                 "Уровень и тест вибрации",
                 "Rumble level and test",
+            ),
+            MappingPanel::RumblePatterns => (
+                "nav_rumble_patterns",
+                "Библиотека паттернов вибрации и конструктор шагов",
+                "Rumble pattern library and step constructor",
             ),
             MappingPanel::Bindings => (
                 "nav_buttons",

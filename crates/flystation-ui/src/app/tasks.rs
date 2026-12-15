@@ -243,6 +243,35 @@ pub(crate) fn profiles_task(state: &mut FlyStation, force: bool) -> Task<Message
     })
 }
 
+/// Глобальная библиотека паттернов вибрации (панель «Паттерны вибрации»).
+pub(crate) fn rumble_lib_task(state: &mut FlyStation, force: bool) -> Task<Message> {
+    if state.rumble_lib_in_flight && !force {
+        return Task::none();
+    }
+    state.rumble_lib_in_flight = true;
+    Task::perform(
+        state.backend.list_rumble_patterns(),
+        Message::RumbleLibLoaded,
+    )
+}
+
+pub(crate) fn rumble_save_task(
+    state: &mut FlyStation,
+    pattern: input_engine::rumble::RumblePattern,
+) -> Task<Message> {
+    Task::perform(
+        state.backend.save_rumble_pattern(pattern),
+        Message::RumblePatternSaved,
+    )
+}
+
+pub(crate) fn rumble_delete_task(state: &mut FlyStation, name: String) -> Task<Message> {
+    Task::perform(
+        state.backend.delete_rumble_pattern(name),
+        Message::RumblePatternDeleted,
+    )
+}
+
 pub(crate) fn named_for_apply_task(
     backend: &std::sync::Arc<dyn DeviceBackend>,
     stem: String,
