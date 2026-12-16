@@ -33,7 +33,7 @@
 3. **ViGEmClient.dll** — инсталлятор ViGEmBus её НЕ ставит. Варианты:
    - скрипт `packaging/windows/build-vigemclient.ps1` (нужны git + CMake + VS Build Tools);
    - или CI-артефакт `ViGEmClient-x64` из GitHub Actions (job `vigem-client`, сборка из
-     официального MIT-исходника, пин тега `v1.16.18.0`).
+     официального MIT-исходника, пин коммита `b66d02d` архивного master).
    DLL положить **рядом с `flystationd.exe`** (или в PATH). Лицензия MIT — файл лицензии прилагается.
 4. **Пад Flydigi в режиме DInput** (донгл 2.4G `04b4:2412` или USB) — путь V1-протокола,
    проверенный на железе в Linux. В режиме XInput пад и так работает нативно.
@@ -45,8 +45,12 @@ cargo build --workspace --release
 # ViGEmClient.dll → target\release\ (см. выше)
 target\release\flystationd.exe        # демон (консоль; лог в %LOCALAPPDATA%\flystation\logs)
 target\release\flystation-ui.exe      # GUI; сам запустит демон, если тот не отвечает
-target\release\flystation-cli.exe test   # живой тестер ввода (W1)
+target\release\flystation-cli.exe buttons   # живой тестер кнопок (W1, демон остановлен)
 ```
+
+Монитор ввода в UI (вкладки «Обзор»/тестер) работает через IPC при запущенном демоне;
+`flystation-cli.exe dump --decoded` — сырой разбор репортов, `buttons` — интерактивная
+проверка кнопок (прямой hidapi-доступ, поэтому демон должен быть остановлен).
 
 Полный smoke-скрипт (сборка + тесты + GUI smoke + чеклист):
 ```powershell
@@ -59,7 +63,8 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
 ## Чеклист живой проверки (за владельцем)
 
 - [ ] W0: `smoke-test.ps1` проходит (сборка, тесты, GUI smoke).
-- [ ] W1: `flystation-cli.exe test` показывает кнопки/стики/триггеры/gyro подключённого пада;
+- [ ] W1: монитор ввода в UI (при запущенном демоне) или `flystation-cli.exe buttons`
+      (демон остановлен) показывает кнопки/стики/триггеры/gyro подключённого пада;
       `info` отдаёт модель/прошивку/батарею (ответ 0xEC).
 - [ ] W2: профиль с `output_device = "xbox360"` — в `joy.cpl`/игре виден виртуальный Xbox 360 пад
       и реагирует; Key-действия печатают, MouseButton кликают, gyro→mouse двигает курсор.

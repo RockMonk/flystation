@@ -27,8 +27,7 @@ use windows_sys::Win32::Security::{
     TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
-    PIPE_ACCESS_DUPLEX,
+    CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
@@ -383,11 +382,13 @@ impl Write for PipeStream {
 
 impl Drop for PipeStream {
     fn drop(&mut self) {
-        // SAFETY: owned handle; the server flushes and disconnects its end,
-        // the client just closes. Errors are ignored in drop.
+        // SAFETY: owned handle; the server disconnects its end (the response
+        // was already consumed — drain_until_eof waited for the client to
+        // close), the client just closes. Errors are ignored in drop.
+        // No FlushFileBuffers here: on a hung client it could block forever;
+        // drain_until_eof is the bounded delivery guarantee.
         unsafe {
             if self.server_side {
-                FlushFileBuffers(self.handle);
                 DisconnectNamedPipe(self.handle);
             }
             CloseHandle(self.handle);

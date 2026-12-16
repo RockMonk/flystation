@@ -139,8 +139,10 @@ mod tests {
     #[test]
     fn candidates_prefer_exe_sibling_then_path() {
         let exe = Path::new("/opt/flystation").join("flystation-ui");
-        let path = OsStr::new("/usr/bin:/home/u/.local/bin");
-        let candidates = candidates_from(Some(&exe), Some(path));
+        // OS-native PATH separator (':' on Unix, ';' on Windows).
+        let path =
+            std::env::join_paths([Path::new("/usr/bin"), Path::new("/home/u/.local/bin")]).unwrap();
+        let candidates = candidates_from(Some(&exe), Some(&path));
         assert_eq!(candidates[0], Path::new("/opt/flystation").join(DAEMON_BIN));
         assert!(candidates.contains(&Path::new("/usr/bin").join(DAEMON_BIN)));
         assert!(candidates.contains(&Path::new("/home/u/.local/bin").join(DAEMON_BIN)));
