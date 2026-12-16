@@ -33,7 +33,7 @@ Also done in this cycle:
 3. **ViGEmClient.dll** — the ViGEmBus installer does NOT install it. Options:
    - the `packaging/windows/build-vigemclient.ps1` script (needs git + CMake + VS Build Tools);
    - or the `ViGEmClient-x64` CI artifact from GitHub Actions (the `vigem-client` job, built from
-     the official MIT source, pinned tag `v1.16.18.0`).
+     the official MIT source, pinned commit `b66d02d` of the archived master).
    Put the DLL **next to `flystationd.exe`** (or in PATH). MIT license — the license file ships alongside.
 4. **The Flydigi pad in DInput mode** (2.4G dongle `04b4:2412` or USB) — the V1 protocol path
    verified on hardware in Linux. In XInput mode the pad works natively anyway.
@@ -45,8 +45,12 @@ cargo build --workspace --release
 # ViGEmClient.dll → target\release\ (see above)
 target\release\flystationd.exe        # daemon (console; log in %LOCALAPPDATA%\flystation\logs)
 target\release\flystation-ui.exe      # GUI; launches the daemon itself if it does not answer
-target\release\flystation-cli.exe test   # live input tester (W1)
+target\release\flystation-cli.exe buttons   # live button tester (W1, daemon stopped)
 ```
+
+The UI input monitor works over IPC with the daemon running;
+`flystation-cli.exe dump --decoded` decodes raw reports, `buttons` is the interactive
+button check (direct hidapi access, so the daemon must be stopped).
 
 Full smoke script (build + tests + GUI smoke + checklist):
 ```powershell
@@ -59,7 +63,8 @@ is identical — profiles are portable between OSes.
 ## Live verification checklist (owner)
 
 - [ ] W0: `smoke-test.ps1` passes (build, tests, GUI smoke).
-- [ ] W1: `flystation-cli.exe test` shows buttons/sticks/triggers/gyro of the connected pad;
+- [ ] W1: the UI input monitor (daemon running) or `flystation-cli.exe buttons`
+      (daemon stopped) shows buttons/sticks/triggers/gyro of the connected pad;
       `info` returns model/firmware/battery (the 0xEC response).
 - [ ] W2: a profile with `output_device = "xbox360"` — `joy.cpl`/a game sees the virtual Xbox 360
       pad and it responds; Key actions type, MouseButton clicks, gyro→mouse moves the cursor.
