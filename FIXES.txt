@@ -2102,3 +2102,9 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
   - LayoutMessage::SetRumblePattern(Option<String>)/SetRumbleMode(RumbleMode); update_layout.rs — draft.edit layer.rumble insert/remove/set-mode (режим сохраняется при смене паттерна).
   - view_mapping.rs: панель Button = инспектор + rumble_overlay; SetPanel(Button/RumblePatterns) грузит библиотеку (pick_list оверлея).
 Проверка: cargo test --workspace — 435 passed (+1 UI: привязка паттерна/режима/убрать в инспекторе); clippy/fmt чистые. Полный UI-цикл: создать паттерн → назначить на кнопку → Применить → вибрация. Этапы 5–6 (превью, docs+железо) — далее.
+
+2026-12-15 — Паттерны вибрации: этап 5 (превью «Прослушать»/«Стоп»)
+  - flystation-ipc: Request::TestRumblePattern{steps,looped} / StopRumblePreview.
+  - flystationd: SharedState.rumble_preview (ComboPlayer); IPC TestRumblePattern строит плеер из паттерна (validate) и запускает, StopRumblePreview очищает; poll_ipc_rumble крутит плеер каждый кадр → события Rumble в combo-слот микшера (все сессии). Цикл играет до «Стоп» (решение владельца); один-раз — до завершения. clear_session_state гасит превью при отключении устройства.
+  - flystation-ui: data-слой (adapter/Daemon/Mock/ipc_client test_rumble_pattern/stop_rumble_preview), задачи, RumblePatternsMessage::Preview/StopPreview + кнопки «Прослушать»/«Стоп» в конструкторе, результаты → тост.
+Проверка: cargo test --workspace — 436 passed (+1 демон: preview-плеер питает микшер); clippy/fmt чистые. Этап 6 (docs + пример fps.toml + живая проверка) — далее.

@@ -207,6 +207,14 @@ pub enum Request {
     DeleteRumblePattern {
         name: String,
     },
+    /// Превью паттерна вибрации: плеер крутится до StopRumblePreview
+    /// (looped) или до завершения (один раз). События идут в микшер.
+    TestRumblePattern {
+        steps: Vec<input_engine::rumble::RumbleStep>,
+        looped: bool,
+    },
+    /// Остановить превью паттерна вибрации.
+    StopRumblePreview,
 }
 
 /// Настройки движения активного профиля: gyro, stick→mouse и mouse→stick.

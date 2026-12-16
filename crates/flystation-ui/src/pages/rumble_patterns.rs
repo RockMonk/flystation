@@ -18,6 +18,9 @@ pub enum RumblePatternsMessage {
     Add,
     Delete(usize),
     Save,
+    /// Превью: проиграть редактируемый паттерн на устройстве (цикл до Стоп).
+    Preview,
+    StopPreview,
     NameChanged(String),
     AddRumbleStep,
     AddPauseStep,
@@ -333,10 +336,22 @@ fn editor<'a>(
         .wrap(),
     );
     col = col.push(
-        button(text("Сохранить в библиотеку").size(13))
-            .style(theme::primary_style)
-            .padding([5, 14])
-            .on_press(RumblePatternsMessage::Save),
+        row![
+            button(text("Сохранить в библиотеку").size(13))
+                .style(theme::primary_style)
+                .padding([5, 14])
+                .on_press(RumblePatternsMessage::Save),
+            button(text("Прослушать").size(13))
+                .style(theme::secondary_style)
+                .padding([5, 14])
+                .on_press(RumblePatternsMessage::Preview),
+            button(text("Стоп").size(13))
+                .style(theme::secondary_style)
+                .padding([5, 14])
+                .on_press(RumblePatternsMessage::StopPreview),
+        ]
+        .spacing(6)
+        .wrap(),
     );
     col.into()
 }

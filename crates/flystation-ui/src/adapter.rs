@@ -162,6 +162,12 @@ pub trait DeviceBackend: Send + Sync {
         pattern: input_engine::rumble::RumblePattern,
     ) -> BoxFuture<'static, Result<(), String>>;
     fn delete_rumble_pattern(&self, name: String) -> BoxFuture<'static, Result<(), String>>;
+    fn test_rumble_pattern(
+        &self,
+        steps: Vec<input_engine::rumble::RumbleStep>,
+        looped: bool,
+    ) -> BoxFuture<'static, Result<(), String>>;
+    fn stop_rumble_preview(&self) -> BoxFuture<'static, Result<(), String>>;
     fn load_led_config(&self, force: bool) -> BoxFuture<'static, Result<String, String>>;
     fn load_device_config(&self, force: bool) -> BoxFuture<'static, Result<String, String>>;
     fn set_led_steady(
@@ -255,6 +261,16 @@ impl DeviceBackend for DaemonBackend {
     }
     fn delete_rumble_pattern(&self, name: String) -> BoxFuture<'static, Result<(), String>> {
         Box::pin(ipc_client::delete_rumble_pattern(name))
+    }
+    fn test_rumble_pattern(
+        &self,
+        steps: Vec<input_engine::rumble::RumbleStep>,
+        looped: bool,
+    ) -> BoxFuture<'static, Result<(), String>> {
+        Box::pin(ipc_client::test_rumble_pattern(steps, looped))
+    }
+    fn stop_rumble_preview(&self) -> BoxFuture<'static, Result<(), String>> {
+        Box::pin(ipc_client::stop_rumble_preview())
     }
     fn load_led_config(&self, force: bool) -> BoxFuture<'static, Result<String, String>> {
         Box::pin(ipc_client::load_led_config(force))
@@ -490,6 +506,16 @@ impl DeviceBackend for MockBackend {
             .lock()
             .unwrap()
             .retain(|p| p.name != name);
+        Box::pin(async move { Ok(()) })
+    }
+    fn test_rumble_pattern(
+        &self,
+        _steps: Vec<input_engine::rumble::RumbleStep>,
+        _looped: bool,
+    ) -> BoxFuture<'static, Result<(), String>> {
+        Box::pin(async move { Ok(()) })
+    }
+    fn stop_rumble_preview(&self) -> BoxFuture<'static, Result<(), String>> {
         Box::pin(async move { Ok(()) })
     }
     fn load_led_config(&self, _force: bool) -> BoxFuture<'static, Result<String, String>> {

@@ -58,6 +58,17 @@ pub(crate) fn update_rumble_patterns(
             }
             rumble_save_task(state, p)
         }
+        RumblePatternsMessage::Preview => {
+            let Some(p) = state.rumble_edit.clone() else {
+                return Task::none();
+            };
+            if let Err(e) = p.validate() {
+                push_toast(state, format!("превью: {e}"));
+                return Task::none();
+            }
+            rumble_preview_task(state, p.steps, p.looped)
+        }
+        RumblePatternsMessage::StopPreview => rumble_stop_preview_task(state),
         RumblePatternsMessage::NameChanged(s) => {
             if let Some(p) = &mut state.rumble_edit {
                 p.name = s;
@@ -219,4 +230,25 @@ pub(crate) fn rumble_pattern_deleted(
             Task::none()
         }
     }
+}
+
+pub(crate) fn rumble_preview_done(
+    state: &mut FlyStation,
+    result: Result<(), String>,
+) -> Task<Message> {
+    match result {
+        Ok(()) => push_toast(state, "превью запущено — «Стоп» останавливает".into()),
+        Err(e) => push_toast(state, format!("превью не удалось: {e}")),
+    }
+    Task::none()
+}
+
+pub(crate) fn rumble_preview_stopped(
+    state: &mut FlyStation,
+    result: Result<(), String>,
+) -> Task<Message> {
+    if let Err(e) = result {
+        push_toast(state, format!("не удалось остановить превью: {e}"));
+    }
+    Task::none()
 }

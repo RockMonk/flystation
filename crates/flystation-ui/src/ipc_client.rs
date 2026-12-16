@@ -333,6 +333,34 @@ pub async fn delete_rumble_pattern(name: String) -> Result<(), String> {
     }
 }
 
+pub async fn test_rumble_pattern(
+    steps: Vec<input_engine::rumble::RumbleStep>,
+    looped: bool,
+) -> Result<(), String> {
+    match req(
+        Request::TestRumblePattern { steps, looped },
+        Duration::from_secs(2),
+    )
+    .await
+    {
+        Ok(resp) if resp.ok => Ok(()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис отклонил превью".into())),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn stop_rumble_preview() -> Result<(), String> {
+    match req(Request::StopRumblePreview, Duration::from_secs(2)).await {
+        Ok(resp) if resp.ok => Ok(()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис отклонил остановку".into())),
+        Err(e) => Err(e),
+    }
+}
+
 /// LED-конфиг устройства: демон ставит чтение в очередь сессии,
 /// поэтому при первом вызове может прийти ошибка «читается» —
 /// вызывающий код повторяет запрос через секунду.
