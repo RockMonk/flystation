@@ -37,6 +37,9 @@ talk to the daemon over a Unix-socket JSON IPC.
 - **Profiles**: hot-swap, 4 slots with hotkeys, Shift layers, shortcuts; a profile
   applies only to its own device kind.
 - **Combos/macros** with pauses, rumble and loops; **recording macros from the pad**.
+- **Rumble patterns**: record strength/duration/pause steps, loop them, and bind a
+  pattern on top of any button mapping (e.g. trigger → left-click + weapon recoil);
+  global library shared across profiles, while-held/toggle modes, live preview.
 - **Radial menus**: 2–8 sectors, opened by holding a button, sector picked with the
   right stick, action fired on release; live wheel overlay in the GUI.
 - **Analog**: deadzones, response curves, stick/trigger zones (with hysteresis).

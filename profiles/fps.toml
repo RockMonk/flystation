@@ -45,3 +45,38 @@ code = "none"
 [layers.map.Z]
 type = "button"
 code = "none"
+
+# Правый триггер — огонь (ЛКМ); отдача назначается поверх маппинга.
+[layers.map.RT]
+type = "mouse_button"
+button = "BTN_LEFT"
+
+# Паттерны вибрации (общая библиотека профиля): отдача оружия.
+# «recoil» — зацикленная отдача для автоматной стрельбы (пока триггер
+# зажат); «shot» — одиночный импульс для одиночного огня.
+[[rumble_patterns]]
+name = "recoil"
+looped = true
+[[rumble_patterns.steps]]
+type = "rumble"
+left = 230
+right = 230
+duration_ms = 60
+[[rumble_patterns.steps]]
+type = "pause"
+ms = 45
+
+[[rumble_patterns]]
+name = "shot"
+looped = false
+[[rumble_patterns.steps]]
+type = "rumble"
+left = 255
+right = 255
+duration_ms = 90
+
+# Вибрация поверх маппинга: RT — цикл отдачи пока зажат, M3 — одиночный
+# импульс. Действие кнопки (ЛКМ) сохраняется.
+[layers.rumble]
+RT = { pattern = "recoil", mode = "while_held" }
+M3 = { pattern = "shot", mode = "while_held" }

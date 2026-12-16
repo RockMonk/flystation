@@ -2108,3 +2108,9 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
   - flystationd: SharedState.rumble_preview (ComboPlayer); IPC TestRumblePattern строит плеер из паттерна (validate) и запускает, StopRumblePreview очищает; poll_ipc_rumble крутит плеер каждый кадр → события Rumble в combo-слот микшера (все сессии). Цикл играет до «Стоп» (решение владельца); один-раз — до завершения. clear_session_state гасит превью при отключении устройства.
   - flystation-ui: data-слой (adapter/Daemon/Mock/ipc_client test_rumble_pattern/stop_rumble_preview), задачи, RumblePatternsMessage::Preview/StopPreview + кнопки «Прослушать»/«Стоп» в конструкторе, результаты → тост.
 Проверка: cargo test --workspace — 436 passed (+1 демон: preview-плеер питает микшер); clippy/fmt чистые. Этап 6 (docs + пример fps.toml + живая проверка) — далее.
+
+2026-12-16 — Паттерны вибрации: этап 6 (docs + пример профиля)
+  - docs/PROFILES.md: раздел «Паттерны вибрации» — TOML ([[rumble_patterns]]/steps rumble|pause, looped, per-motor), привязка [layers.rumble] (while_held/toggle), глобальная библиотека (демон rumble-patterns.toml, разрешение ссылок при применении, встроенные перекрывают), превью, кросс-девайсность (освежение V1 50 мс).
+  - profiles/fps.toml: пример отдачи — паттерны recoil (цикл) и shot (один раз), RT→ЛКМ + recoil поверх, M3 + shot; валидируется существующим тестом профилей.
+  - README EN/RU: фича «Паттерны вибрации» в списке возможностей; PLAN §8: фича реализована (этапы 1–5), бэкенд проверен на железе.
+Проверка: cargo test --workspace — 436 passed (fps.toml с паттернами валиден); clippy/fmt чистые. Осталось: живая проверка полного UI-цикла владельцем (создать паттерн → назначить на кнопку → Применить → вибрация; превью).
