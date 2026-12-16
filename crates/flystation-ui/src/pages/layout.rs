@@ -306,6 +306,23 @@ pub fn rumble_overlay<'a>(
         .align_y(iced::Alignment::Center),
     );
     if let Some(b) = binding {
+        if let Some(p) = library.iter().find(|p| p.name == b.pattern) {
+            col = col.push(
+                text(format!(
+                    "{} · {} · {}",
+                    crate::pages::rumble_patterns::pattern_preview(p),
+                    p.steps.len(),
+                    if p.looped {
+                        "цикл"
+                    } else {
+                        "один раз"
+                    }
+                ))
+                .size(11)
+                .font(theme::MONO)
+                .style(theme::muted_style),
+            );
+        }
         col = col.push(
             row![
                 button(text("Пока зажато").size(12))

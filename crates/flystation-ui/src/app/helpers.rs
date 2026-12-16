@@ -630,6 +630,20 @@ pub(crate) fn connected_model_label(state: &FlyStation) -> &'static str {
     }
 }
 
+/// Копия профиля с разрешёнными ссылками `Layer.rumble` на глобальную
+/// библиотеку паттернов (`state.rumble_lib`). Черновик хранит ссылки по
+/// имени; перед валидацией и сериализацией (применение/сохранение/создание)
+/// внедряем недостающие определения из библиотеки, чтобы ссылка не
+/// считалась «паттерн не найден». Встроенные в профиль перекрывают библиотеку.
+pub(crate) fn resolved_profile(
+    state: &FlyStation,
+    profile: &input_engine::profile::Profile,
+) -> input_engine::profile::Profile {
+    let mut p = profile.clone();
+    p.resolve_rumble_library(&state.rumble_lib);
+    p
+}
+
 pub(crate) fn diagnostics_text(state: &FlyStation) -> String {
     let daemon = match &state.status {
         Some(s) => format!("сервис: pid {}, версия {}, протокол {}, uptime {} мс\nустройство: {}\nтип: {}\nпуть: {}\nкадры: {} Гц, p50/p95/max: {}/{}/{} мкс", s.pid, s.daemon_version, s.protocol_version, s.uptime_ms, if s.device_connected { "подключено" } else { "нет" }, if s.device_kind.is_empty() { "-" } else if s.device_connected { connected_model_label(state) } else { s.device_kind.as_str() }, s.device_path.as_deref().unwrap_or("-"), s.frames_hz, s.latency_p50_us, s.latency_p95_us, s.latency_max_us),
@@ -638,7 +652,8 @@ pub(crate) fn diagnostics_text(state: &FlyStation) -> String {
     let draft_info = match &state.draft {
         Some(d) => {
             let p = d.current();
-            let validation = match p.validate() {
+            let resolved = resolved_profile(state, p);
+            let validation = match resolved.validate() {
                 Ok(()) => "валиден".to_string(),
                 Err(e) => format!("ошибка валидации: {e}"),
             };

@@ -543,6 +543,37 @@ fn inspector_rumble_overlay_binds_pattern_and_mode() {
 }
 
 #[test]
+fn draft_with_library_rumble_ref_validates_after_resolve() {
+    use input_engine::rumble::{RumblePattern, RumbleStep};
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        layout_selected: Some("RB".into()),
+        ..Default::default()
+    };
+    let _ = update(
+        &mut state,
+        Message::Layout(LayoutMessage::SetRumblePattern(Some("recoil".into()))),
+    );
+    // Черновик хранит ссылку по имени; без библиотеки validate отклоняет.
+    assert!(state.draft.as_ref().unwrap().current().validate().is_err());
+    state.rumble_lib = vec![RumblePattern {
+        name: "recoil".into(),
+        steps: vec![RumbleStep::Rumble {
+            left: 200,
+            right: 200,
+            left_trigger: 0,
+            right_trigger: 0,
+            duration_ms: 60,
+        }],
+        looped: true,
+    }];
+    // Разрешение ссылки на библиотеку делает черновик валидным (путь применения).
+    let resolved = resolved_profile(&state, state.draft.as_ref().unwrap().current());
+    assert!(resolved.validate().is_ok());
+    assert_eq!(resolved.rumble_patterns.len(), 1);
+}
+
+#[test]
 fn rumble_patterns_editor_mutates_and_clamps() {
     use input_engine::rumble::{RumblePattern, RumbleStep};
     let mut state = FlyStation::default();

@@ -70,6 +70,7 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
                         .to_string()
                 }
             };
+            profile.resolve_rumble_library(&state.rumble_lib);
             let created = profile
                 .validate()
                 .map_err(|e| e.to_string())

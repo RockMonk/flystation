@@ -553,7 +553,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 );
                 return Task::none();
             }
-            match draft.current().to_toml() {
+            match resolved_profile(state, draft.current()).to_toml() {
                 Ok(toml) => apply_profile_task(&state.backend, toml),
                 Err(e) => {
                     push_toast(state, format!("не удалось сериализовать профиль: {e}"));
@@ -566,7 +566,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 push_toast(state, "нет загруженного профиля для сохранения".into());
                 return Task::none();
             };
-            match draft.current().to_toml() {
+            match resolved_profile(state, draft.current()).to_toml() {
                 Ok(toml) => save_profile_task(&state.backend, toml),
                 Err(e) => {
                     push_toast(state, format!("не удалось сериализовать профиль: {e}"));

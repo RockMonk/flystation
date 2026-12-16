@@ -2114,3 +2114,14 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
   - profiles/fps.toml: пример отдачи — паттерны recoil (цикл) и shot (один раз), RT→ЛКМ + recoil поверх, M3 + shot; валидируется существующим тестом профилей.
   - README EN/RU: фича «Паттерны вибрации» в списке возможностей; PLAN §8: фича реализована (этапы 1–5), бэкенд проверен на железе.
 Проверка: cargo test --workspace — 436 passed (fps.toml с паттернами валиден); clippy/fmt чистые. Осталось: живая проверка полного UI-цикла владельцем (создать паттерн → назначить на кнопку → Применить → вибрация; превью).
+
+2026-12-16 — Паттерны вибрации: фикс назначения библиотечного паттерна + просмотр библиотеки
+  Проблема владельца: (1) не нашёл просмотр библиотеки вибраций; (2) после создания паттерна и назначения на кнопку — «неверный профиль, паттерн вибрации не найден».
+  Корень (2): Profile::from_toml валидировал ВНУТРИ себя до того, как демон разрешал ссылки Layer.rumble на глобальную библиотеку (resolve_profile_rumble шёл после). Ссылка на библиотечный паттерн (не встроенный в профиль) отклонялась validate как «паттерн не найден». Тот же порядок в SaveProfile/load_slot_profile/read_profile_toml и в CLI apply / UI import.
+  Исправление:
+  - input-engine/profile.rs: новый Profile::parse_toml (разбор + канонизация + миграция БЕЗ валидации); from_toml = parse_toml + validate. Новый Profile::resolve_rumble_library(&[RumblePattern]) — внедряет недостающие определения из библиотеки (встроенные перекрывают). Канонизация ключей Layer.rumble (алиасы BTN_SOUTH→A, проверка дублей) — раньше движок не видел привязку по алиасу.
+  - flystationd/ipc.rs: ApplyProfile/SaveProfile/load_slot_profile/read_profile_toml теперь parse_toml → resolve_profile_rumble → validate; resolve_profile_rumble_with делегирует движку.
+  - flystation-cli apply: parse_toml → разрешение через ListRumblePatterns → validate (раньше from_toml отклонял библиотечную ссылку локально).
+  - flystation-ui: helpers::resolved_profile (копия черновика с разрешёнными ссылками на state.rumble_lib) перед валидацией/сериализацией в DraftApply/DraftSave/создании профиля/диагностике; import_profile_file разрешает ссылки через библиотеку демона.
+  Проблема (1) просмотр библиотеки: панель «Паттерны вибрации» (сайдбар) — явный заголовок «Библиотека паттернов (N)」 + компактное превью последовательности шагов под каждым паттерном (▮ сила длительность → · пауза …) без открытия редактора; в инспекторе кнопки под выбранным паттерном — его превью (сила/длительность/цикл).
+Проверка: cargo test --workspace — 439 passed (+3: rumble_library_ref_resolves_before_validate, rumble_binding_key_canonicalized, draft_with_library_rumble_ref_validates_after_resolve); clippy/fmt чистые. Живой IPC: профиль со ссылкой на библиотечный pattern1 применён на XInput-геймпаде («профиль применён: libref-test») — вместо «паттерн не найден».
