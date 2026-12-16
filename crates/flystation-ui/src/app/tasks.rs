@@ -272,6 +272,24 @@ pub(crate) fn rumble_delete_task(state: &mut FlyStation, name: String) -> Task<M
     )
 }
 
+pub(crate) fn rumble_preview_task(
+    state: &mut FlyStation,
+    steps: Vec<input_engine::rumble::RumbleStep>,
+    looped: bool,
+) -> Task<Message> {
+    Task::perform(
+        state.backend.test_rumble_pattern(steps, looped),
+        Message::RumblePreviewDone,
+    )
+}
+
+pub(crate) fn rumble_stop_preview_task(state: &mut FlyStation) -> Task<Message> {
+    Task::perform(
+        state.backend.stop_rumble_preview(),
+        Message::RumblePreviewStopped,
+    )
+}
+
 pub(crate) fn named_for_apply_task(
     backend: &std::sync::Arc<dyn DeviceBackend>,
     stem: String,

@@ -779,6 +779,8 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         Message::RumbleLibLoaded(result) => rumble_lib_loaded(state, result),
         Message::RumblePatternSaved(result) => rumble_pattern_saved(state, result),
         Message::RumblePatternDeleted(result) => rumble_pattern_deleted(state, result),
+        Message::RumblePreviewDone(result) => rumble_preview_done(state, result),
+        Message::RumblePreviewStopped(result) => rumble_preview_stopped(state, result),
         Message::NamedProfileForApply(result) => match result {
             Ok((_name, toml)) => apply_profile_task(&state.backend, toml),
             Err(e) => {

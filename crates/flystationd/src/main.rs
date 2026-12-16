@@ -238,6 +238,7 @@ fn clear_session_state(shared_state: &Arc<Mutex<SharedState>>) {
         s.device_info = None;
         s.live_state = None;
         s.pending_rumble = None;
+        s.rumble_preview = None;
         if s.pending_device_op.is_some() || s.device_op_busy {
             let is_led = s
                 .pending_device_op
@@ -1617,6 +1618,42 @@ fn poll_ipc_rumble(
             *ipc_rumble_until = None;
         }
     }
+    // Превью паттерна вибрации: плеер крутится до «Стоп» (looped) или
+    // завершения; события Rumble → combo-слот микшера (как комбо движка).
+    let now_ms = now_wall_ms();
+    let preview_events = match shared_state.lock() {
+        Ok(mut s) => match s.rumble_preview.as_mut() {
+            Some(player) => {
+                let ev = player.update(now_ms);
+                if !player.is_running() {
+                    s.rumble_preview = None;
+                }
+                ev
+            }
+            None => Vec::new(),
+        },
+        Err(_) => Vec::new(),
+    };
+    for ev in preview_events {
+        if let input_engine::combos::ComboEvent::Rumble {
+            left,
+            right,
+            left_trigger,
+            right_trigger,
+            duration_ms,
+        } = ev
+        {
+            mixer.set_combo(
+                platform::RumbleCommand {
+                    left: (left as u16) << 8,
+                    right: (right as u16) << 8,
+                    left_trigger: (left_trigger as u16) << 8,
+                    right_trigger: (right_trigger as u16) << 8,
+                },
+                Instant::now() + Duration::from_millis(duration_ms),
+            );
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1832,6 +1869,38 @@ fn apply_info_response(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    /// Превью паттерна: плеер в SharedState питает микшер через
+    /// poll_ipc_rumble; очистка плеера («Стоп») прекращает новые импульсы.
+    #[test]
+    fn rumble_preview_player_feeds_mixer() {
+        use input_engine::combos::ComboPlayer;
+        use input_engine::rumble::{RumblePattern, RumbleStep};
+        let shared = Arc::new(Mutex::new(ipc::SharedState::default()));
+        let pattern = RumblePattern {
+            name: "p".into(),
+            steps: vec![RumbleStep::Rumble {
+                left: 200,
+                right: 200,
+                left_trigger: 0,
+                right_trigger: 0,
+                duration_ms: 100,
+            }],
+            looped: true,
+        };
+        let mut player = ComboPlayer::new(pattern.to_combo());
+        player.start(now_wall_ms());
+        shared.lock().unwrap().rumble_preview = Some(player);
+        let mut mixer = platform::RumbleMixer::default();
+        let mut until = None;
+        poll_ipc_rumble(&shared, &mut mixer, &mut until);
+        let cmd = mixer.poll(Instant::now()).expect("превью даёт вибрацию");
+        assert_eq!(cmd.left, 200 << 8);
+        assert_eq!(cmd.right, 200 << 8);
+        // «Стоп»: плеер удалён — новых импульсов не будет.
+        shared.lock().unwrap().rumble_preview = None;
+        assert!(shared.lock().unwrap().rumble_preview.is_none());
+    }
 
     /// Регрессия (2026-12-15): моторы Vader 2/2P авто-останавливаются —
     /// активную вибрацию нужно освежать, иначе короткий слабый импульс при

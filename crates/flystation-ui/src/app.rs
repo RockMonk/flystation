@@ -404,6 +404,8 @@ pub enum Message {
     RumbleLibLoaded(Result<Vec<input_engine::rumble::RumblePattern>, String>),
     RumblePatternSaved(Result<(), String>),
     RumblePatternDeleted(Result<(), String>),
+    RumblePreviewDone(Result<(), String>),
+    RumblePreviewStopped(Result<(), String>),
     DaemonStarted(Result<bool, String>),
     MacroRecordTick,
     MacroEventsLoaded(u64, Result<Vec<InputEvent>, String>),

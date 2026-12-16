@@ -263,6 +263,9 @@ pub struct SharedState {
     pub latency_max_us: u64,
     pub device_info: Option<DeviceInfo>,
     pub pending_rumble: Option<RumbleRequest>,
+    /// Превью паттерна вибрации (панель «Паттерны вибрации»): плеер
+    /// крутится в сессии до «Стоп» или завершения. None — превью нет.
+    pub rumble_preview: Option<input_engine::combos::ComboPlayer>,
     pub active_profile_name: Option<String>,
     pub pending_profile: Option<PendingProfile>,
     pub live_state: Option<flystation_ipc::LiveState>,
@@ -694,6 +697,31 @@ impl IpcServer {
                     Ok(()) => Response::ok(),
                     Err(e) => Response::error(format!("не удалось удалить паттерн: {e}")),
                 }
+            }
+            Request::TestRumblePattern { steps, looped } => {
+                let pattern = input_engine::rumble::RumblePattern {
+                    name: "preview".into(),
+                    steps,
+                    looped,
+                };
+                if let Err(e) = pattern.validate() {
+                    return Response::error(format!("неверный паттерн: {e}"));
+                }
+                let mut player = input_engine::combos::ComboPlayer::new(pattern.to_combo());
+                player.start(wall_ms());
+                match self.state.lock() {
+                    Ok(mut s) => {
+                        s.rumble_preview = Some(player);
+                        Response::ok()
+                    }
+                    Err(_) => Response::error("IPC-состояние недоступно"),
+                }
+            }
+            Request::StopRumblePreview => {
+                if let Ok(mut s) = self.state.lock() {
+                    s.rumble_preview = None;
+                }
+                Response::ok()
             }
             Request::GetLedConfig { force } => match self.state.lock() {
                 Ok(mut s) => {
@@ -1271,6 +1299,14 @@ fn save_profile_toml(name: &str, toml: &str) -> std::io::Result<()> {
 /// Глобальная библиотека паттернов вибрации (фича rumble patterns, этап 2).
 /// Файл `~/.config/flystation/rumble-patterns.toml`; профили ссылаются на
 /// паттерны по имени, демон разрешает ссылки при применении.
+/// Настенные миллисекунды (кроссплатформенно) — базовое время плеера превью.
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 pub fn rumble_library_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(flystation_ipc::runtime_dir)
