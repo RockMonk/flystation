@@ -1,8 +1,8 @@
 use super::*;
 use iced::widget::column;
 
-/// Компактная карточка устройства для топбара: имя, вид подключения,
-/// батарея, статус — текст берётся из реальных снимков демона.
+/// Compact device chip for the top bar: name, connection kind,
+/// battery, status — text is taken from the daemon's real snapshots.
 pub(crate) fn device_chip_text(state: &FlyStation) -> String {
     let lang = state.app_settings.lang;
     let connected = state
@@ -47,9 +47,9 @@ pub(crate) fn device_chip_text(state: &FlyStation) -> String {
     )
 }
 
-/// Тестер ввода (редизайн): все кнопки с raw-подсветкой, оси/триггеры/
-/// gyro числами (mono), Hz опроса и latency из DaemonStatus, запись
-/// 10 с → CSV. Залипание/ дрейф подсвечиваются предупреждением.
+/// Input tester (redesign): all buttons with raw highlighting, axes/triggers/
+/// gyro as numbers (mono), polling Hz and latency from DaemonStatus, recording
+/// 10 s → CSV. Sticking/drift is highlighted with a warning.
 pub(crate) fn tester_view(state: &FlyStation) -> Element<'_, Message> {
     let lang = state.app_settings.lang;
     let live = state.live_state.as_ref();
@@ -88,7 +88,7 @@ pub(crate) fn tester_view(state: &FlyStation) -> Element<'_, Message> {
         None => "нет живого состояния — включён ли живой монитор и подключён ли геймпад?"
             .to_string(),
     };
-    // Дрейф стика в покое: ненулевое отклонение при отпущенных стиках.
+    // Stick drift at rest: nonzero deflection while the sticks are released.
     let drift = live.filter(|l| {
         (l.lx.abs() > 1000 || l.ly.abs() > 1000 || l.rx.abs() > 1000 || l.ry.abs() > 1000)
             && l.buttons.is_empty()
@@ -138,8 +138,8 @@ pub(crate) fn tester_view(state: &FlyStation) -> Element<'_, Message> {
     .into()
 }
 
-/// Маппинг: слева карточка пада с профилем и слоем, справа
-/// контекстный инспектор; переключатель разделов — в шапке окна.
+/// Mapping: pad card with profile and layer on the left, contextual
+/// inspector on the right; the section switcher is in the window header.
 pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
     let Some(draft) = &state.draft else {
         return column![
@@ -180,11 +180,11 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         .unwrap_or_default();
     let xinput = is_xinput(state);
     let switch_pro = is_switch_pro(state);
-    // Цели кнопок (button:/chord/зоны/radial) фильтруются по стандарту
-    // выхода профиля, а не по подключённому входу: XInput-пад может
-    // выдавать CAPTURE виртуального Switch Pro, а M1–M4/C/Z на выходе
-    // Switch Pro нет. Источники (схема пада) по-прежнему фильтруются
-    // по входу через xinput/switch_pro выше.
+    // Button targets (button:/chord/zones/radial) are filtered by the profile's
+    // output standard, not by the connected input: an XInput pad can
+    // emit CAPTURE of a virtual Switch Pro, while M1–M4/C/Z do not exist on
+    // Switch Pro output. Sources (the pad layout) are still filtered
+    // by input via xinput/switch_pro above.
     let kind = profile.output_device.as_str();
     let sony = is_sony(state);
     let sony_edge = is_sony_edge(state);
@@ -196,8 +196,8 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
     let has_cz = connected_v1_model(state)
         .map(|m| m.has_cz())
         .unwrap_or(true);
-    // Выбранный источник, отсутствующий на входном устройстве
-    // (M1–M4/C/Z у XInput/DS4, C/Z у Apex 4 и т.п.), сбрасываем.
+    // A selected source absent on the input device
+    // (M1–M4/C/Z on XInput/DS4, C/Z on Apex 4, etc.) is reset.
     let caps = capabilities(state);
     let selected = match state.layout_selected.as_deref() {
         Some(name) if caps.hidden_buttons.contains(&name) => None,
@@ -223,8 +223,8 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         ),
         interactive: true,
     };
-    // Пад занимает всё доступное место карточки и масштабируется
-    // под него (scale-to-fit в PadDiagram), не вылезая под инспектор.
+    // The pad takes all available card space and scales
+    // to fit it (scale-to-fit in PadDiagram), without spilling under the inspector.
     let pad_canvas: Element<'_, String> = canvas::Canvas::new(diagram)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -298,7 +298,7 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             } else {
                 state.layout_selected.as_deref()
             };
-            // Вибро доступно у всех подключённых устройств/режимов.
+            // Rumble is available on all connected devices/modes.
             let has_rumble = state
                 .status
                 .as_ref()
@@ -432,7 +432,7 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
     .width(Length::FillPortion(10))
     .height(Length::Fill);
 
-    // Адаптивность макета: <1200px инспектор уходит вниз под рендер.
+    // Layout responsiveness: <1200px the inspector moves below the render.
     if state.window_width < 1200.0 {
         column![
             left.height(Length::FillPortion(5)),

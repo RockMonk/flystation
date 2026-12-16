@@ -35,8 +35,8 @@ pub(crate) fn section_label(lang: Lang, section: NavSection) -> &'static str {
     i18n::t(lang, key)
 }
 
-/// Бейдж секции: «•» несохранённое (dirty), «!» конфликт маппинга,
-/// счётчик макросов. Пусто — секции без бейджа.
+/// Section badge: "•" unsaved (dirty), "!" mapping conflict,
+/// macro counter. Empty — sections without a badge.
 pub(crate) fn section_badge(state: &FlyStation, section: NavSection) -> String {
     let dirty = state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false);
     match section {
@@ -77,8 +77,8 @@ pub(crate) fn section_badge(state: &FlyStation, section: NavSection) -> String {
     }
 }
 
-/// Кнопка секции сайдбара: одинаковая ширина, векторный значок,
-/// фокус-кольцо 2px при геймпад-фокусе, бейдж справа.
+/// Sidebar section button: uniform width, vector icon,
+/// 2px focus ring on gamepad focus, badge on the right.
 pub(crate) fn section_button(
     state: &FlyStation,
     section: NavSection,
@@ -129,8 +129,8 @@ pub(crate) fn app_chip(label: String, active: bool, msg: Message) -> Element<'st
         .into()
 }
 
-/// Чип прогрессивного раскрытия с векторным шевроном (глифы ▾/▸
-/// шрифт iced не содержит — рисовались пустыми квадратами).
+/// Progressive disclosure chip with a vector chevron (the ▾/▸ glyphs
+/// are not in the iced font — they rendered as empty squares).
 pub(crate) fn disclosure_chip(
     label: &'static str,
     open: bool,

@@ -1,11 +1,11 @@
-//! Раздел «Профили» (UI 2.0): библиотека профилей карточками,
-//! применение через GetNamedProfile + ApplyProfile, дублирование
-//! через SaveProfile, удаление с подтверждением, импорт/экспорт.
+//! "Profiles" section (UI 2.0): profile library as cards,
+//! applying via GetNamedProfile + ApplyProfile, duplication
+//! via SaveProfile, deletion with confirmation, import/export.
 //!
-//! Профиль применяется только к своему типу геймпада: в списке
-//! показана подпись устройства, чужие профили можно только
-//! просмотреть (кнопка «Просмотреть» — схема пада переключается
-//! на этот профиль, «Применить» скрыта).
+//! A profile applies only to its own gamepad type: the list shows
+//! the device label, foreign profiles can only be viewed
+//! (the "View" button switches the pad diagram to that profile,
+//! "Apply" is hidden).
 
 use crate::theme;
 use flystation_ipc::ProfileSummary;

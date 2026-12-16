@@ -1,8 +1,8 @@
-//! Словарь RU/EN для оболочки (навигация, топбар, статус, apply-bar,
-//! палитра команд). Переключение языка — мгновенно, без перезапуска:
-//! строки оболочки берутся через [`t`]. Тела страниц пока содержат
-//! русские строки бэкенда/UI и мигрируют на словарь по мере покрытия
-//! (см. docs/UI_REDESIGN_MAP.md, статус i18n = P).
+//! RU/EN dictionary for the shell (navigation, top bar, status, apply bar,
+//! command palette). Language switching is instant, without a restart:
+//! shell strings are fetched via [`t`]. Page bodies still contain
+//! Russian backend/UI strings and migrate to the dictionary as coverage grows
+//! (see docs/UI_REDESIGN_MAP.md, i18n status = P).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
@@ -36,7 +36,7 @@ impl Lang {
     }
 }
 
-/// Перевод строки оболочки по ключу; неизвестный ключ — сам ключ.
+/// Translate a shell string by key; an unknown key yields the key itself.
 pub fn t(lang: Lang, key: &str) -> &'static str {
     let (ru, en) = match key {
         "app_name" => ("FlyStation", "FlyStation"),
@@ -83,14 +83,14 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
 }
 
 fn key_static_fallback(key: &str) -> &'static str {
-    // Неизвестный ключ: возвращаем ключ как есть нельзя (нужен 'static),
-    // поэтому — пустая строка; вызывающий код обязан использовать
-    // только ключи из словаря выше (покрыто тестом полноты).
+    // Unknown key: we cannot return the key as-is ('static is required),
+    // so we return an empty string; calling code must use
+    // only keys from the dictionary above (covered by a completeness test).
     let _ = key;
     ""
 }
 
-/// Строка с числом изменений для apply-bar: «Применить (3 изменения)».
+/// Label with the change count for the apply bar, e.g. "Apply (3 changes)".
 pub fn apply_changes_label(lang: Lang, n: usize) -> String {
     match lang {
         Lang::Ru => {

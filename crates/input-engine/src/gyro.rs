@@ -1,8 +1,8 @@
-//! Гироскоп: gyro→mouse/stick, flick stick, virtual gyro. Реализация — Фаза 4.
+//! Gyroscope: gyro→mouse/stick, flick stick, virtual gyro. Implementation — Phase 4.
 //!
-//! Чистая математика без I/O. Вход gyro — [pitch, yaw, roll] в °/с,
-//! как в `flydigi_proto::parse_gyro`. Время кадра передаётся явно
-//! (`dt_ms`), поэтому тесты детерминированы.
+//! Pure math without I/O. The gyro input is [pitch, yaw, roll] in °/s,
+//! as in `flydigi_proto::parse_gyro`. Frame time is passed explicitly
+//! (`dt_ms`), so tests are deterministic.
 
 use serde::{Deserialize, Serialize};
 
@@ -19,14 +19,14 @@ pub enum GyroTarget {
 pub struct FlickStickSettings {
     #[serde(default)]
     pub enabled: bool,
-    /// Порог угловой скорости, °/с.
+    /// Angular velocity threshold, in °/s.
     #[serde(default = "default_flick_threshold")]
     pub threshold_dps: f32,
     #[serde(default = "default_flick_duration")]
     pub duration_ms: u64,
     #[serde(default = "default_flick_cooldown")]
     pub cooldown_ms: u64,
-    /// Величина отклонения виртуального стика 0.0..=1.0.
+    /// Virtual stick deflection magnitude, 0.0..=1.0.
     #[serde(default = "default_flick_magnitude")]
     pub magnitude: f32,
 }
@@ -80,7 +80,7 @@ pub struct VirtualGyroSettings {
     pub enabled: bool,
     #[serde(default)]
     pub source: VirtualGyroSource,
-    /// Угловая скорость при полном отклонении стика, °/с.
+    /// Angular velocity at full stick deflection, in °/s.
     #[serde(default = "default_virtual_scale")]
     pub scale_dps: f32,
     #[serde(default)]
@@ -111,16 +111,16 @@ impl VirtualGyroSettings {
     }
 }
 
-/// Режим активации gyro: всегда, пока кнопка зажата, или переключение нажатием.
+/// Gyro activation mode: always, while a button is held, or toggled by a press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum GyroActivationMode {
-    /// Всегда активен (кнопка-активатор игнорируется).
+    /// Always active (the activation button is ignored).
     Always,
-    /// Активен, пока кнопка зажата (по умолчанию; activation_invert инвертирует).
+    /// Active while the button is held (the default; activation_invert inverts this).
     #[default]
     Hold,
-    /// Включение/выключение нажатием кнопки-активатора.
+    /// Turn on/off by pressing the activation button.
     Toggle,
 }
 
@@ -131,34 +131,34 @@ pub struct GyroSettings {
     pub enabled: bool,
     #[serde(default)]
     pub target: GyroTarget,
-    /// Для мыши — counts на градус поворота; для стика — множитель.
+    /// For mouse — counts per degree of rotation; for stick — a multiplier.
     #[serde(default = "default_sensitivity")]
     pub sensitivity_x: f32,
     #[serde(default = "default_sensitivity")]
     pub sensitivity_y: f32,
-    /// Мёртвая зона угловой скорости, °/с на ось.
+    /// Angular velocity deadzone, in °/s per axis.
     #[serde(default = "default_gyro_deadzone")]
     pub deadzone_dps: f32,
-    /// Сглаживание 0.0..=0.95: 0 — без сглаживания, выше — плавнее.
+    /// Smoothing 0.0..=0.95: 0 — no smoothing, higher — smoother.
     #[serde(default = "default_smoothing")]
     pub smoothing: f32,
     #[serde(default)]
     pub invert_x: bool,
     #[serde(default)]
     pub invert_y: bool,
-    /// Инверсия крена (roll, третья ось gyro) в выходном gyro.
+    /// Invert roll (the third gyro axis) in the output gyro.
     #[serde(default)]
     pub invert_z: bool,
-    /// Кнопка-активатор (имя из ALL_BUTTONS); None — gyro всегда активен.
+    /// Activation button (a name from ALL_BUTTONS); None — gyro is always active.
     #[serde(default)]
     pub activation_button: Option<String>,
-    /// true — gyro активен, пока кнопка НЕ нажата.
+    /// true — gyro is active while the button is NOT pressed.
     #[serde(default)]
     pub activation_invert: bool,
-    /// Режим активации: всегда / пока зажата / переключение нажатием.
+    /// Activation mode: always / while held / toggle on press.
     #[serde(default)]
     pub activation_mode: GyroActivationMode,
-    /// Угловая скорость, дающая полное отклонение виртуального стика, °/с.
+    /// Angular velocity that produces full virtual stick deflection, in °/s.
     #[serde(default = "default_stick_full_scale")]
     pub stick_full_scale_dps: f32,
     #[serde(default)]
@@ -218,10 +218,10 @@ impl GyroSettings {
     }
 }
 
-/// Санитайз одного входа gyro: не-finite → 0, конечный лимит ±5000 °/с
-/// (физически достижимые значения на порядок меньше; лимит нужен, чтобы
-/// `sx*sx` и counts не уходили в Inf на битом входе). Аудит 2026-12-10:
-/// один кадр NaN отравлял smoothed-состояние навсегда.
+/// Sanitize a single gyro input: non-finite → 0, finite values clamped to ±5000 °/s
+/// (physically achievable values are an order of magnitude lower; the limit exists
+/// so `sx*sx` and counts do not go to Inf on corrupted input). Audit 2026-12-10:
+/// a single NaN frame poisoned the smoothed state forever.
 fn sanitize_axis(value: f32) -> f32 {
     if value.is_finite() {
         value.clamp(-5000.0, 5000.0)
@@ -243,7 +243,7 @@ fn apply_deadzone(value: f32, deadzone: f32) -> f32 {
 pub struct GyroOutput {
     pub mouse_dx: i32,
     pub mouse_dy: i32,
-    /// Отклонение виртуального стика (gyro→stick или flick), если есть.
+    /// Virtual stick deflection (gyro→stick or flick), if any.
     pub stick: Option<(i16, i16)>,
     pub flick_active: bool,
 }
@@ -268,10 +268,10 @@ impl GyroProcessor {
         *self = Self::default();
     }
 
-    /// `active` решает вызывающий: activation_button/invert И разрешённый
-    /// enabled (мастер-переключатель GyroOn/Off поверх профиля) — так
-    /// движок не клонирует настройки на каждый кадр (аудит 2026-12-13,
-    /// P2-2). `dt_ms` — дробный dt кадра в мс (демон считает по Instant).
+    /// `active` is decided by the caller: activation_button/invert AND the allowed
+    /// enabled (the GyroOn/Off master switch on top of the profile) — this way
+    /// the engine does not clone the settings on every frame (audit 2026-12-13,
+    /// P2-2). `dt_ms` is the fractional frame dt in ms (the daemon computes it via Instant).
     pub fn process(
         &mut self,
         settings: &GyroSettings,
@@ -289,8 +289,8 @@ impl GyroProcessor {
             return out;
         }
         let dt_s = dt_ms.clamp(0.0, 100.0) / 1000.0;
-        // Страховка от уже отравленного состояния (напр., кадр до санитайза):
-        // не-finite smoothed/remainder сбрасывается, а не живёт вечно.
+        // Safety net against an already-poisoned state (e.g. a frame before sanitization):
+        // non-finite smoothed/remainder is reset instead of living forever.
         if !self.smoothed_pitch.is_finite() {
             self.smoothed_pitch = 0.0;
         }
@@ -316,8 +316,8 @@ impl GyroProcessor {
         if settings.invert_y {
             sy = -sy;
         }
-        // Flick stick: резкий поворот даёт полное отклонение стика
-        // в направлении поворота на duration_ms, с кулдауном от спама.
+        // Flick stick: a sharp turn gives full stick deflection
+        // in the turn direction for duration_ms, with a cooldown against spam.
         if settings.flick.enabled {
             let mag = (sx * sx + sy * sy).sqrt();
             if mag >= settings.flick.threshold_dps
@@ -342,8 +342,8 @@ impl GyroProcessor {
         }
         match settings.target {
             GyroTarget::Mouse => {
-                // Не-finite counts (напр., sensitivity=Inf в ручном профиле)
-                // не должны отравлять remainder: такой кадр даёт 0 counts.
+                // Non-finite counts (e.g. sensitivity=Inf in a hand-written profile)
+                // must not poison the remainder: such a frame yields 0 counts.
                 let counts_x = sx * dt_s * settings.sensitivity_x + self.remainder_x;
                 let counts_y = sy * dt_s * settings.sensitivity_y + self.remainder_y;
                 let counts_x = if counts_x.is_finite() { counts_x } else { 0.0 };
@@ -364,8 +364,8 @@ impl GyroProcessor {
     }
 }
 
-/// Виртуальный gyro из отклонения стика: [pitch, yaw, roll] в °/с.
-/// Нужен играм, ожидающим gyro, когда источник — стик (и для p4-6).
+/// Virtual gyro from stick deflection: [pitch, yaw, roll] in °/s.
+/// Needed by games that expect gyro when the source is a stick (and for p4-6).
 pub fn virtual_gyro(
     settings: &VirtualGyroSettings,
     lx: i16,
@@ -421,8 +421,8 @@ mod tests {
     fn mouse_accumulates_subpixel_remainder() {
         let s = mouse_settings();
         let mut p = GyroProcessor::new();
-        // 10 °/с yaw * 0.016 с * 2 counts/° = 0.32 counts за кадр:
-        // целое смещение появляется только на 4-м кадре.
+        // 10 °/s yaw * 0.016 s * 2 counts/° = 0.32 counts per frame:
+        // an integer displacement appears only on the 4th frame.
         let mut total = 0;
         for frame in 0..4 {
             total += p
@@ -439,7 +439,7 @@ mod tests {
         s.stick_full_scale_dps = 600.0;
         let mut p = GyroProcessor::new();
         let out = p.process(&s, [0.0, 300.0, 0.0], 16.0, 0, true);
-        // 300/600 * sensitivity 2.0 = 1.0 — полное отклонение.
+        // 300/600 * sensitivity 2.0 = 1.0 — full deflection.
         assert_eq!(out.stick, Some((32767, 0)));
         let out = p.process(&s, [0.0, 150.0, 0.0], 16.0, 16, true);
         assert_eq!(out.stick, Some((16384, 0)));
@@ -489,8 +489,8 @@ mod tests {
 
     #[test]
     fn nan_and_inf_frames_do_not_poison_processor() {
-        // Аудит 2026-12-10: кадр NaN отравлял smoothed навсегда, Inf давал
-        // dx=i32::MAX. После битого кадра валидный ввод обязан работать.
+        // Audit 2026-12-10: a NaN frame poisoned smoothed forever, Inf produced
+        // dx=i32::MAX. After a corrupted frame, valid input must work.
         let s = mouse_settings();
         let mut p = GyroProcessor::new();
         let out = p.process(&s, [f32::NAN, f32::NAN, 0.0], 16.0, 0, true);
@@ -498,7 +498,7 @@ mod tests {
         assert_eq!(out.mouse_dy, 0);
         let out = p.process(&s, [0.0, f32::INFINITY, 0.0], 16.0, 16, true);
         assert!(out.mouse_dx.abs() < 10_000);
-        // Валидный кадр после битых снова двигает мышь и не залипает в NaN.
+        // A valid frame after the corrupted ones moves the mouse again and does not stick in NaN.
         let mut total = 0;
         for frame in 0..4 {
             total += p

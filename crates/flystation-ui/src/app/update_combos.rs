@@ -48,7 +48,7 @@ pub(crate) fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<
                 state.combo_button_capture = Some((idx, j));
                 state.combo_button_armed = false;
                 state.combo_button_seq = 0;
-                // Mute глушит вывод, первый запрос пропускает историю буфера.
+                // Mute silences the output, the first request skips the buffer history.
                 Task::batch([
                     macro_mute_task(&state.backend, true),
                     button_events_task(state, 0, true),

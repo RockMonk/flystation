@@ -1,11 +1,11 @@
-//! Config-блобы устройства V1 (Фаза 5), формат — по flydigictl
+//! V1 device config blobs (Phase 5); format per flydigictl
 //! (`pkg/flydigi/config` + `pkg/flydigi/protocol/dinput`).
 //!
-//! Транспорт: чтение — команда 235 (основной конфиг, 52 пакета) или 229
-//! (LED, 49 пакетов); каждый ответный репорт несёт индекс пакета в байте 3,
-//! 10 байт данных в байтах 5..15 и эхо команды в байте 15. Запись — команды
-//! 234/231, пакеты по 14 байт, ACK — репорт с тем же эхо и номером пакета
-//! в байте 3. Чистая логика без I/O: транспорт живёт в CLI/демоне.
+//! Transport: reading — command 235 (main config, 52 packets) or 229
+//! (LED, 49 packets); each reply report carries the packet index in byte 3,
+//! 10 data bytes in bytes 5..15, and the command echo in byte 15. Writing — commands
+//! 234/231, 14-byte packets; the ACK is a report with the same echo and the packet number
+//! in byte 3. Pure logic with no I/O: the transport lives in the CLI/daemon.
 
 use crate::v1::{CMD_READ_CONFIG, CMD_READ_LED_CONFIG, CMD_WRITE_CONFIG, CMD_WRITE_LED_CONFIG};
 
@@ -19,7 +19,7 @@ const INNER_CONFIG: u8 = 34;
 const INNER_LED: u8 = 51;
 const PARCEL_MARKER: u8 = 160;
 
-/// Запрос чтения конфига: 12 байт `[05, cmd, config_id, 0…]`.
+/// Config read request: 12 bytes `[05, cmd, config_id, 0…]`.
 pub fn read_config_request(led: bool, config_id: u8) -> [u8; 12] {
     let mut p = [0u8; 12];
     p[0] = 0x05;
@@ -32,7 +32,7 @@ pub fn read_config_request(led: bool, config_id: u8) -> [u8; 12] {
     p
 }
 
-/// Репорт — пакет ответа на чтение конфига/LED с ожидаемым эхо команды.
+/// The report is a config/LED read reply packet with the expected command echo.
 pub fn is_config_packet(report: &[u8], led: bool) -> bool {
     let cmd = if led {
         CMD_READ_LED_CONFIG
@@ -42,7 +42,7 @@ pub fn is_config_packet(report: &[u8], led: bool) -> bool {
     report.len() >= 16 && report[0] == 0x04 && report[1] != 0xFE && report[15] == cmd
 }
 
-/// Репорт — ACK пакета записи (эхо 234/231, номер пакета в байте 3).
+/// The report is a write-packet ACK (echo 234/231, packet number in byte 3).
 pub fn write_ack(report: &[u8], led: bool) -> Option<u8> {
     let cmd = if led {
         CMD_WRITE_LED_CONFIG
@@ -56,26 +56,26 @@ pub fn write_ack(report: &[u8], led: bool) -> Option<u8> {
     }
 }
 
-/// Итог скармливания одного репорта `ConfigReader::feed`.
+/// Outcome of feeding a single report to `ConfigReader::feed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeedOutcome {
-    /// Валидный пакет принят (в том числе не по порядку).
+    /// A valid packet was accepted (including out of order).
     Accepted,
-    /// Повтор уже принятого пакета — игнорируется без сброса состояния.
+    /// Repeat of an already accepted packet — ignored without resetting state.
     Duplicate,
-    /// Пакет не из этой передачи (эхо/маркер), состояние не тронуто.
+    /// Packet not from this transfer (echo/marker); state untouched.
     Invalid,
 }
 
-/// Аккумулятор пакетов чтения: пакеты складываются по индексу в любом
-/// порядке, чтение завершено, когда получены все. Живой Vader 2
-/// (DeviceType 20, донгл 2.4G) теряет ~15% пакетов передачи 235 в
-/// каждой попытке (команда 235, эхо в байте 15) — строго последовательный
-/// приём, как в `internal.ConfigReader` flydigictl, на нём не собирается
-/// никогда (нужны все 52 пакета подряд без единого пропуска); вызывающий
-/// при таймауте повторяет запрос и ДОСЫЛАЕТ недостающее в тот же ридер
-/// (см. ретраи в `DeviceOpRunner`), поэтому между попытками аккумулятор
-/// не сбрасывается.
+/// Read-packet accumulator: packets are stored by index in any
+/// order; the read is complete once all have arrived. A live Vader 2
+/// (DeviceType 20, 2.4G dongle) loses ~15% of the packets of a 235 transfer
+/// on every attempt (command 235, echo in byte 15) — strictly sequential
+/// reception, like flydigictl's `internal.ConfigReader`, never completes on it
+/// (it needs all 52 packets in a row without a single gap); on timeout the caller
+/// repeats the request and TOPS UP the missing packets into the same reader
+/// (see the retries in `DeviceOpRunner`), so the accumulator is not reset
+/// between attempts.
 #[derive(Debug, Clone)]
 pub struct ConfigReader {
     total: usize,
@@ -99,8 +99,8 @@ impl ConfigReader {
         self.got.iter_mut().for_each(|g| *g = false);
         self.buf.iter_mut().for_each(|b| *b = 0);
     }
-    /// Скормить репорт; итог — [`FeedOutcome`]. Пакет с новым индексом
-    /// принимается независимо от порядка; повтор — `Duplicate`.
+    /// Feed a report; the outcome is [`FeedOutcome`]. A packet with a new index
+    /// is accepted regardless of order; a repeat yields `Duplicate`.
     pub fn feed(&mut self, report: &[u8], led: bool) -> FeedOutcome {
         if !is_config_packet(report, led) {
             return FeedOutcome::Invalid;
@@ -119,8 +119,8 @@ impl ConfigReader {
         self.received += 1;
         FeedOutcome::Accepted
     }
-    /// Сколько уникальных пакетов принято (прогресс между попытками
-    /// чтения у вызывающего: пакеты дособираются с разных передач).
+    /// How many unique packets have been accepted (progress across the caller's
+    /// read attempts: packets are topped up from different transfers).
     pub fn received(&self) -> usize {
         self.received
     }
@@ -132,17 +132,17 @@ impl ConfigReader {
     }
 }
 
-/// Пакеты записи по `parcels.go`: заголовок `[05, 234, nPkts, 160, cfgId]`
-/// (LED: `[05, 231, cfgId, nPkts]`), далее пакеты
-/// `[05, inner, data×10, 160, idx]`, inner = 34 (конфиг) / 51 (LED).
+/// Write packets per `parcels.go`: header `[05, 234, nPkts, 160, cfgId]`
+/// (LED: `[05, 231, cfgId, nPkts]`), then packets
+/// `[05, inner, data×10, 160, idx]`, inner = 34 (config) / 51 (LED).
 pub fn build_write_parcels(
     data: &[u8],
     config_id: u8,
     led: bool,
 ) -> Result<Vec<[u8; PACKET_LEN]>, String> {
     let parcel_count = data.len().div_ceil(PARCEL_LEN);
-    // Аудит 2026-12-10: счётчик пакетов в заголовке и индексы — u8;
-    // раньше >255 пакетов молча truncat'ились в заголовке.
+    // Audit 2026-12-10: the packet count in the header and the indices are u8;
+    // previously >255 packets were silently truncated in the header.
     if parcel_count > u8::MAX as usize {
         return Err(format!(
             "данные слишком большие для протокола записи: {parcel_count} пакетов > 255"
@@ -180,20 +180,20 @@ pub fn build_write_parcels(
     Ok(out)
 }
 
-/// Максимум отправок одного пакета записи (1 первая + 2 повтора),
-/// как `maxRetries = 3` в `ConfigWriter.Send` flydigictl.
+/// Maximum sends of a single write packet (1 initial + 2 retries),
+/// like `maxRetries = 3` in flydigictl's `ConfigWriter.Send`.
 pub const WRITE_MAX_RETRIES: u8 = 3;
 
-/// Сессия записи конфига: чистая логика без I/O (Фаза 5 p5-2).
+/// Config write session: pure logic with no I/O (Phase 5 p5-2).
 ///
-/// Транспорт шлёт `next_packet()`, ждёт ACK и вызывает
-/// `on_ack()` при репорте с `write_ack()`, `on_timeout()` при таймауте.
-/// Устройство использует одну из двух схем нумерации ACK (flydigictl
-/// ждёт `ack >= i` по номеру чанка; устройство может слать номер пакета
-/// данных). Схема фиксируется по первому data-ACK сессии: смешанные
-/// схемы в одной сессии не принимаются — дублирующийся ACK предыдущего
-/// пакета раньше преждевременно подтверждал текущий (аудит 2026-12-10).
-/// Устаревшие ACK игнорируются, повторы ограничены WRITE_MAX_RETRIES.
+/// The transport sends `next_packet()`, waits for an ACK, and calls
+/// `on_ack()` on a report matching `write_ack()`, `on_timeout()` on timeout.
+/// The device uses one of two ACK numbering schemes (flydigictl
+/// expects `ack >= i` by chunk number; the device may send the data packet
+/// number). The scheme is fixed by the session's first data ACK: mixed
+/// schemes within one session are not accepted — a duplicate ACK of the previous
+/// packet used to prematurely acknowledge the current one (audit 2026-12-10).
+/// Stale ACKs are ignored; retries are capped at WRITE_MAX_RETRIES.
 #[derive(Debug, Clone)]
 pub struct ConfigWriteSession {
     parcels: Vec<[u8; PACKET_LEN]>,
@@ -202,12 +202,12 @@ pub struct ConfigWriteSession {
     ack_scheme: Option<AckScheme>,
 }
 
-/// Схема нумерации data-ACK, зафиксированная сессией.
+/// Data-ACK numbering scheme locked in by the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AckScheme {
-    /// `ack == index` (номер пакета записи, заголовок — 0).
+    /// `ack == index` (write packet number, header is 0).
     Index,
-    /// `ack + 1 == index` (номер чанка данных, первый чанк — 0).
+    /// `ack + 1 == index` (data chunk number, first chunk is 0).
     Chunk,
 }
 
@@ -241,11 +241,11 @@ impl ConfigWriteSession {
         self.index >= self.parcels.len()
     }
 
-    /// Принять ACK; `true` — пакет подтверждён, сессия перешла к следующему.
-    /// Заголовок подтверждается ACK 255 (проверено на железе: после
-    /// заголовка 231 устройство шлёт `04 FF F0 FF … E7`) или ACK 0.
-    /// Пакеты данных — по зафиксированной схеме (см. struct): первый
-    /// data-ACK выбирает схему, дальше только она.
+    /// Accept an ACK; `true` means the packet was acknowledged and the session advanced.
+    /// The header is acknowledged by ACK 255 (verified on hardware: after
+    /// a 231 header the device sends `04 FF F0 FF … E7`) or ACK 0.
+    /// Data packets follow the locked-in scheme (see the struct): the first
+    /// data ACK selects the scheme, and only that scheme is used afterwards.
     pub fn on_ack(&mut self, ack: u8) -> bool {
         if self.is_finished() {
             return false;
@@ -281,17 +281,17 @@ impl ConfigWriteSession {
         true
     }
 
-    /// Таймаут ожидания ACK; `true` — повторить текущий пакет,
-    /// `false` — ретраи исчерпаны, запись прервана.
+    /// ACK wait timeout; `true` — retry the current packet,
+    /// `false` — retries exhausted, write aborted.
     pub fn on_timeout(&mut self) -> bool {
         self.attempts = self.attempts.saturating_add(1);
         self.attempts < WRITE_MAX_RETRIES
     }
 
-    /// Пропустить пакет, ACK на который так и не пришёл, и продолжить
-    /// запись остальных. Нужно для LED: устройство применяет пакет, но
-    /// иногда теряет все ACK; фактическое состояние всё равно проверяется
-    /// read-back, а при несовпадении выполняется откат.
+    /// Skip a packet whose ACK never arrived and continue writing
+    /// the rest. Needed for LED: the device applies the packet but
+    /// sometimes loses all ACKs; the actual state is verified by read-back
+    /// anyway, and a mismatch triggers a rollback.
     pub fn skip_unacked(&mut self) {
         if !self.is_finished() {
             self.index += 1;
@@ -336,8 +336,8 @@ impl Curve {
     }
 }
 
-/// Одна клавиша KeyMapping: 3 байта (цель, turbo_type, turbo).
-/// Цель 255 = без ремапа, 254 = не-геймпадное назначение (как в marshal.go).
+/// One KeyMapping key: 3 bytes (target, turbo_type, turbo).
+/// Target 255 = no remap, 254 = non-gamepad assignment (as in marshal.go).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KeyMappingEntry {
     pub target: u8,
@@ -365,7 +365,7 @@ pub struct MotorSide {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MotorConfig {
-    /// В wire-формате main_switch инвертирован: 0 = включён.
+    /// In the wire format main_switch is inverted: 0 = enabled.
     pub main_switch: bool,
     pub left: MotorSide,
     pub right: MotorSide,
@@ -454,13 +454,13 @@ pub struct MotionConfig {
     pub open_key_ext_id: u8,
 }
 
-/// Основной config-блоб: секции фиксированных смещений `getConfigListsV2`
-/// (0..230) плюс сырой хвост макросов — он сохраняется как есть, чтобы
-/// roundtrip был побитовым и чужие макросы не терялись при записи.
+/// Main config blob: fixed-offset sections of `getConfigListsV2`
+/// (0..230) plus the raw macro tail — kept as-is so the roundtrip
+/// is bit-exact and foreign macros are not lost on write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceConfig {
     pub version: [u8; 2],
-    /// Wire-байт длины пакета; в структуре — значение минус 1, как в flydigictl.
+    /// Wire byte of the packet length; in the struct it is the value minus 1, as in flydigictl.
     pub package_length: u8,
     pub led: BasicLed,
     pub keys: Vec<KeyMappingEntry>,
@@ -470,14 +470,14 @@ pub struct DeviceConfig {
     pub right_trigger_curve: Curve,
     pub motion: MotionConfig,
     pub motor: MotorConfig,
-    /// TriggerMotor: main_switch (инвертирован в wire) + 4 набора по 7 байт.
+    /// TriggerMotor: main_switch (inverted on the wire) + 4 sets of 7 bytes.
     pub trigger_motor_switch: bool,
     pub trigger_motor: [TriggerMotorSet; 4],
     pub lunpan: [u8; 2],
     pub auto_left: AutoTrigger,
     pub auto_right: AutoTrigger,
-    /// Байты 225.. исходного блоба: заголовок макросов (5 байт 0xFF при записи
-    /// из flydigictl) и сами макросы — roundtrip без изменений.
+    /// Bytes 225.. of the original blob: macro header (5 bytes of 0xFF when written
+    /// by flydigictl) and the macros themselves — roundtripped unchanged.
     pub macro_tail: Vec<u8>,
 }
 
@@ -488,9 +488,9 @@ pub fn parse_config(data: &[u8]) -> Result<DeviceConfig, String> {
             data.len()
         ));
     }
-    // Vader 3 Pro отдаёт версию 0.2, Vader 4 Pro — 1.3: major 0 и 1 оба
-    // валидны, раскладка секций по смещениям совпадает (проверено на живом
-    // блобе: кривые, мотор, motion — на своих местах). Default — 0.0/0.1.
+    // Vader 3 Pro reports version 0.2, Vader 4 Pro — 1.3: major 0 and 1 are both
+    // valid, and the section layout by offsets matches (verified on a live
+    // blob: curves, motor, motion are all in place). Default is 0.0/0.1.
     if data[0] > 1 || (data[0] == 0 && data[1] < 2) {
         return Err(format!(
             "неподдерживаемая версия конфига: {}.{}",
@@ -574,9 +574,9 @@ pub fn parse_config(data: &[u8]) -> Result<DeviceConfig, String> {
     })
 }
 
-/// Сериализация в порядке `ConvertByteByGConfig`; секции макросов берутся
-/// из `macro_tail` как есть (первые 5 байт — разделитель 0xFF при исходной
-/// записи flydigictl, последние 2 байта блоба — 0xFF 0xFF).
+/// Serialization in `ConvertByteByGConfig` order; the macro sections are taken
+/// from `macro_tail` as-is (the first 5 bytes are the 0xFF separator when originally
+/// written by flydigictl; the last 2 bytes of the blob are 0xFF 0xFF).
 pub fn serialize_config(cfg: &DeviceConfig) -> Vec<u8> {
     let mut out = Vec::with_capacity(230 + cfg.macro_tail.len());
     out.extend_from_slice(&cfg.version);
@@ -625,7 +625,7 @@ pub fn serialize_config(cfg: &DeviceConfig) -> Vec<u8> {
     out
 }
 
-/// Motion-секция V1-конфига (7 байт, `MotionMappingBean` Space Station).
+/// Motion section of the V1 config (7 bytes, Space Station's `MotionMappingBean`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MotionConfigV1 {
     pub map_type: u8,
@@ -637,61 +637,61 @@ pub struct MotionConfigV1 {
     pub open_key_ext_id: u8,
 }
 
-/// Основной config-блоб поколения V1 (версия 0.1): Vader 2 (DeviceType
-/// 20/21/23) и Vader 2 Pro (22). Раскладка — по живому дампу DeviceType 20
-/// (2026-12-12: имя GBK, LED `20 00 1e 00 00 74 ff…`, дефолтные кривые
-/// стиков `00 40 40 7f 7f`×2 легли ровно) и декомпилированному
+/// Main config blob of the V1 generation (version 0.1): Vader 2 (DeviceType
+/// 20/21/23) and Vader 2 Pro (22). Layout per a live DeviceType 20 dump
+/// (2026-12-12: GBK name, LED `20 00 1e 00 00 74 ff…`, default stick
+/// curves `00 40 40 7f 7f`×2 fit exactly) and the decompiled
 /// Space Station 1.0.5.6 (`ApexSpace.ConfigUtils.getConfigByListByte`);
-/// flydigictl этот формат отвергает как «can't parse config V1»:
+/// flydigictl rejects this format as "can't parse config V1":
 ///
 /// ```text
-/// 0..2    версия «0.1»
-/// 2..14   имя профиля, 12 байт GBK (живой пад: «我的默认配置»)
-/// 14..24  Basic LED (тот же 10-байтовый блок, что в V2)
-/// 24..56  KeyMapping: 32 ключа × 1 байт (255 = без ремапа), НЕ тройки V2
-/// 56..66  JoyMapping: (zero, p0x, p0y, p1x, p1y) × 2 стика
-/// 66..76  резерв: официальный писатель дублирует туда JoyMapping,
-///         парсер пропускает; roundtrip обязан сохранять как есть
-/// 76..83  MotionMapping (7 байт, см. MotionConfigV1)
+/// 0..2    version "0.1"
+/// 2..14   profile name, 12 bytes GBK (live pad: «我的默认配置»)
+/// 14..24  Basic LED (the same 10-byte block as in V2)
+/// 24..56  KeyMapping: 32 keys × 1 byte (255 = no remap), NOT V2 triplets
+/// 56..66  JoyMapping: (zero, p0x, p0y, p1x, p1y) × 2 sticks
+/// 66..76  reserved: the official writer duplicates JoyMapping there,
+///         the parser skips it; the roundtrip must preserve it as-is
+/// 76..83  MotionMapping (7 bytes, see MotionConfigV1)
 /// 83      Motor level
 /// 84..86  Lunpan: type, rev
-/// 86..    макросы (count + заголовок + шаги) — сохраняются как есть
+/// 86..    macros (count + header + steps) — preserved as-is
 /// ```
 ///
-/// Отдельного LED-блоба (команда 229) у этого поколения нет: живой
-/// Vader 2 на 229 молчит — подсветка живёт в Basic LED основного блоба.
-/// Запись разрешена для Vader 2/2 Pro (`V1Model::config_writable` = true):
-/// полный 520-байтный блоб с read-back подтверждён на железе LED-патчем
-/// и патчем лимитов моторов (2026-12-13/14). Apex 4 / Vader 3 Pro — только
-/// чтение (раскладка не проверена). Сериализатор используется LED-патчем
-/// и roundtrip-проверкой; `macro_tail` (86..) сохраняется как есть, включая
-/// структуру лимитов моторов на байтах 145..154 (см. FIXES 2026-12-13).
+/// This generation has no separate LED blob (command 229): a live
+/// Vader 2 stays silent on 229 — lighting lives in the main blob's Basic LED.
+/// Writing is allowed for Vader 2/2 Pro (`V1Model::config_writable` = true):
+/// the full 520-byte blob with read-back was confirmed on hardware by the LED patch
+/// and the motor-limits patch (2026-12-13/14). Apex 4 / Vader 3 Pro are read-only
+/// (layout not verified). The serializer is used by the LED patch
+/// and the roundtrip check; `macro_tail` (86..) is preserved as-is, including
+/// the motor-limits structure at bytes 145..154 (see FIXES 2026-12-13).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceConfigV1 {
     pub version: [u8; 2],
-    /// Сырые байты имени профиля (12, GBK, дополнены нулями).
+    /// Raw profile name bytes (12, GBK, zero-padded).
     pub name_raw: [u8; 12],
     pub led: BasicLed,
-    /// 32 ключа × 1 байт цели (255 = без ремапа).
+    /// 32 keys × 1 target byte (255 = no remap).
     pub keys: [u8; 32],
-    /// JoyMapping как на проводе: [zero, p0x, p0y, p1x, p1y] × 2 стика.
+    /// JoyMapping as on the wire: [zero, p0x, p0y, p1x, p1y] × 2 sticks.
     pub joy: [u8; 10],
-    /// Байты 66..76 — официальный парсер их пропускает, roundtrip хранит.
+    /// Bytes 66..76 — the official parser skips them, the roundtrip keeps them.
     pub reserved_66_76: [u8; 10],
     pub motion: MotionConfigV1,
     pub motor_level: u8,
     pub lunpan: [u8; 2],
-    /// Байты 86.. исходного блоба (макросы) — сохраняются как есть.
+    /// Bytes 86.. of the original blob (macros) — preserved as-is.
     pub macro_tail: Vec<u8>,
 }
 
-/// Блоб поколения V1 (версия 0.1 и длина не меньше фиксированной части)?
+/// Is this a V1-generation blob (version 0.1 and length at least the fixed part)?
 pub fn is_v1_config(data: &[u8]) -> bool {
     data.len() >= 86 && data[0] == 0 && data[1] == 1
 }
 
-/// Имя профиля V1 из GBK-байт: хвостовые нули отрезаются, остальное
-/// декодируется GBK (официальное имя по умолчанию — «我的默认配置»).
+/// V1 profile name from GBK bytes: trailing zeros are trimmed, the rest
+/// is decoded as GBK (the official default name is «我的默认配置»).
 pub fn config_name_v1(name_raw: &[u8; 12]) -> String {
     let end = name_raw
         .iter()
@@ -750,9 +750,9 @@ pub fn parse_config_v1(data: &[u8]) -> Result<DeviceConfigV1, String> {
     })
 }
 
-/// Сериализация V1 в порядке официального `getDoubleListByConfig`;
-/// заголовок LED берётся из структуры (не хардкодим 32), чтобы roundtrip
-/// был побитовым на любом валидном входе.
+/// V1 serialization in the official `getDoubleListByConfig` order;
+/// the LED header is taken from the struct (not hardcoded to 32) so the roundtrip
+/// is bit-exact for any valid input.
 pub fn serialize_config_v1(cfg: &DeviceConfigV1) -> Vec<u8> {
     let mut out = Vec::with_capacity(86 + cfg.macro_tail.len());
     out.extend_from_slice(&cfg.version);
@@ -778,8 +778,8 @@ pub fn serialize_config_v1(cfg: &DeviceConfigV1) -> Vec<u8> {
     out
 }
 
-/// LED-конфиг (`NewLedConfigBean`): заголовок 20 байт + группы RGB.
-/// flydigictl читает 15 групп по 10 юнитов — данных на 16 групп не хватает.
+/// LED config (`NewLedConfigBean`): 20-byte header + RGB groups.
+/// flydigictl reads 15 groups of 10 units — there is not enough data for 16 groups.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedConfig {
     pub version: [u8; 2],
@@ -791,7 +791,7 @@ pub struct LedConfig {
     pub rgb_num: u8,
     pub mode: u8,
     pub reserve: [u8; 11],
-    /// RGB-тройки: группа × юнит × [R, G, B], на проводе — подряд.
+    /// RGB triplets: group × unit × [R, G, B], contiguous on the wire.
     pub units: Vec<[u8; 3]>,
 }
 
@@ -846,12 +846,12 @@ pub fn serialize_led_config(cfg: &LedConfig) -> Vec<u8> {
     out
 }
 
-/// Блоб для записи LED: устройство хранит ровно LED_BLOB_LEN байт
-/// (49 пакетов) и не подтверждает 50-й пакет данных, что показал живой
-/// тест записи 500-байтного steady-блоба (16 групп). Поэтому сериализация
-/// для записи урезается/дополняется нулями до 490 байт: у steady лишняя
-/// 16-я группа целиком нулевая, у остальных режимов недостающий хвост —
-/// нули, которые устройство и так отдаёт при чтении.
+/// Blob for LED writing: the device stores exactly LED_BLOB_LEN bytes
+/// (49 packets) and does not acknowledge the 50th data packet, as shown by a live
+/// write test of a 500-byte steady blob (16 groups). So the write serialization
+/// is truncated/zero-padded to 490 bytes: for steady the extra
+/// 16th group is entirely zero; for other modes the missing tail is
+/// zeros, which the device returns on read anyway.
 pub fn serialize_led_write_blob(cfg: &LedConfig) -> Vec<u8> {
     let mut out = serialize_led_config(cfg);
     out.resize(LED_BLOB_LEN, 0);
@@ -859,8 +859,8 @@ pub fn serialize_led_write_blob(cfg: &LedConfig) -> Vec<u8> {
 }
 
 impl LedConfig {
-    /// Режим Steady одним цветом (аналог `SetSteady`): 5 активных групп,
-    /// первый юнит каждой — заданный цвет, остальные — чёрные.
+    /// Single-color Steady mode (analog of `SetSteady`): 5 active groups,
+    /// the first unit of each is the given color, the rest are black.
     pub fn set_steady(&mut self, rgb: [u8; 3], brightness: u8) {
         self.mode = 5;
         self.rgb_num = 5;
@@ -872,15 +872,15 @@ impl LedConfig {
             self.units[g * LED_UNITS_PER_GROUP] = rgb;
         }
     }
-    /// Режим Streamlined (аналог `SetStreamlined`): скорость 0..=100 →
-    /// loop_time = 100 − speed. 10 юнитов группы — это КАДРЫ анимации,
-    /// а не одновременно горящие светодиоды: устройство проигрывает их
-    /// по кругу с периодом loop_time (в режиме Breathing кадры чередуют
-    /// цвет/чёрный — тем же механизмом). Данные — покадровая палитра
-    /// референса flydigictl (`ledUnits[0]`, getLedGroupList(0, 5)):
-    /// 6 радужных кадров + 4 синих на группу. Заливка всех кадров одним
-    /// цветом давала статичную радугу без смены цвета (замечание
-    /// пользователя 2026-12-06).
+    /// Streamlined mode (analog of `SetStreamlined`): speed 0..=100 →
+    /// loop_time = 100 − speed. The 10 units of a group are animation FRAMES,
+    /// not simultaneously lit LEDs: the device plays them
+    /// in a loop with period loop_time (in Breathing mode the frames alternate
+    /// color/black — same mechanism). The data is the frame-by-frame palette
+    /// from the flydigictl reference (`ledUnits[0]`, getLedGroupList(0, 5)):
+    /// 6 rainbow frames + 4 blue ones per group. Filling all frames with a single
+    /// color produced a static rainbow with no color change (user
+    /// report 2026-12-06).
     pub fn set_streamlined(&mut self, speed: u8, brightness: u8) {
         self.mode = 1;
         self.config_type = 0;
@@ -1022,9 +1022,9 @@ mod tests {
 
     #[test]
     fn reader_buffers_out_of_order_and_merges_across_attempts() {
-        // Живой Vader 2 теряет пакеты передачи в каждой попытке —
-        // ридер обязан дособирать недостающее из повторных передач:
-        // пакеты принимаются в любом порядке, дубли не теряют принятое.
+        // A live Vader 2 loses transfer packets on every attempt —
+        // the reader must top up the missing ones from repeated transfers:
+        // packets are accepted in any order, duplicates do not discard what was accepted.
         let blob = sample_blob();
         let packet = |i: usize| {
             let mut r = [0u8; 32];
@@ -1035,14 +1035,14 @@ mod tests {
             r
         };
         let mut reader = ConfigReader::new(false);
-        // «Попытка 1»: чётные пакеты + пропуск + дубль.
+        // "Attempt 1": even packets + a gap + a duplicate.
         for i in (0..CONFIG_PACKETS).step_by(2) {
             assert_eq!(reader.feed(&packet(i), false), FeedOutcome::Accepted);
         }
         assert!(!reader.is_finished());
         assert_eq!(reader.feed(&packet(0), false), FeedOutcome::Duplicate);
-        // «Попытка 2» (без reset): все пакеты заново — чётные дубли,
-        // нечётные дособирают блоб.
+        // "Attempt 2" (no reset): all packets again — evens are duplicates,
+        // odds top up the blob.
         for i in 0..CONFIG_PACKETS {
             let want = if i % 2 == 0 {
                 FeedOutcome::Duplicate
@@ -1053,15 +1053,15 @@ mod tests {
         }
         assert!(reader.is_finished());
         assert_eq!(reader.data().unwrap(), &blob[..]);
-        // Reset возвращает аккумулятор в исходное состояние.
+        // Reset returns the accumulator to its initial state.
         reader.reset();
         assert!(!reader.is_finished());
         assert_eq!(reader.feed(&packet(1), false), FeedOutcome::Accepted);
     }
 
-    /// Синтетический V1-блоб по земельным меткам живого Vader 2
-    /// (DeviceType 20, 2026-12-12): имя GBK «我的默认配置», LED
-    /// (32, mode 0, period 30, light 0, 00 74 FF ×2), дефолтные стики.
+    /// Synthetic V1 blob based on landmarks from a live Vader 2
+    /// (DeviceType 20, 2026-12-12): GBK name «我的默认配置», LED
+    /// (32, mode 0, period 30, light 0, 00 74 FF ×2), default sticks.
     fn sample_v1_blob() -> Vec<u8> {
         let mut d = Vec::with_capacity(520);
         d.extend_from_slice(&[0, 1]);
@@ -1079,7 +1079,7 @@ mod tests {
         d.extend_from_slice(&keys);
         d.extend_from_slice(&[0, 64, 64, 127, 127, 0, 64, 64, 127, 127]);
         d.extend_from_slice(&[0, 127, 127, 255, 255, 0, 127, 127, 255, 255]);
-        d.extend_from_slice(&[2, 16, 0, 7, 25, 0, 0]); // motion (живой пад)
+        d.extend_from_slice(&[2, 16, 0, 7, 25, 0, 0]); // motion (live pad)
         d.push(0); // motor level
         d.extend_from_slice(&[0, 0]); // lunpan
         d.extend_from_slice(&[1, 0, 0, 0, 0, 0, 16, 4, 0, 1, 10, 0, 5, 1]);
@@ -1091,7 +1091,7 @@ mod tests {
     fn v1_config_parses_live_landmarks_and_roundtrips() {
         let blob = sample_v1_blob();
         assert!(is_v1_config(&blob));
-        // V2-парсер поколение V1 отвергает (как flydigictl).
+        // The V2 parser rejects the V1 generation (like flydigictl).
         assert!(parse_config(&blob).is_err());
         let cfg = parse_config_v1(&blob).unwrap();
         assert_eq!(cfg.version, [0, 1]);
@@ -1112,7 +1112,7 @@ mod tests {
         assert_eq!(cfg.motion.sensitivity, 25);
         assert_eq!(cfg.motor_level, 0);
         assert_eq!(&cfg.macro_tail, &blob[86..]);
-        // Roundtrip побитово.
+        // Bit-exact roundtrip.
         assert_eq!(serialize_config_v1(&cfg), blob);
     }
 
@@ -1128,12 +1128,12 @@ mod tests {
 
     #[test]
     fn write_parcels_reject_oversized_data() {
-        // Аудит 2026-12-10: >255 пакетов раньше молча truncat'ились (u8).
+        // Audit 2026-12-10: >255 packets used to be silently truncated (u8).
         let big = vec![0u8; 256 * PARCEL_LEN];
         assert!(build_write_parcels(&big, 0, false).is_err());
         assert!(build_write_parcels(&big, 0, true).is_err());
         assert!(ConfigWriteSession::try_new(&big, 0, false).is_err());
-        // Ровно 255 пакетов — ещё помещается.
+        // Exactly 255 packets still fits.
         let max_ok = vec![0u8; 255 * PARCEL_LEN];
         assert_eq!(build_write_parcels(&max_ok, 0, false).unwrap().len(), 256);
     }
@@ -1256,8 +1256,8 @@ mod tests {
         assert_eq!(cfg.light_scale, 70);
         assert_eq!(cfg.loop_start, 0);
         assert_eq!(cfg.config_type, 0);
-        // Покадровая палитра flydigictl ledUnits[0]: кадры группы разные,
-        // последние четыре — синие; статичная заливка одним цветом — баг.
+        // flydigictl ledUnits[0] frame palette: group frames differ,
+        // the last four are blue; a static single-color fill is a bug.
         assert_eq!(cfg.units[0], [50, 50, 0]);
         assert_eq!(cfg.units[5], [100, 0, 0]);
         assert_eq!(cfg.units[6], [0, 116, 255]);
@@ -1294,8 +1294,8 @@ mod tests {
 
     #[test]
     fn config_packet_rejects_short_reports() {
-        // Регрессия (фаззинг 2026-12-07): is_config_packet/write_ack читают
-        // report[15], поэтому репорт короче 16 байт обязан отклоняться без паники.
+        // Regression (fuzzing 2026-12-07): is_config_packet/write_ack read
+        // report[15], so a report shorter than 16 bytes must be rejected without panicking.
         let mut r = [0u8; 15];
         r[0] = 0x04;
         r[3] = 0;
@@ -1311,8 +1311,8 @@ mod tests {
 
     #[test]
     fn config_reader_rejects_index_equal_to_total() {
-        // Регрессия (фаззинг 2026-12-07): idx == total раньше проходил
-        // проверку idx > total и выходил за буфер (start = 52 * 10 при len 520).
+        // Regression (fuzzing 2026-12-07): idx == total used to pass
+        // the idx > total check and go out of the buffer (start = 52 * 10 with len 520).
         for (led, total, cmd) in [
             (false, CONFIG_PACKETS, CMD_READ_CONFIG),
             (true, LED_PACKETS, CMD_READ_LED_CONFIG),

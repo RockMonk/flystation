@@ -1,8 +1,8 @@
-//! Константы протокола V1 («старый диалект»).
+//! V1 protocol constants (the "old dialect").
 //!
-//! Карта кнопок ✅ подтверждена на железе (Vader 4 Pro, DInput, 2026-12-01):
-//! совпадает с SDL `SDL_hidapi_flydigi.c`; карта padctl оказалась неверной.
-//! Масштабы gyro — ещё требуют измерения (Фаза 0).
+//! Button map ✅ confirmed on hardware (Vader 4 Pro, DInput, 2026-12-01):
+//! matches SDL `SDL_hidapi_flydigi.c`; the padctl map turned out to be wrong.
+//! Gyro scales still need to be measured (Phase 0).
 
 pub const REPORT_ID_INPUT: u8 = 0x04;
 pub const INPUT_MARKER: u8 = 0xFE;
@@ -10,14 +10,14 @@ pub const REPORT_ID_COMMAND: u8 = 0x05;
 pub const CMD_DEVICE_INFO: u8 = 0xEC;
 pub const CMD_RUMBLE: u8 = 0x0F;
 pub const CMD_DONGLE_VERSION: u8 = 0x11;
-/// Фаза 5: чтение основного config-блоба (235) и LED-конфига (229),
-/// запись — 234 и 231, эхо команды в ответах — в байте 15.
+/// Phase 5: reading the main config blob (235) and the LED config (229),
+/// writing — 234 and 231; the command echo in replies is in byte 15.
 pub const CMD_READ_CONFIG: u8 = 235;
 pub const CMD_WRITE_CONFIG: u8 = 234;
 pub const CMD_READ_LED_CONFIG: u8 = 229;
 pub const CMD_WRITE_LED_CONFIG: u8 = 231;
 
-// Смещения во входном репорте (32 байта).
+// Offsets in the input report (32 bytes).
 pub const OFF_EXTRA_BUTTONS: usize = 7;
 pub const OFF_HOME: usize = 8;
 pub const OFF_FACE_HAT: usize = 9;
@@ -33,7 +33,7 @@ pub const OFF_GYRO_ROLL: usize = 29;
 pub const OFF_GYRO_YAW_LO: usize = 18;
 pub const OFF_GYRO_YAW_HI: usize = 20;
 
-// Биты байта 7 (доп. кнопки) — подтверждено.
+// Byte 7 bits (extra buttons) — confirmed.
 pub const BIT_C: u8 = 0x01;
 pub const BIT_Z: u8 = 0x02;
 pub const BIT_M1: u8 = 0x04;
@@ -41,20 +41,20 @@ pub const BIT_M2: u8 = 0x08;
 pub const BIT_M3: u8 = 0x10;
 pub const BIT_M4: u8 = 0x20;
 
-// Биты байта 8 — подтверждено (Home).
+// Byte 8 bits — confirmed (Home).
 pub const BIT_PLUS: u8 = 0x01;
 pub const BIT_HOME: u8 = 0x08;
 
-// Биты байта 9 (face + Back); hat = младший ниббл — подтверждено.
-// 0x80 — физическая X (SDL_GAMEPAD_BUTTON_WEST), не Y: живой тест UI
-// показывал подсветку Y при нажатии X, сверка с SDL_hidapi_flydigi.c
-// подтвердила обмен.
+// Byte 9 bits (face + Back); hat = low nibble — confirmed.
+// 0x80 is physical X (SDL_GAMEPAD_BUTTON_WEST), not Y: a live UI test
+// showed Y highlighting when X was pressed; cross-checking with SDL_hidapi_flydigi.c
+// confirmed the swap.
 pub const BIT_A: u8 = 0x10;
 pub const BIT_B: u8 = 0x20;
 pub const BIT_BACK: u8 = 0x40;
 pub const BIT_X: u8 = 0x80;
 
-// Биты байта 10 — подтверждено.
+// Byte 10 bits — confirmed.
 pub const BIT_Y: u8 = 0x01;
 pub const BIT_START: u8 = 0x02;
 pub const BIT_LB: u8 = 0x04;
@@ -64,10 +64,10 @@ pub const BIT_RT: u8 = 0x20;
 pub const BIT_LS: u8 = 0x40;
 pub const BIT_RS: u8 = 0x80;
 
-/// Модель V1-геймпада. Определяется по `DeviceType` в ответе `0xEC`;
-/// до ответа на device info вызывающий использует [`V1Model::Vader4Pro`],
-/// чтобы поведение не менялось (Vader 4 Pro — единственная проверенная
-/// на железе модель).
+/// V1 gamepad model. Determined from `DeviceType` in the `0xEC` reply;
+/// until the device info reply arrives the caller uses [`V1Model::Vader4Pro`]
+/// so behavior does not change (Vader 4 Pro is the only model verified
+/// on hardware).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V1Model {
     Vader4Pro,
@@ -75,13 +75,13 @@ pub enum V1Model {
     Vader3Pro,
     Vader2Pro,
     Vader2,
-    /// Неизвестный V1-геймпад: сохраняем прежнюю (Vader 4 Pro) логику,
-    /// но не обещаем модель-специфичных возможностей в UI.
+    /// Unknown V1 gamepad: keep the previous (Vader 4 Pro) logic,
+    /// but do not promise model-specific capabilities in the UI.
     Unknown,
 }
 
 impl V1Model {
-    /// Модель по байту `DeviceType` ответа device info.
+    /// Model from the `DeviceType` byte of the device info reply.
     /// 84 = Apex 4, 80/81 = Vader 3 Pro, 85/91/105 = Vader 4 Pro,
     /// 22 = Vader 2 Pro, 20/21/23 = Vader 2
     /// (SDL `SDL_hidapi_flydigi.c`, flydigictl).
@@ -96,7 +96,7 @@ impl V1Model {
         }
     }
 
-    /// Техническое имя модели для логов/CLI.
+    /// Technical model name for logs/CLI.
     pub fn name(self) -> &'static str {
         match self {
             Self::Vader4Pro => "Vader 4 Pro",
@@ -108,57 +108,57 @@ impl V1Model {
         }
     }
 
-    /// Есть ли физические кнопки C/Z (байт 7, биты 0/1).
-    /// У Apex 4 их нет; на остальных моделях V1 есть (SDL: `has_cz`
-    /// у Vader 2/2 Pro/3/3 Pro/4 Pro).
+    /// Whether there are physical C/Z buttons (byte 7, bits 0/1).
+    /// Apex 4 has none; the other V1 models do (SDL: `has_cz`
+    /// for Vader 2/2 Pro/3/3 Pro/4 Pro).
     pub fn has_cz(self) -> bool {
         !matches!(self, Self::Apex4)
     }
 
-    /// Отдаёт ли модель сенсоры в привычном V4P-формате (gyro по
-    /// смещениям 26/18/29 + accel 11..16). У Vader 2 / 2 Pro такого
-    /// формата нет: gyro только упакованный ([`V1Model::has_packed_gyro`]),
-    /// accel отсутствует; SDL для V2/V2P сенсоры не экспортирует
-    /// (`sensors_supported = false`). Остальные V1-модели — отдают всегда.
+    /// Whether the model reports sensors in the usual V4P format (gyro at
+    /// offsets 26/18/29 + accel 11..16). Vader 2 / 2 Pro do not have this
+    /// format: gyro is packed only ([`V1Model::has_packed_gyro`]),
+    /// accel is absent; SDL does not export sensors for V2/V2P
+    /// (`sensors_supported = false`). The other V1 models always report them.
     pub fn has_sensors(self) -> bool {
         !matches!(self, Self::Vader2Pro | Self::Vader2)
     }
 
-    /// Gyro лежит упакованными 12-битными осями в байтах 4..6
-    /// vendor-репорта (см. [`gyro_packed_raw`]), а не по смещениям
-    /// V4P (26/18/29 — там у V2 константы), accel нет вовсе (11..16
-    /// всегда нули). Подтверждено живыми захватами Vader 2
-    /// (DeviceType 20, 2026-12-13): оси активны и в обычном режиме,
-    /// и в gyro-mouse; SDL эту упаковку не парсит, поэтому для
+    /// Gyro is stored as packed 12-bit axes in bytes 4..6 of the vendor
+    /// report (see [`gyro_packed_raw`]), not at the V4P offsets
+    /// (26/18/29 — those hold constants on V2); accel is absent entirely
+    /// (11..16 are always zeros). Confirmed by live Vader 2 captures
+    /// (DeviceType 20, 2026-12-13): the axes are active both in normal mode
+    /// and in gyro-mouse; SDL does not parse this packing, so for
     /// V2/V2P `sensors_supported = false`.
     pub fn has_packed_gyro(self) -> bool {
         matches!(self, Self::Vader2Pro | Self::Vader2)
     }
 
-    /// Есть ли отдельный LED-блоб (команды 229/231, как у V4P).
-    /// У Vader 2 / 2 Pro его нет (живой пад на 229 молчит): подсветка —
-    /// Basic LED в основном конфиге поколения V1 (байты 14..24).
+    /// Whether there is a separate LED blob (commands 229/231, as on V4P).
+    /// Vader 2 / 2 Pro have none (a live pad stays silent on 229): lighting is
+    /// Basic LED in the main V1-generation config (bytes 14..24).
     pub fn has_separate_led_blob(self) -> bool {
         !matches!(self, Self::Vader2Pro | Self::Vader2)
     }
 
-    /// Есть ли отдельная вибрация триггеров. В V1-команде rumble байты
-    /// LT/RT есть всегда, но моторы триггеров поддерживает только V4P.
+    /// Whether there is separate trigger rumble. The V1 rumble command always
+    /// has LT/RT bytes, but only V4P supports trigger motors.
     pub fn has_trigger_rumble(self) -> bool {
         matches!(self, Self::Vader4Pro | Self::Unknown)
     }
 
-    /// Можно ли доверять цифровым битам LT/RT (байт 10, биты 4/5).
-    /// На V4P они подтверждены; у Apex 4 это hair-trigger, срабатывающий
-    /// при 1–3/255, поэтому биты игнорируются и остаётся аналоговый порог.
+    /// Whether the digital LT/RT bits can be trusted (byte 10, bits 4/5).
+    /// Confirmed on V4P; on Apex 4 they are a hair-trigger that fires
+    /// at 1–3/255, so the bits are ignored and only the analog threshold remains.
     pub fn has_digital_trigger_bits(self) -> bool {
         matches!(self, Self::Vader4Pro | Self::Unknown)
     }
 
-    /// Разрешена ли запись config/LED-блобов. Раскладка Apex 4 и Vader 3 Pro
-    /// не проверена на железе — для них только чтение. Vader 2/2 Pro:
-    /// полный 520-байтный блоб с read-back проверен на железе LED-патчем
-    /// (2026-12-13), раскладка roundtrip-ится побитово — запись разрешена.
+    /// Whether writing config/LED blobs is allowed. The Apex 4 and Vader 3 Pro
+    /// layouts have not been verified on hardware — read-only for them. Vader 2/2 Pro:
+    /// the full 520-byte blob with read-back was verified on hardware by the LED patch
+    /// (2026-12-13); the layout roundtrips bit-exactly — writing is allowed.
     pub fn config_writable(self) -> bool {
         matches!(
             self,
@@ -166,7 +166,7 @@ impl V1Model {
         )
     }
 
-    /// Accel в g за LSB.
+    /// Accel in g per LSB.
     pub fn accel_scale(self) -> f32 {
         match self {
             Self::Apex4 => 1.0 / 800.0,
@@ -174,14 +174,14 @@ impl V1Model {
         }
     }
 
-    /// Gyro в °/с за LSB: [pitch, yaw, roll], знаки уже применены.
-    /// Для Vader 2 / 2 Pro ([`V1Model::has_packed_gyro`]) — оценка
-    /// 2.0 °/с за LSB по обеим упакованным осям (пики ±140 за LSB при
-    /// энергичных ручных поворотах ≈ сотни °/с; точная калибровка не
-    /// проводилась, чувствительность в профиле настраивается) и roll 0
-    /// (третьей оси в упаковке нет). Знаки положительные: ось yaw > 0
-    /// двигает курсор вправо, pitch > 0 — вниз, как собственная мышь
-    /// пада в gyro-mouse (проверено корреляцией с REL_X/REL_Y, 2026-12-13).
+    /// Gyro in °/s per LSB: [pitch, yaw, roll], signs already applied.
+    /// For Vader 2 / 2 Pro ([`V1Model::has_packed_gyro`]) — an estimate of
+    /// 2.0 °/s per LSB on both packed axes (peaks of ±140 LSB during
+    /// vigorous manual turns ≈ hundreds of °/s; no precise calibration was
+    /// done, sensitivity is adjustable in the profile) and roll 0
+    /// (there is no third axis in the packing). Signs are positive: yaw > 0
+    /// moves the cursor right, pitch > 0 moves it down, like the pad's own
+    /// mouse in gyro-mouse mode (verified by correlation with REL_X/REL_Y, 2026-12-13).
     pub fn gyro_scale(self) -> [f32; 3] {
         match self {
             Self::Apex4 => [12750.0 / 32768.0, 12750.0 / 32768.0, -3500.0 / 32768.0],
@@ -197,8 +197,8 @@ impl V1Model {
 
 use crate::state::{remap_stick, Buttons, DeviceState, Hat};
 
-/// Байт по смещению или 0 за границей: парсеры тотальны на любом входе
-/// (аудит 2026-12-10) — короткий репорт даёт нули, а не панику.
+/// Byte at an offset, or 0 when out of bounds: the parsers are total on any input
+/// (audit 2026-12-10) — a short report yields zeros, not a panic.
 fn byte_at(report: &[u8], off: usize) -> u8 {
     report.get(off).copied().unwrap_or(0)
 }
@@ -207,14 +207,14 @@ fn i16_at(report: &[u8], off: usize) -> i16 {
     i16::from_le_bytes([byte_at(report, off), byte_at(report, off + 1)])
 }
 
-/// Разбирает кнопки из 32-байтового репорта (карта подтверждена на V4P).
-/// Тотальная функция: отсутствующие байты считаются нулевыми.
+/// Parses buttons from a 32-byte report (map confirmed on V4P).
+/// Total function: missing bytes are treated as zero.
 pub fn parse_buttons(report: &[u8]) -> Buttons {
     parse_buttons_model(report, V1Model::Vader4Pro)
 }
 
-/// Кнопки с учётом модели: у Apex 4 нет C/Z, а цифровые LT/RT (байт 10
-/// биты 4/5) — hair-trigger, их нельзя использовать как полное нажатие.
+/// Model-aware buttons: Apex 4 has no C/Z, and its digital LT/RT (byte 10
+/// bits 4/5) are a hair-trigger and must not be used as a full press.
 pub fn parse_buttons_model(report: &[u8], model: V1Model) -> Buttons {
     let mut b = Buttons::empty();
     let mut set = |byte: u8, mask: u8, flag: Buttons| {
@@ -237,7 +237,7 @@ pub fn parse_buttons_model(report: &[u8], model: V1Model) -> Buttons {
     set(b7, BIT_M3, Buttons::M3);
     set(b7, BIT_M4, Buttons::M4);
     set(b8, BIT_HOME, Buttons::GUIDE);
-    // Байт 8 бит 0: отдельным FN (см. Buttons::FN), не START.
+    // Byte 8 bit 0: separate FN (see Buttons::FN), not START.
     set(b8, BIT_PLUS, Buttons::FN);
     set(b9, BIT_A, Buttons::A);
     set(b9, BIT_B, Buttons::B);
@@ -256,12 +256,12 @@ pub fn parse_buttons_model(report: &[u8], model: V1Model) -> Buttons {
     b
 }
 
-/// Hat (D-pad) из младшего ниббла байта 9. Тотальна на коротком входе.
+/// Hat (D-pad) from the low nibble of byte 9. Total on short input.
 pub fn parse_hat(report: &[u8]) -> Hat {
     Hat::from_nibble(byte_at(report, OFF_FACE_HAT))
 }
 
-/// Собирает «разорванный» yaw: low = байт 18, high = байт 20. Тотальна.
+/// Assembles the "split" yaw: low = byte 18, high = byte 20. Total.
 pub fn decode_yaw(report: &[u8]) -> i16 {
     i16::from_le_bytes([
         byte_at(report, OFF_GYRO_YAW_LO),
@@ -269,8 +269,8 @@ pub fn decode_yaw(report: &[u8]) -> i16 {
     ])
 }
 
-/// Сырые значения gyro (pitch, yaw, roll), i16 — для измерения масштаба (Фаза 0).
-/// Тотальна на коротком входе (недостающие байты — нули).
+/// Raw gyro values (pitch, yaw, roll), i16 — for measuring the scale (Phase 0).
+/// Total on short input (missing bytes are zeros).
 pub fn gyro_raw(report: &[u8]) -> [i16; 3] {
     let pitch = i16_at(report, OFF_GYRO_PITCH);
     let yaw = decode_yaw(report);
@@ -278,15 +278,15 @@ pub fn gyro_raw(report: &[u8]) -> [i16; 3] {
     [pitch, yaw, roll]
 }
 
-/// Упакованные оси gyro Vader 2 / 2 Pro из байтов 4..6 vendor-репорта:
-/// две 12-битные знаковые величины — yaw в младших битах
-/// (`byte4 | (byte5&0x0F)<<8` — та же упаковка, что 12-битная копия yaw
-/// у Apex 4) и pitch в старших (`(byte5>>4) | byte6<<4`). Возврат —
-/// [pitch, yaw] в тех же единицах, что [`gyro_raw`], но 12-битные.
-/// Подтверждено живым захватом (2026-12-13): yaw-фаза двигает только
-/// первую ось (корреляция с REL_X мыши пада 1.00), pitch-фаза — только
-/// вторую (REL_Y, 1.00); accel-поля 11..16 при этом всегда нули.
-/// Тотальна на коротком входе.
+/// Packed gyro axes of Vader 2 / 2 Pro from bytes 4..6 of the vendor report:
+/// two 12-bit signed values — yaw in the low bits
+/// (`byte4 | (byte5&0x0F)<<8` — the same packing as the 12-bit yaw copy
+/// on Apex 4) and pitch in the high bits (`(byte5>>4) | byte6<<4`). Returns
+/// [pitch, yaw] in the same units as [`gyro_raw`], but 12-bit.
+/// Confirmed by a live capture (2026-12-13): the yaw phase moves only
+/// the first axis (correlation with the pad mouse's REL_X is 1.00), the pitch phase only
+/// the second (REL_Y, 1.00); the accel fields 11..16 are always zeros meanwhile.
+/// Total on short input.
 pub fn gyro_packed_raw(report: &[u8]) -> [i16; 2] {
     fn s12(v: u16) -> i16 {
         let v = v & 0x0FFF;
@@ -304,25 +304,25 @@ pub fn gyro_packed_raw(report: &[u8]) -> [i16; 2] {
     [pitch, yaw]
 }
 
-/// Масштабы gyro (°/с за LSB). Заводские значения SDL, подтверждены на железе
-/// (Фаза 0: yaw ~71231, pitch ~67000, roll ~1144 full-scale — в пределах погрешности
-/// ручных поворотов). Знаки инвертированы как в SDL.
+/// Gyro scales (°/s per LSB). SDL factory values, confirmed on hardware
+/// (Phase 0: yaw ~71231, pitch ~67000, roll ~1144 full-scale — within the error
+/// margin of manual turns). Signs inverted as in SDL.
 pub const GYRO_SCALE_PITCH_YAW: f32 = 72000.0 / 32768.0;
 pub const GYRO_SCALE_ROLL: f32 = 1200.0 / 32768.0;
-/// Масштаб accel (g за LSB): ~256 LSB/g, подтверждён на железе (idle Z≈254≈1g).
+/// Accel scale (g per LSB): ~256 LSB/g, confirmed on hardware (idle Z≈254≈1g).
 pub const ACCEL_SCALE: f32 = 1.0 / 256.0;
 
-// Смещения accel.
+// Accel offsets.
 pub const OFF_ACCEL_X: usize = 11;
 pub const OFF_ACCEL_Y: usize = 13;
 pub const OFF_ACCEL_Z: usize = 15;
 
-/// Gyro в °/с: [pitch, yaw, roll]. Знаки — как в SDL (инвертированы).
+/// Gyro in °/s: [pitch, yaw, roll]. Signs as in SDL (inverted).
 pub fn parse_gyro(report: &[u8]) -> [f32; 3] {
     parse_gyro_model(report, V1Model::Vader4Pro)
 }
 
-/// Gyro с масштабом/знаками конкретной модели.
+/// Gyro with the scale/signs of a specific model.
 pub fn parse_gyro_model(report: &[u8], model: V1Model) -> [f32; 3] {
     if model.has_packed_gyro() {
         let [p, y] = gyro_packed_raw(report);
@@ -338,7 +338,7 @@ pub fn parse_gyro_model(report: &[u8], model: V1Model) -> [f32; 3] {
     ]
 }
 
-/// Сырой accel (X, Y, Z), i16. Тотальна на коротком входе.
+/// Raw accel (X, Y, Z), i16. Total on short input.
 pub fn accel_raw(report: &[u8]) -> [i16; 3] {
     [
         i16_at(report, OFF_ACCEL_X),
@@ -347,36 +347,36 @@ pub fn accel_raw(report: &[u8]) -> [i16; 3] {
     ]
 }
 
-/// Accel в g: [X, Y, Z].
+/// Accel in g: [X, Y, Z].
 pub fn parse_accel(report: &[u8]) -> [f32; 3] {
     parse_accel_model(report, V1Model::Vader4Pro)
 }
 
-/// Accel с масштабом конкретной модели. Оси не переставляются: для Apex 4
-/// ориентация осей на железе не проверялась (только масштаб из SDL).
+/// Accel with the scale of a specific model. Axes are not reordered: for Apex 4
+/// the axis orientation was not verified on hardware (only the scale from SDL).
 pub fn parse_accel_model(report: &[u8], model: V1Model) -> [f32; 3] {
     let [x, y, z] = accel_raw(report);
     let scale = model.accel_scale();
     [x as f32 * scale, y as f32 * scale, z as f32 * scale]
 }
 
-/// Полный разбор входного репорта V1 в [`DeviceState`].
+/// Full parse of a V1 input report into [`DeviceState`].
 ///
-/// `None`, если репорт не входной (длина < 32, id != 0x04 или маркер != 0xFE).
-/// Батарея приходит в ответе `0xEC`, не во входном репорте — здесь `None`.
-/// `timestamp_ms` проставляет вызывающий (демон).
+/// `None` if the report is not an input report (length < 32, id != 0x04, or marker != 0xFE).
+/// Battery arrives in the `0xEC` reply, not in the input report — `None` here.
+/// `timestamp_ms` is set by the caller (the daemon).
 pub fn parse_input(report: &[u8]) -> Option<DeviceState> {
     parse_input_model(report, V1Model::Vader4Pro)
 }
 
-/// Полный разбор входного репорта с учётом модели.
+/// Full parse of an input report, model-aware.
 pub fn parse_input_model(report: &[u8], model: V1Model) -> Option<DeviceState> {
     if report.len() < 32 || report[0] != REPORT_ID_INPUT || report[1] != INPUT_MARKER {
         return None;
     }
     let mut buttons = parse_buttons_model(report, model);
-    // Цифровые LT/RT для маппинга: аппаратный бит ставится только при
-    // полном нажатии, а аналоговый ход уже даёт порог с середины.
+    // Digital LT/RT for mapping: the hardware bit is set only on a full
+    // press, while the analog travel already crosses the threshold at midpoint.
     if report[OFF_LT] >= 128 {
         buttons.insert(Buttons::LT_DIGITAL);
     }
@@ -401,7 +401,7 @@ pub fn parse_input_model(report: &[u8], model: V1Model) -> Option<DeviceState> {
     })
 }
 
-/// Запрос device info (V1): 12 байт `[05 EC 00…]`.
+/// Device info request (V1): 12 bytes `[05 EC 00…]`.
 pub fn device_info_request() -> [u8; 12] {
     let mut p = [0u8; 12];
     p[0] = REPORT_ID_COMMAND;
@@ -409,16 +409,16 @@ pub fn device_info_request() -> [u8; 12] {
     p
 }
 
-/// Пакет вибрации (V1): `[05 0F left right lt rt 00×6]` (0..255).
-/// Командный канал V1 — 12-байтные репорты (как device-info и config);
-/// SDL шлёт 6 байт, V4P принимает оба варианта (проверено на железе).
-/// Нулевой паддинг до полного размера канала — единая конвенция.
-/// NB: короткая слабая вибрация Vader 2 при любых силе/длительности —
-/// НЕ паддинг и НЕ лимиты моторов: моторы авто-останавливаются, поэтому
-/// команду нужно периодически освежать (~50 мс), пока вибрация активна.
-/// Подтверждено на железе 2026-12-15: одиночный пакет даёт короткий
-/// импульс, освежение — непрерывную сильную вибрацию (6/12 байт оба).
-/// Освежение реализовано в V1-сессии демона (rumble_refresh_due).
+/// Rumble packet (V1): `[05 0F left right lt rt 00×6]` (0..255).
+/// The V1 command channel uses 12-byte reports (like device-info and config);
+/// SDL sends 6 bytes, V4P accepts both variants (verified on hardware).
+/// Zero-padding to the full channel size is the single convention.
+/// NB: the short weak rumble on Vader 2 at any strength/duration is
+/// NOT padding and NOT motor limits: the motors auto-stop, so the command
+/// must be refreshed periodically (~50 ms) while rumble is active.
+/// Confirmed on hardware 2026-12-15: a single packet gives a short
+/// pulse, refreshing gives continuous strong rumble (both 6- and 12-byte).
+/// Refreshing is implemented in the daemon's V1 session (rumble_refresh_due).
 pub fn rumble_packet(left: u8, right: u8, lt: u8, rt: u8) -> [u8; 12] {
     let mut p = [0u8; 12];
     p[0] = REPORT_ID_COMMAND;
@@ -430,26 +430,26 @@ pub fn rumble_packet(left: u8, right: u8, lt: u8, rt: u8) -> [u8; 12] {
     p
 }
 
-/// Ответ на device info (поля измерены на Apex 4; для V4P сверяется в Фазе 0).
+/// Device info reply (fields measured on Apex 4; for V4P being cross-checked in Phase 0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceInfo {
     /// 85/91/105 = Vader 4 Pro.
     pub device_type: u8,
     pub mac: [u8; 4],
     pub firmware: u16,
-    /// Уровень 0..5, 6 = зарядка (НЕ проценты).
+    /// Level 0..5, 6 = charging (NOT percent).
     pub battery: u8,
     pub cpu: u8,
-    /// 0 = донгл, 1 = провод.
+    /// 0 = dongle, 1 = wired.
     pub connection: u8,
     pub sensor: u8,
 }
 
-/// Репорт является ответом на device info (эхо `0xEC` в байте 15).
+/// Whether the report is a device info reply (`0xEC` echo in byte 15).
 ///
-/// Обычный входной репорт отличается маркером `0xFE` в байте 1, а в ответах
-/// на команды его нет — без этой проверки входной репорт, у которого младший
-/// байт accel Z (байт 15) случайно равен `0xEC`, принимался за ответ info.
+/// A regular input report is distinguished by the `0xFE` marker in byte 1, which command
+/// replies lack — without this check an input report whose low byte of accel Z
+/// (byte 15) happened to equal `0xEC` was mistaken for an info reply.
 pub fn is_info_response(report: &[u8]) -> bool {
     report.len() >= 16
         && report[0] == REPORT_ID_INPUT
@@ -457,8 +457,8 @@ pub fn is_info_response(report: &[u8]) -> bool {
         && report[15] == CMD_DEVICE_INFO
 }
 
-/// Разбирает ответ device info. Тотальна: короткий вход даёт нули
-/// (нормальный путь — [`is_info_response`], но паниковать не будет).
+/// Parses a device info reply. Total: short input yields zeros
+/// (the normal path is [`is_info_response`], but it will not panic).
 pub fn parse_device_info(report: &[u8]) -> DeviceInfo {
     DeviceInfo {
         device_type: byte_at(report, 3),
@@ -488,7 +488,7 @@ mod tests {
         assert_eq!(decode_yaw(&r), 0x1234);
     }
 
-    // Значения сняты с реального Vader 4 Pro (Фаза 0, интерактивный тест).
+    // Values taken from a real Vader 4 Pro (Phase 0, interactive test).
     #[test]
     fn buttons_confirmed_map() {
         let cases: [(usize, u8, Buttons); 19] = [
@@ -553,14 +553,14 @@ mod tests {
 
     #[test]
     fn info_response_rejects_input_report() {
-        // Входной репорт: маркер 0xFE в байте 1, а байт 15 (младший байт accel Z)
-        // случайно равен 0xEC — это НЕ ответ на device info.
+        // Input report: marker 0xFE in byte 1, while byte 15 (low byte of accel Z)
+        // happens to equal 0xEC — this is NOT a device info reply.
         let mut r = [0u8; 32];
         r[0] = REPORT_ID_INPUT;
         r[1] = INPUT_MARKER;
         r[15] = CMD_DEVICE_INFO;
         assert!(!is_info_response(&r));
-        // Тот же репорт без маркера 0xFE — настоящий ответ info.
+        // The same report without the 0xFE marker is a genuine info reply.
         r[1] = 0x00;
         assert!(is_info_response(&r));
     }
@@ -568,8 +568,8 @@ mod tests {
     #[test]
     fn packets() {
         assert_eq!(device_info_request()[0..2], [0x05, 0xEC]);
-        // Rumble — полный 12-байтный репорт командного канала (Vader 2/2 Pro
-        // не разбирает короткий 6-байтный, жалоба владельца 2026-12-13).
+        // Rumble is a full 12-byte command-channel report (Vader 2/2 Pro
+        // does not parse the short 6-byte one, owner complaint 2026-12-13).
         assert_eq!(
             rumble_packet(1, 2, 3, 4),
             [0x05, 0x0F, 1, 2, 3, 4, 0, 0, 0, 0, 0, 0]
@@ -623,8 +623,8 @@ mod tests {
 
     #[test]
     fn short_reports_are_total() {
-        // Аудит 2026-12-10: публичные парсеры не должны паниковать на
-        // коротком/пустом входе (раньше — индексация без проверок).
+        // Audit 2026-12-10: public parsers must not panic on short/empty
+        // input (previously — unchecked indexing).
         assert_eq!(parse_buttons(&[]), Buttons::empty());
         assert_eq!(parse_hat(&[]), Hat::Center);
         assert_eq!(decode_yaw(&[]), 0);
@@ -639,8 +639,8 @@ mod tests {
 
     #[test]
     fn plus_bit_maps_to_fn_not_start() {
-        // Байт 8 бит 0 не верифицирован как START (START — байт 10):
-        // сохраняем отдельным FN, чтобы не жать Start от Fn/gyro-кнопки.
+        // Byte 8 bit 0 is not verified as START (START is byte 10):
+        // keep it as a separate FN so the Fn/gyro button does not press Start.
         let mut r = [0u8; 32];
         r[OFF_HOME] = BIT_PLUS;
         let b = parse_buttons(&r);
@@ -678,22 +678,22 @@ mod tests {
 
     #[test]
     fn v1_model_capabilities() {
-        // C/Z: нет только у Apex 4.
+        // C/Z: absent only on Apex 4.
         assert!(!V1Model::Apex4.has_cz());
         assert!(V1Model::Vader3Pro.has_cz());
         assert!(V1Model::Vader4Pro.has_cz());
-        // Триггерная вибрация: только у V4P.
+        // Trigger rumble: V4P only.
         assert!(!V1Model::Apex4.has_trigger_rumble());
         assert!(!V1Model::Vader3Pro.has_trigger_rumble());
         assert!(V1Model::Vader4Pro.has_trigger_rumble());
-        // Запись конфига для новых моделей не разрешена до проверки на железе.
+        // Config writing for new models is not allowed until verified on hardware.
         assert!(!V1Model::Apex4.config_writable());
         assert!(!V1Model::Vader3Pro.config_writable());
         assert!(V1Model::Vader4Pro.config_writable());
-        // Vader 2 / 2 Pro: тот же V1-протокол и C/Z, но без триггерных
-        // моторов и без сенсоров в обычном режиме (SDL: sensors_supported
-        // только при gyro-mouse на самом паде). Запись конфига разрешена:
-        // полный блоб с read-back проверен LED-патчем на железе (2026-12-13).
+        // Vader 2 / 2 Pro: same V1 protocol and C/Z, but no trigger
+        // motors and no sensors in normal mode (SDL: sensors_supported
+        // only in gyro-mouse on the pad itself). Config writing is allowed:
+        // the full blob with read-back was verified by the LED patch on hardware (2026-12-13).
         for m in [V1Model::Vader2Pro, V1Model::Vader2] {
             assert!(m.has_cz(), "{m:?}");
             assert!(!m.has_trigger_rumble(), "{m:?}");
@@ -711,16 +711,16 @@ mod tests {
 
     #[test]
     fn vader2_packed_gyro_axes_decode_from_bytes_4_to_6() {
-        // Упаковка живого захвата: yaw=100 (0x064), pitch=-50 (0xFCE).
+        // Packing from a live capture: yaw=100 (0x064), pitch=-50 (0xFCE).
         // byte4=yaw.lo, byte5=(pitch.lo<<4)|(yaw.hi), byte6=pitch>>4.
         let mut r = [0u8; 32];
         r[4] = 0x64;
         r[5] = 0xE0;
         r[6] = 0xFC;
         assert_eq!(gyro_packed_raw(&r), [-50, 100]);
-        // Модель V2: масштаб 2.0 °/с за LSB, roll отсутствует.
+        // V2 model: scale 2.0 °/s per LSB, roll absent.
         assert_eq!(parse_gyro_model(&r, V1Model::Vader2), [-100.0, 200.0, 0.0]);
-        // Экстремумы 12-битных диапазонов и тотальность на коротком входе.
+        // Extremes of the 12-bit ranges and totality on short input.
         let mut r = [0u8; 32];
         r[4] = 0xFF;
         r[5] = 0xFF;
@@ -739,8 +739,8 @@ mod tests {
         r[OFF_SHOULDER] = BIT_LT | BIT_RT | BIT_LB;
         let b = parse_buttons_model(&r, V1Model::Vader2Pro);
         assert!(b.contains(Buttons::C | Buttons::Z | Buttons::M1 | Buttons::M4 | Buttons::LB));
-        // Аппаратные биты триггеров для V2P не используются (как у Apex 4):
-        // остаётся только аналоговый порог в parse_input_model.
+        // Hardware trigger bits are not used for V2P (as on Apex 4):
+        // only the analog threshold in parse_input_model remains.
         assert!(!b.intersects(Buttons::LT_DIGITAL | Buttons::RT_DIGITAL));
     }
 
@@ -751,11 +751,11 @@ mod tests {
         r[OFF_SHOULDER] = BIT_LT | BIT_RT;
         let b = parse_buttons_model(&r, V1Model::Apex4);
         assert_eq!(b, Buttons::M1 | Buttons::M2 | Buttons::M3 | Buttons::M4);
-        // На V3P те же байты дают C/Z и цифровые LT/RT.
+        // On V3P the same bytes give C/Z and digital LT/RT.
         let b = parse_buttons_model(&r, V1Model::Vader3Pro);
         assert!(b.contains(Buttons::C | Buttons::Z));
         assert!(!b.intersects(Buttons::LT_DIGITAL | Buttons::RT_DIGITAL));
-        // V4P сохраняет прежнюю карту.
+        // V4P keeps the previous map.
         let b = parse_buttons_model(&r, V1Model::Vader4Pro);
         assert!(b.contains(Buttons::C | Buttons::Z | Buttons::LT_DIGITAL | Buttons::RT_DIGITAL));
     }
@@ -770,7 +770,7 @@ mod tests {
         assert!(!s
             .buttons
             .contains(Buttons::LT_DIGITAL | Buttons::RT_DIGITAL));
-        // Аналоговый ход всё равно даёт цифровые LT/RT на пороге 128.
+        // Analog travel still yields digital LT/RT at the 128 threshold.
         r[OFF_LT] = 128;
         let s = parse_input_model(&r, V1Model::Apex4).unwrap();
         assert!(s.buttons.contains(Buttons::LT_DIGITAL));
@@ -791,7 +791,7 @@ mod tests {
         assert!((g[0] - 1000.0 * 12750.0 / 32768.0).abs() < 0.01);
         assert!((g[1] - 1000.0 * 12750.0 / 32768.0).abs() < 0.01);
         assert!((g[2] + 1000.0 * 3500.0 / 32768.0).abs() < 0.01);
-        // V4P остаётся с прежними знаками.
+        // V4P keeps the previous signs.
         let g = parse_gyro_model(&r, V1Model::Vader4Pro);
         assert!(g[0] < 0.0 && g[1] < 0.0 && g[2] < 0.0);
 

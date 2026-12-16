@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b3a67"/>
+      <stop offset="1" stop-color="#1a2340"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="48" fill="url(#bg)"/>
+  <!-- gamepad body -->
+  <path d="M70 96
+           C46 96 34 120 30 150
+           C26 180 30 200 44 202
+           C58 204 66 188 78 176
+           C86 168 96 164 128 164
+           C160 164 170 168 178 176
+           C190 188 198 204 212 202
+           C226 200 230 180 226 150
+           C222 120 210 96 186 96
+           C160 96 150 104 128 104
+           C106 104 96 96 70 96 Z"
+        fill="#e8edf7"/>
+  <!-- d-pad -->
+  <rect x="62" y="124" width="14" height="42" rx="3" fill="#2b3a67"/>
+  <rect x="48" y="138" width="42" height="14" rx="3" fill="#2b3a67"/>
+  <!-- action buttons -->
+  <circle cx="186" cy="128" r="8" fill="#f2b134"/>
+  <circle cx="204" cy="146" r="8" fill="#e05263"/>
+  <circle cx="168" cy="146" r="8" fill="#4caf7d"/>
+  <circle cx="186" cy="164" r="8" fill="#4a90d9"/>
+  <!-- sticks -->
+  <circle cx="104" cy="150" r="13" fill="#2b3a67"/>
+  <circle cx="104" cy="150" r="6" fill="#8fa3c8"/>
+  <circle cx="152" cy="150" r="13" fill="#2b3a67"/>
+  <circle cx="152" cy="150" r="6" fill="#8fa3c8"/>
+</svg>

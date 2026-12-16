@@ -1,0 +1,87 @@
+# FlyStation Troubleshooting
+
+> English translation of [TROUBLESHOOTING.md](./TROUBLESHOOTING.md).
+
+## Quick state check
+
+```bash
+cargo run -p flystation-cli -- status
+cargo run -p flystation-cli -- profiles
+cargo run -p flystation-cli -- current-profile
+```
+
+If the binaries are already installed, the same commands are available as `flystation-cli status`, `flystation-cli profiles` and `flystation-cli current-profile`.
+
+The status shows the daemon's pid, uptime, the connected device, frame rate and latency. If no device is connected, the daemon stays in its wait loop and will pick up the gamepad when it appears.
+
+## The interface opens an old version or doesn't see XInput
+
+A common cause is an old daemon process started before the rebuild. Rebuild the release and restart the service/daemon:
+
+```bash
+cargo build --release
+cargo run -p flystation-cli -- status
+```
+
+For XInput mode the device must be detected as `045e:028e` (Microsoft X-Box 360 pad, xpad/evdev). In the UI such a gamepad is called "XInput Controller". If the status shows no device, check the gamepad mode and the dongle, then run `status` again.
+
+## The profile is not applied
+
+A profile is applied only to its own gamepad type. A Vader 4 Pro profile cannot be applied to an XInput Controller, and an XInput profile — to a Vader 4 Pro in DInput mode. A foreign profile can be opened for viewing on its pad layout and exited with the "Back" button.
+
+If the profile is rejected as too large, reduce the number of macro steps: the IPC request is limited by `flystation_ipc::MAX_REQUEST_BYTES`.
+
+## A macro was recorded, but the button does nothing
+
+A macro by itself is not bound to a button: after recording you need to select it as the
+button's action in mapping (`combo:<name>`), then press "Apply". Check in order:
+
+1. In the button list, the button in question has exactly `combo:<name>`, not an empty action.
+2. The profile is applied to the current device type (see above), not just saved.
+3. Recording is stopped: during recording the daemon's output is muted, and presses do not
+   reach games. The "Output muted (recording)" indicator in the sidebar should go out.
+4. In the recording's "Recent events" there are presses visible, not just stick noise. Recordings
+   made before 2026-12-11 could start with two garbage `Stick` steps due to
+   rest noise — it is better to re-record them.
+5. In native output mode (`output_device = "native"`) gamepad button assignments
+   do not suppress the native action and do not reach games; for pad→pad remapping you need
+   virtual output (`xinput` / `switch-pro`).
+
+A quick check without a game: assign the macro to a button, apply the profile and watch
+the virtual pad's events (`/dev/input/by-id/...-event-joystick`). If presses with the recorded
+pauses are visible there — the player works, the problem is in the game/output mode.
+
+## Trigger rumble in XInput
+
+In XInput, evdev FF_RUMBLE carries only the two main motors. So LT is mapped to the left motor, RT — to the right one: the rumble is felt in the grips, not by separate trigger motors. In the "Rumble feedback" panel this is labeled right on the LT/RT sliders.
+
+The overall rumble level is set by the profile field `rumble_level` and the slider in "Rumble feedback". The test applies the draft level immediately; game rumble changes after "Apply".
+
+## Service and logs
+
+Service management is in the UI under "Settings": install/remove the service and start/stop the service. The unit file lives at `contrib/systemd/flystationd.service`.
+
+Daemon logs are available in "Settings" and via the CLI:
+
+```bash
+cargo run -p flystation-cli -- logs
+```
+
+Log files are written to the FlyStation state directory (`~/.local/state/flystation/logs` or the XDG state dir). The log level is set via `RUST_LOG`.
+
+## Double input in Steam/SDL
+
+The physical Flydigi gamepad is hidden by udev unbinding of the game interface (`contrib/udev/70-flystation.rules`) and the `flystation-hid-switch` helper — dynamically, which is compatible with native mode. The SDL ignore hints from `contrib/environment.d/flystation.conf` apply only to Switch Pro (057e:2009): Flydigi are not in the list, otherwise a static ignore would kill native mode. After changing environment.d you need to log out and back in or restart Steam with the imported environment.
+
+On some CachyOS kernels `HIDIOCGRAB` is unavailable for hidraw, so the grab in the daemon is best-effort, and the main hiding is done by the udev rules and the helper from `contrib/udev/` + `contrib/helper/`.
+
+## The game doesn't see the gamepad in native mode
+
+1. Check that the helper is installed: `/usr/local/bin/flystation-hid-switch` and the sudoers rule (`contrib/helper` + `contrib/sudoers.d`), the daemon user in the `flystation` group. Without the helper the game interface stays unbound from hid-generic, and games don't see it (the profile's keyboard/mouse still work).
+2. Check that the environment's `SDL_GAMECONTROLLER_IGNORE_DEVICES` contains no Flydigi (`0x04b4/0x2412`, `0x37d7/…`): an old version of `environment.d/flystation.conf` contained them, and SDL/Steam ignored the pad even after restarting the game. Update the config from contrib and log out and back in; the daemon logs a warning when ignore interferes with native.
+3. Restart the game: an already running game may not pick up the returned device.
+4. For Switch Pro the `0x057e/0x2009` entry remains in the ignore list (grab+ignore hiding) — native on Switch requires removing it manually.
+
+## Slow window resizing
+
+On systems with two GPUs, iced/wgpu may pick the integrated one instead of the discrete card. FlyStation sets `WGPU_POWER_PREF=high` and `ICED_PRESENT_MODE=mailbox` before starting the runtime. If the window still lags when resizing, check that the current release binary is running, and look at the UI/daemon log.

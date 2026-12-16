@@ -1,8 +1,8 @@
-//! Linux-бэкенд PAL: виртуальный геймпад через uinput (evdev crate).
+//! Linux PAL backend: virtual gamepad via uinput (evdev crate).
 //!
-//! Раскладка Xbox-типа + доп. кнопки M1–M4/C/Z (BTN_TRIGGER_HAPPY1..6).
-//! FF_RUMBLE: upload/erase/play опрашиваются неблокирующе в общем цикле.
-//! uhid (DS4/Switch) — следующая итерация Фазы 2.
+//! Xbox-style layout + extra buttons M1–M4/C/Z (BTN_TRIGGER_HAPPY1..6).
+//! FF_RUMBLE: upload/erase/play are polled non-blockingly in the main loop.
+//! uhid (DS4/Switch) is the next iteration of Phase 2.
 
 use crate::{
     HotplugEvent, HotplugMonitor, OutputBackend, PhysicalMouse, PlatformError, RumbleCommand,
@@ -29,9 +29,9 @@ pub struct LinuxOutput;
 
 impl OutputBackend for LinuxOutput {
     fn create_pad(&self, model: vdev::PadModel) -> Result<Box<dyn VirtualPad>, PlatformError> {
-        // Xbox360 — uinput, SwitchPro — uhid (057e:2009, репорты 0x30/0x21,
-        // subcommand и HD-rumble хоста). Остальные модели не должны молча
-        // подменяться реализованными (аудит P2).
+        // Xbox360 — uinput, SwitchPro — uhid (057e:2009, reports 0x30/0x21,
+        // host subcommands and HD rumble). Other models must not be silently
+        // substituted with implemented ones (audit P2).
         match model {
             vdev::PadModel::Xbox360 => {
                 let pad = LinuxPad::new().map_err(PlatformError::Io)?;
@@ -63,8 +63,8 @@ impl OutputBackend for LinuxOutput {
     }
 }
 
-/// Строковый код клавиши движка ("KEY_*") -> evdev KeyCode.
-/// Поддерживаются буквы, цифры, F1-F12, модификаторы, стрелки и служебные клавиши.
+/// Engine string key code ("KEY_*") -> evdev KeyCode.
+/// Letters, digits, F1-F12, modifiers, arrows and special keys are supported.
 pub fn parse_key_code(name: &str) -> Option<KeyCode> {
     Some(match name {
         "KEY_ESC" => KeyCode::KEY_ESC,
@@ -154,8 +154,8 @@ pub fn parse_key_code(name: &str) -> Option<KeyCode> {
     })
 }
 
-/// Все коды, которые виртуальная клавиатура объявляет ядру.
-/// Список — канонический vdev::KEY_NAMES (общий с валидацией профилей).
+/// All codes the virtual keyboard advertises to the kernel.
+/// The list is the canonical vdev::KEY_NAMES (shared with profile validation).
 fn keyboard_codes() -> Vec<KeyCode> {
     vdev::KEY_NAMES
         .iter()
@@ -163,8 +163,8 @@ fn keyboard_codes() -> Vec<KeyCode> {
         .collect()
 }
 
-/// Строковый код кнопки мыши движка ("BTN_*") -> evdev KeyCode.
-/// Колесо (`BTN_WHEEL_*`) — не кнопка, а ось REL_WHEEL: здесь None.
+/// Engine string mouse button code ("BTN_*") -> evdev KeyCode.
+/// The wheel (`BTN_WHEEL_*`) is not a button but the REL_WHEEL axis: None here.
 pub fn parse_mouse_button(name: &str) -> Option<KeyCode> {
     Some(match name {
         "BTN_LEFT" => KeyCode::BTN_LEFT,
@@ -176,8 +176,8 @@ pub fn parse_mouse_button(name: &str) -> Option<KeyCode> {
     })
 }
 
-/// Pseudo-кнопки колеса: нажатие — один щелчок прокрутки, отпускание —
-/// ничего. `None` — обычная кнопка мыши.
+/// Wheel pseudo-buttons: a press is one scroll click, a release is
+/// nothing. `None` means a regular mouse button.
 pub fn wheel_delta(button: &str, pressed: bool) -> Option<i32> {
     match button {
         "BTN_WHEEL_UP" => Some(if pressed { 1 } else { 0 }),
@@ -297,26 +297,26 @@ impl VirtualMouse for LinuxMouse {
     }
 }
 
-/// Имена, которые не могут быть источником mouse→stick: наша виртуальная
-/// мышь и любые интерфейсы самого пада (у Vader 4 Pro есть собственный
-/// мышиный интерфейс `Flydigi Flydigi VADER4`, иначе он выбирался первым
-/// вместо настоящей мыши).
+/// Names that cannot be a mouse→stick source: our virtual mouse and any
+/// interfaces of the pad itself (the Vader 4 Pro has its own mouse
+/// interface `Flydigi Flydigi VADER4`, which otherwise got picked first
+/// instead of a real mouse).
 fn is_excluded_mouse_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("flystation") || lower.contains("flydigi")
 }
 
-/// Тачпад/трекпад источником mouse→stick быть не должен: у него есть
-/// REL_X/REL_Y и BTN_LEFT, и раньше он мог выиграть перебор первым.
+/// A touchpad/trackpad must not be a mouse→stick source: it has
+/// REL_X/REL_Y and BTN_LEFT, and it used to win the enumeration first.
 fn is_touchpad_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("touchpad") || lower.contains("trackpad")
 }
 
-/// Оценка кандидата в физические мыши для mouse→stick (P1): None —
-/// не кандидат (наша виртуальная мышь, интерфейс пада, тачпад),
-/// иначе очки: настоящая мышь (нет абсолютных осей, «mouse» в имени)
-/// выигрывает у безымянных приёмников и прочих REL-устройств.
+/// Scoring of physical mouse candidates for mouse→stick (P1): None means
+/// not a candidate (our virtual mouse, a pad interface, a touchpad),
+/// otherwise a score: a real mouse (no absolute axes, "mouse" in the name)
+/// beats unnamed receivers and other REL devices.
 fn physical_mouse_score(name: &str, has_abs_axes: bool) -> Option<i32> {
     if is_excluded_mouse_name(name) || is_touchpad_name(name) {
         return None;
@@ -332,10 +332,10 @@ fn physical_mouse_score(name: &str, has_abs_axes: bool) -> Option<i32> {
     Some(score)
 }
 
-/// Физическая мышь для mouse→stick: лучшее по оценке evdev-устройство
-/// с REL_X/REL_Y и BTN_LEFT, кроме нашей виртуальной мыши, интерфейсов
-/// пада и тачпадов. Открывается без grab: чтение из evdev не отбирает
-/// события у других читателей.
+/// Physical mouse for mouse→stick: the highest-scoring evdev device
+/// with REL_X/REL_Y and BTN_LEFT, excluding our virtual mouse, pad
+/// interfaces and touchpads. Opened without grab: reading from evdev
+/// does not take events away from other readers.
 pub struct LinuxPhysicalMouse {
     dev: evdev::Device,
 }
@@ -383,7 +383,7 @@ impl LinuxPhysicalMouse {
     }
 }
 
-/// Сумма REL_X/REL_Y из пачки событий — чистая функция для тестов.
+/// Sum of REL_X/REL_Y from a batch of events — a pure function for tests.
 fn sum_relative_deltas(events: &[InputEvent]) -> (i32, i32) {
     let mut dx = 0i32;
     let mut dy = 0i32;
@@ -420,8 +420,8 @@ impl PhysicalMouse for LinuxPhysicalMouse {
     }
 }
 
-/// Найти evdev-устройство Vader 4 Pro в XInput-режиме (045e:028e).
-/// Наш виртуальный пад имеет другой VID/PID и сюда не попадает.
+/// Find the Vader 4 Pro evdev device in XInput mode (045e:028e).
+/// Our virtual pad has a different VID/PID and does not match here.
 pub fn find_xinput_path() -> Option<std::path::PathBuf> {
     evdev::enumerate().find_map(|(path, dev)| {
         let id = dev.input_id();
@@ -442,9 +442,9 @@ pub fn find_xinput_path() -> Option<std::path::PathBuf> {
     })
 }
 
-/// Найти evdev-устройство Nintendo Switch Pro Controller (057e:2009),
-/// которое создаёт hid-nintendo параллельно с hidraw. Наш виртуальный
-/// пад имеет VID/PID Xbox 360 и сюда не попадает.
+/// Find the Nintendo Switch Pro Controller evdev device (057e:2009)
+/// that hid-nintendo creates alongside hidraw. Our virtual pad has
+/// the Xbox 360 VID/PID and does not match here.
 pub fn find_switch_evdev_path() -> Option<std::path::PathBuf> {
     evdev::enumerate().find_map(|(path, dev)| {
         let id = dev.input_id();
@@ -465,18 +465,18 @@ pub fn find_switch_evdev_path() -> Option<std::path::PathBuf> {
     })
 }
 
-/// Grab физического evdev Switch Pro на время сессии демона.
-/// hidraw grab (HIDIOCGRAB) на ядрах 7.x недоступен и evdev не скрывает,
-/// поэтому без этого grab игры получали бы ввод дважды: напрямую от
-/// hid-nintendo и через виртуальный пад демона. События grabbed-устройства
-/// не читаются — ввод идёт только из hidraw; держатель просто живёт
-/// до конца сессии, Drop снимает grab.
+/// Grab of the physical evdev Switch Pro for the duration of the daemon session.
+/// hidraw grab (HIDIOCGRAB) is unavailable on 7.x kernels and does not hide evdev,
+/// so without this grab games would receive input twice: directly from
+/// hid-nintendo and through the daemon's virtual pad. Events of the grabbed device
+/// are not read — input comes only from hidraw; the holder simply lives
+/// until the end of the session, Drop releases the grab.
 pub struct SwitchEvdevGrab {
     dev: evdev::Device,
     grabbed: bool,
-    /// Grab недоступен (ioctl вернул ошибку): повторять каждый кадр
-    /// нельзя — set_grabbed зовётся из горячего цикла сессии,
-    /// а неподдержанная операция иначе спамит лог на каждый кадр.
+    /// Grab is unavailable (the ioctl returned an error): it must not be
+    /// retried every frame — set_grabbed is called from the hot session loop,
+    /// and an unsupported operation would otherwise spam the log every frame.
     grab_unsupported: bool,
 }
 
@@ -503,8 +503,8 @@ impl SwitchEvdevGrab {
 }
 
 impl SwitchEvdevGrab {
-    /// Включить/выключить захват: в родном режиме вывода физический
-    /// пад должен остаться виден играм, захват снимается.
+    /// Enable/disable the grab: in native output mode the physical pad
+    /// must remain visible to games, so the grab is released.
     pub fn set_grabbed(&mut self, grab: bool) {
         if grab == self.grabbed || self.grab_unsupported {
             return;
@@ -520,8 +520,8 @@ impl SwitchEvdevGrab {
                 tracing::info!(grabbed = grab, "evdev grab Switch Pro переключён");
             }
             Err(e) => {
-                // Защёлкнуть неподдержанность: иначе вызов на каждый
-                // кадр сессии повторно дёргает ioctl и пишет warn.
+                // Latch the unsupported state: otherwise a call on every
+                // session frame keeps hitting the ioctl and logging a warn.
                 self.grab_unsupported = true;
                 tracing::warn!(error = %e, grab, "не удалось переключить evdev grab Switch Pro");
             }
@@ -537,9 +537,9 @@ impl Drop for SwitchEvdevGrab {
     }
 }
 
-/// Найти и захватить физический evdev Switch Pro, если он есть.
-/// None — не найден или не открылся: сессия hidraw всё равно работает,
-/// скрытие тогда остаётся только на SDL ignore в environment.d.
+/// Find and grab the physical evdev Switch Pro if present.
+/// None — not found or failed to open: the hidraw session still works,
+/// hiding then relies solely on the SDL ignore in environment.d.
 pub fn grab_switch_evdev() -> Option<SwitchEvdevGrab> {
     let path = find_switch_evdev_path()?;
     match SwitchEvdevGrab::open(&path) {
@@ -551,17 +551,17 @@ pub fn grab_switch_evdev() -> Option<SwitchEvdevGrab> {
     }
 }
 
-/// Физический XInput-пад через evdev/xpad: grab скрывает его от игр,
-/// события складываются в DeviceState чистым парсером flydigi-proto.
+/// Physical XInput pad via evdev/xpad: the grab hides it from games,
+/// events are folded into DeviceState by the pure flydigi-proto parser.
 pub struct XInputPad {
     dev: evdev::Device,
     state: XInputState,
     grabbed: bool,
-    /// См. SwitchEvdevGrab::grab_unsupported: недоступный grab
-    /// не повторяем на каждый кадр сессии.
+    /// See SwitchEvdevGrab::grab_unsupported: an unavailable grab
+    /// is not retried on every session frame.
     grab_unsupported: bool,
     ff: FfRumbleSender,
-    /// Переиспользуемый буфер событий (аллокация на батч в poll_timeout).
+    /// Reusable event buffer (avoids an allocation per batch in poll_timeout).
     events_buf: Vec<InputEvent>,
 }
 
@@ -579,9 +579,9 @@ impl XInputPad {
             }
         };
         let mut state = XInputState::new();
-        // Аудит 2026-12-10: ошибки начального состояния раньше глотались
-        // молча — удержанная при открытии кнопка/ось оставалась нулём до
-        // следующего изменения. Теперь явный warn (сессия продолжается).
+        // Audit 2026-12-10: initial-state errors used to be swallowed
+        // silently — a button/axis held at open time stayed zero until the
+        // next change. Now an explicit warn (the session continues).
         match dev.get_key_state() {
             Ok(keys) => {
                 for code in [
@@ -640,9 +640,9 @@ impl XInputPad {
         self.state.state()
     }
 
-    /// Включить/выключить захват: в родном режиме вывода физический
-    /// XInput-пад должен остаться виден играм, захват снимается;
-    /// события при этом продолжают читаться для маппинга клавиатуры.
+    /// Enable/disable the grab: in native output mode the physical
+    /// XInput pad must remain visible to games, so the grab is released;
+    /// events keep being read for keyboard mapping meanwhile.
     pub fn set_grabbed(&mut self, grab: bool) {
         if grab == self.grabbed || self.grab_unsupported {
             return;
@@ -658,16 +658,16 @@ impl XInputPad {
                 tracing::info!(grabbed = grab, "evdev grab XInput переключён");
             }
             Err(e) => {
-                // Защёлкнуть неподдержанность: повтор на каждый
-                // кадр иначе спамит warn в горячем цикле.
+                // Latch the unsupported state: retrying every frame
+                // would otherwise spam warns in the hot loop.
                 self.grab_unsupported = true;
                 tracing::warn!(error = %e, grab, "не удалось переключить evdev grab XInput");
             }
         }
     }
 
-    /// Ждать события до timeout_ms и применить их к состоянию.
-    /// Ok(false) — таймаут без событий; отключение — BrokenPipe.
+    /// Wait for events up to timeout_ms and apply them to the state.
+    /// Ok(false) — timeout with no events; disconnect — BrokenPipe.
     pub fn poll_timeout(&mut self, timeout_ms: u16) -> std::io::Result<bool> {
         use nix::poll::{poll, PollFd, PollFlags};
         let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(self.dev.as_raw_fd()) };
@@ -703,18 +703,18 @@ impl XInputPad {
         Ok(changed)
     }
 
-    /// Проверка живости устройства: evdev в простое событий не шлёт,
-    /// поэтому молчание — норма, а не stall (в отличие от V1, который
-    /// стримит ~1000 Гц). Периодический ioctl EVIOCGABS подтверждает,
-    /// что fd ещё привязан к устройству; после отключения он вернёт
-    /// ENODEV, и сессия переоткроется.
+    /// Device liveness check: evdev sends no events when idle, so silence
+    /// is normal, not a stall (unlike V1, which streams at ~1000 Hz).
+    /// A periodic EVIOCGABS ioctl confirms the fd is still attached to
+    /// the device; after a disconnect it returns ENODEV and the session
+    /// reopens.
     pub fn check_alive(&mut self) -> std::io::Result<()> {
         let _ = self.dev.get_abs_state()?;
         Ok(())
     }
 
-    /// Вибрация через evdev FF_RUMBLE (общий отправитель с SonyPad:
-    /// триггерные каналы складываются в основные моторы).
+    /// Rumble via evdev FF_RUMBLE (shared sender with SonyPad:
+    /// trigger channels are folded into the main motors).
     pub fn set_rumble(&mut self, cmd: RumbleCommand) -> std::io::Result<()> {
         self.ff.send(&mut self.dev, cmd)
     }
@@ -729,11 +729,11 @@ impl Drop for XInputPad {
     }
 }
 
-/// Общий отправитель FF_RUMBLE для evdev-падов: эффект загружается
-/// один раз и переиспользуется через update(). Отдельных моторов
-/// триггеров у evdev-падов нет, поэтому LT добавляется к левому
-/// мотору, а RT — к правому: иначе проверка триггеров молчала бы
-/// (при left=right=0 код сразу уходил в стоп).
+/// Shared FF_RUMBLE sender for evdev pads: the effect is uploaded once
+/// and reused via update(). evdev pads have no separate trigger motors,
+/// so LT is added to the left motor and RT to the right one: otherwise
+/// the trigger test would be silent (with left=right=0 the code went
+/// straight to stop).
 #[derive(Default)]
 struct FfRumbleSender {
     effect: Option<FFEffect>,
@@ -788,18 +788,18 @@ impl FfRumbleSender {
         if let Some(effect) = self.effect.as_mut() {
             let _ = effect.stop();
         }
-        // FFEffect при drop сам стирает эффект (EVIOCRMFF).
+        // FFEffect erases the effect itself on drop (EVIOCRMFF).
         self.effect = None;
     }
 }
 
-/// Физический evdev-геймпад для общей сессии демона (XInput и Sony):
-/// чтение состояния, проба живости, grab и FF-вибрация.
+/// Physical evdev gamepad for the shared daemon session (XInput and Sony):
+/// state reading, liveness probe, grab and FF rumble.
 pub trait EvdevGamepad {
     fn evdev_state(&self) -> DeviceState;
-    /// Ждать события до timeout_ms и применить их. Ok(false) — таймаут.
+    /// Wait for events up to timeout_ms and apply them. Ok(false) — timeout.
     fn poll_evdev(&mut self, timeout_ms: u16) -> std::io::Result<bool>;
-    /// Проба живости ioctl-запросом (ENODEV после отключения).
+    /// Liveness probe via an ioctl request (ENODEV after disconnect).
     fn check_evdev_alive(&mut self) -> std::io::Result<()>;
     fn set_evdev_grabbed(&mut self, grab: bool);
     fn set_evdev_rumble(&mut self, cmd: RumbleCommand) -> std::io::Result<()>;
@@ -827,8 +827,8 @@ impl EvdevGamepad for XInputPad {
     }
 }
 
-/// Grab evdev-узла с защёлкой неподдержанности (см. XInputPad):
-/// возвращает (grabbed, grab_unsupported).
+/// Grab an evdev node with an unsupported latch (see XInputPad):
+/// returns (grabbed, grab_unsupported).
 fn grab_evdev_node(dev: &mut evdev::Device, path: &std::path::Path, label: &str) -> (bool, bool) {
     match dev.grab() {
         Ok(()) => (true, false),
@@ -862,9 +862,9 @@ fn set_evdev_grabbed_node(
     }
 }
 
-/// Физический Sony-контроллер (DS4/DualSense/Edge) через hid-playstation:
-/// gamepad-узел + узел Motion Sensors. Тачпад не открываем (MVP).
-/// События разбирает чистый [`SonyState`] из flydigi-proto.
+/// Physical Sony controller (DS4/DualSense/Edge) via hid-playstation:
+/// gamepad node + Motion Sensors node. The touchpad is not opened (MVP).
+/// Events are parsed by the pure [`SonyState`] from flydigi-proto.
 pub struct SonyPad {
     dev: evdev::Device,
     motion: Option<evdev::Device>,
@@ -885,8 +885,8 @@ impl SonyPad {
         let mut dev = evdev::Device::open(path)?;
         dev.set_nonblocking(true)?;
         let (grabbed, grab_unsupported) = grab_evdev_node(&mut dev, path, "Sony gamepad");
-        // Диапазоны осей — из AbsInfo устройства, не хардкод (0..255 у DS4,
-        // у DualSense может отличаться после калибровки ядра).
+        // Axis ranges come from the device's AbsInfo, not hardcoded (0..255 on DS4,
+        // on DualSense they may differ after kernel calibration).
         let mut ranges = SonyRanges::default();
         match dev.get_absinfo() {
             Ok(infos) => {
@@ -987,8 +987,8 @@ impl SonyPad {
         })
     }
 
-    /// Дренировать события узла Motion Sensors в состояние (без poll:
-    /// события уже пришли, пока ждали gamepad-узел).
+    /// Drain Motion Sensors node events into the state (no poll:
+    /// the events already arrived while we waited on the gamepad node).
     fn drain_motion(&mut self) {
         let Some(mdev) = self.motion.as_mut() else {
             return;
@@ -1096,9 +1096,9 @@ impl Drop for SonyPad {
     }
 }
 
-/// Найти Sony-геймпад (DS4/DualSense/Edge) среди evdev-узлов:
-/// gamepad-узел по VID/PID и способностям (не Motion Sensors/Touchpad)
-/// и совпадающий по VID/PID узел Motion Sensors, если есть.
+/// Find a Sony gamepad (DS4/DualSense/Edge) among evdev nodes:
+/// the gamepad node by VID/PID and capabilities (not Motion Sensors/Touchpad)
+/// and a Motion Sensors node with matching VID/PID, if present.
 pub fn find_sony_paths() -> Option<(SonyKind, std::path::PathBuf, Option<std::path::PathBuf>)> {
     let mut gamepad: Option<(SonyKind, std::path::PathBuf)> = None;
     let mut motions: Vec<(SonyKind, std::path::PathBuf)> = Vec::new();
@@ -1138,7 +1138,7 @@ pub fn find_sony_paths() -> Option<(SonyKind, std::path::PathBuf, Option<std::pa
     Some((kind, gamepad_path, motion_path))
 }
 
-/// Соответствие флагов DeviceState кнопкам evdev (раскладка SDL/Xbox).
+/// Mapping of DeviceState flags to evdev buttons (SDL/Xbox layout).
 const BUTTON_MAP: [(Buttons, KeyCode); 20] = [
     (Buttons::A, KeyCode::BTN_SOUTH),
     (Buttons::B, KeyCode::BTN_EAST),
@@ -1162,11 +1162,11 @@ const BUTTON_MAP: [(Buttons, KeyCode); 20] = [
     (Buttons::CAPTURE, KeyCode::BTN_TRIGGER_HAPPY7),
 ];
 
-/// Watchdog вибрации: физический пад вибрирует, пока не получит пакет с
-/// нулями, поэтому играющий эффект обязан остановиться сам, даже если
-/// игра/ядро не прислали stop или erase. Дедлайн — длительность эффекта
-/// (replay.length); для бесконечных эффектов (length == 0) — DEFAULT,
-/// и в любом случае не дольше MAX.
+/// Rumble watchdog: the physical pad keeps rumbling until it receives a
+/// packet of zeros, so a playing effect must stop on its own even if the
+/// game/kernel never sent stop or erase. The deadline is the effect duration
+/// (replay.length); for infinite effects (length == 0) it is DEFAULT,
+/// and in any case no longer than MAX.
 pub const FF_WATCHDOG_DEFAULT_MS: u64 = 3_000;
 pub const FF_WATCHDOG_MAX_MS: u64 = 10_000;
 
@@ -1178,7 +1178,7 @@ struct EffectInfo {
     delay_ms: u16,
 }
 
-/// Чистое состояние FF (без uinput) — тестируется без железа.
+/// Pure FF state (no uinput) — testable without hardware.
 #[derive(Debug, Default)]
 pub struct FfTracker {
     effects: HashMap<i16, EffectInfo>,
@@ -1209,8 +1209,8 @@ impl FfTracker {
         );
     }
 
-    /// Erase играющего эффекта: если играющих не осталось — обязательный
-    /// STOP на физический пад, иначе — пересчитанная текущая команда.
+    /// Erase of a playing effect: if nothing is playing anymore, a mandatory
+    /// STOP to the physical pad, otherwise the recomputed current command.
     pub fn erase(&mut self, id: i16) -> Option<RumbleCommand> {
         self.effects.remove(&id);
         self.playing.remove(&id)?;
@@ -1221,11 +1221,11 @@ impl FfTracker {
         }
     }
 
-    /// Дедлайн играющего эффекта: delay + length × повторы.
-    /// Аудит 2026-12-10: раньше повторы (ev.value) и delay игнорировались,
-    /// и легитимный долгий эффект глох раньше времени; бесконечный
-    /// (length=0 или повторы=0) по-прежнему режется DEFAULT-капом —
-    /// это осознанный safety-tradeoff против зависшей вибрации.
+    /// Deadline of a playing effect: delay + length × repeats.
+    /// Audit 2026-12-10: repeats (ev.value) and delay used to be ignored,
+    /// and a legitimate long effect went silent prematurely; an infinite one
+    /// (length=0 or repeats=0) is still capped at DEFAULT — a deliberate
+    /// safety tradeoff against stuck rumble.
     pub fn play(&mut self, id: i16, now: Instant, iterations: u32) -> Option<RumbleCommand> {
         let info = self.effects.get(&id)?;
         let per_play = if info.length_ms == 0 {
@@ -1255,9 +1255,9 @@ impl FfTracker {
         }
     }
 
-    /// Срабатывает, когда дедлайн хотя бы одного играющего эффекта истёк.
-    /// Останавливаются ТОЛЬКО истёкшие эффекты; остальные продолжают
-    /// играть, наружу — пересчитанная команда (или STOP, если не осталось).
+    /// Fires when the deadline of at least one playing effect has expired.
+    /// ONLY expired effects are stopped; the rest keep playing, and the
+    /// recomputed command goes out (or STOP if none remain).
     pub fn poll_watchdog(&mut self, now: Instant) -> Option<RumbleCommand> {
         let expired: Vec<i16> = self
             .playing
@@ -1279,9 +1279,9 @@ impl FfTracker {
     }
 }
 
-/// Метрики латентности горячего пути (read → send) без аллокаций:
-/// фиксированный буфер сэмплов, сортировка — только при снапшоте
-/// (раз в секунду), после чего буфер сбрасывается.
+/// Hot-path latency metrics (read → send) without allocations:
+/// a fixed sample buffer, sorting only at snapshot time (once per second),
+/// after which the buffer is reset.
 #[derive(Debug)]
 pub struct LatencyMetrics {
     samples: [u64; 2048],
@@ -1312,8 +1312,8 @@ impl LatencyMetrics {
         }
     }
 
-    /// Возвращает (кадров за интервал, p50 мкс, p95 мкс, max мкс)
-    /// и сбрасывает счётчики.
+    /// Returns (frames in the interval, p50 µs, p95 µs, max µs)
+    /// and resets the counters.
     pub fn snapshot_and_reset(&mut self) -> (u64, u64, u64, u64) {
         let hz = self.frames;
         let (mut p50, mut p95, mut max) = (0, 0, 0);
@@ -1332,11 +1332,11 @@ impl LatencyMetrics {
 pub struct LinuxPad {
     dev: VirtualDevice,
     last: Buttons,
-    /// Последние отправленные значения осей [X, Y, RX, RY, Z, RZ, HAT0X, HAT0Y].
+    /// Last sent axis values [X, Y, RX, RY, Z, RZ, HAT0X, HAT0Y].
     last_axes: [i32; 8],
     ff: FfTracker,
-    /// Переиспользуемый буфер FF-событий (аудит 2026-12-10: Vec на каждый
-    /// poll_ff батч в горячем пути).
+    /// Reusable FF event buffer (audit 2026-12-10: a Vec per poll_ff batch
+    /// in the hot path).
     ff_events: Vec<InputEvent>,
 }
 
@@ -1376,7 +1376,7 @@ impl LinuxPad {
         }
 
         let dev = builder.build()?;
-        // Неблокирующий режим: FF-события опрашиваются в общем цикле без блокировки.
+        // Non-blocking mode: FF events are polled in the main loop without blocking.
         nix::fcntl::fcntl(
             dev.as_raw_fd(),
             nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::O_NONBLOCK),
@@ -1393,13 +1393,13 @@ impl LinuxPad {
     }
 }
 
-/// Верхняя граница событий одного кадра LinuxPad: все кнопки `BUTTON_MAP`
-/// плюс 8 осей изменились одновременно. Аудит 2026-12-10 (P0): жёсткие 27
-/// при 20 кнопках давали панику на 28-м событии; размер выводится из карты.
+/// Upper bound of events in a single LinuxPad frame: all `BUTTON_MAP` buttons
+/// plus 8 axes changed at once. Audit 2026-12-10 (P0): a hardcoded 27 with
+/// 20 buttons panicked on the 28th event; the size is derived from the map.
 const MAX_PAD_EVENTS: usize = BUTTON_MAP.len() + 8;
 
-/// Чистая сборка диффа кадра: события только для изменившихся кнопок/осей.
-/// Вынесена отдельно, чтобы границы и состав батча тестировались без uinput.
+/// Pure frame-diff assembly: events only for changed buttons/axes.
+/// Extracted separately so batch bounds and contents can be tested without uinput.
 fn collect_pad_events(
     s: &DeviceState,
     last_buttons: Buttons,
@@ -1439,16 +1439,16 @@ fn collect_pad_events(
 
 impl VirtualPad for LinuxPad {
     fn send(&mut self, s: &DeviceState) -> Result<(), PlatformError> {
-        // Горячий путь (до 1000 Гц): фиксированный буфер на стеке, без аллокаций;
-        // события шлём только для того, что изменилось с прошлого кадра.
+        // Hot path (up to 1000 Hz): fixed stack buffer, no allocations;
+        // events are sent only for what changed since the previous frame.
         let (ev, n) = collect_pad_events(s, self.last, self.last_axes);
         if n == 0 {
             return Ok(());
         }
-        // Аудит 2026-12-10 (P1): `last`/`last_axes` обновляем только после
-        // успешного emit — иначе ошибка записи (EINTR/ENODEV) навсегда
-        // теряет переход, и кнопка/ось залипает. При ошибке следующий кадр
-        // переотправит тот же дифф.
+        // Audit 2026-12-10 (P1): `last`/`last_axes` are updated only after a
+        // successful emit — otherwise a write error (EINTR/ENODEV) loses the
+        // transition forever and the button/axis gets stuck. On error the next
+        // frame resends the same diff.
         self.dev.emit(&ev[..n]).map_err(PlatformError::Io)?;
         self.last = s.buttons;
         let (hx, hy) = s.hat.xy();
@@ -1466,8 +1466,8 @@ impl VirtualPad for LinuxPad {
     }
 
     fn poll_ff(&mut self) -> Result<Option<RumbleCommand>, PlatformError> {
-        // Watchdog проверяем до чтения событий: STOP должен уйти, даже
-        // если новых FF-событий нет.
+        // Check the watchdog before reading events: STOP must go out even
+        // if there are no new FF events.
         let mut result = self.ff.poll_watchdog(Instant::now());
         loop {
             self.ff_events.clear();
@@ -1507,9 +1507,9 @@ impl VirtualPad for LinuxPad {
                                 UInputCode::UI_FF_ERASE => {
                                     let er =
                                         self.dev.process_ff_erase(u).map_err(PlatformError::Io)?;
-                                    // Erase играющего эффекта = stop: раньше
-                                    // эффект просто удалялся из map, а физический
-                                    // пад продолжал вибрировать.
+                                    // Erase of a playing effect = stop: previously
+                                    // the effect was just removed from the map while
+                                    // the physical pad kept rumbling.
                                     if let Some(cmd) = self.ff.erase(er.effect_id() as i16) {
                                         result = Some(cmd);
                                     }
@@ -1521,8 +1521,8 @@ impl VirtualPad for LinuxPad {
                     EventType::FORCEFEEDBACK => {
                         let id = ev.code() as i16;
                         if ev.value() > 0 {
-                            // ev.value() — число повторов эффекта (0 — стоп
-                            // в else-ветке; бесконечность ядро здесь не шлёт).
+                            // ev.value() is the effect's repeat count (0 means stop
+                            // in the else branch; the kernel does not send infinity here).
                             if let Some(cmd) = self.ff.play(id, Instant::now(), ev.value() as u32) {
                                 result = Some(cmd);
                             }
@@ -1538,9 +1538,9 @@ impl VirtualPad for LinuxPad {
     }
 }
 
-/// HID-дескриптор виртуального Switch Pro: входные репорты 0x30/0x21/0x81
-/// и выходные 0x01/0x10/0x80 объявлены как vendor-данные фиксированной
-/// длины; разбором занимается hid-nintendo/SDL по VID/PID 057e:2009.
+/// HID descriptor of the virtual Switch Pro: input reports 0x30/0x21/0x81
+/// and output reports 0x01/0x10/0x80 are declared as fixed-length vendor
+/// data; parsing is handled by hid-nintendo/SDL via VID/PID 057e:2009.
 const SWITCH_REPORT_DESCRIPTOR: &[u8] = &[
     0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, // Generic Desktop, Game Pad, Application
     0x85, 0x30, 0x75, 0x08, 0x95, 0x30, 0x06, 0x00, 0xff, 0x09, 0x01, 0x81, 0x02, 0x85, 0x21, 0x95,
@@ -1562,9 +1562,9 @@ const UHID_SET_REPORT: u32 = 13;
 const UHID_SET_REPORT_REPLY: u32 = 14;
 const UHID_DATA_MAX: usize = 4096;
 
-/// Виртуальный Switch Pro Controller через /dev/uhid. Хост (hid-nintendo,
-/// Steam, SDL hidapi) шлёт subcommand-репорты 0x01 и rumble 0x10; ответы
-/// 0x21 и вибрация возвращаются через poll_ff, вход — репорт 0x30.
+/// Virtual Switch Pro Controller via /dev/uhid. The host (hid-nintendo,
+/// Steam, SDL hidapi) sends subcommand reports 0x01 and rumble 0x10; replies
+/// 0x21 and rumble come back through poll_ff, input is report 0x30.
 pub struct LinuxSwitchPad {
     file: std::fs::File,
     timer: u8,
@@ -1573,8 +1573,8 @@ pub struct LinuxSwitchPad {
     last_sent: Option<Instant>,
     pending_rumble: Option<RumbleCommand>,
     last_rumble: Option<(u16, u16)>,
-    /// Постоянный read-буфер uhid (аудит 2026-12-10: vec![4116] на каждый
-    /// drain_events — а drain зовётся из send и poll_ff до 1000 Гц).
+    /// Persistent uhid read buffer (audit 2026-12-10: vec![4116] on every
+    /// drain_events — and drain is called from send and poll_ff at up to 1000 Hz).
     read_buf: Vec<u8>,
 }
 
@@ -1624,7 +1624,7 @@ impl LinuxSwitchPad {
             last_rumble: None,
             read_buf: vec![0u8; 4 + UHID_DATA_MAX + 16],
         };
-        // Дать ядру создать HID-устройство и прислать START/OPEN.
+        // Let the kernel create the HID device and send START/OPEN.
         for _ in 0..20 {
             pad.drain_events()?;
             std::thread::sleep(Duration::from_millis(5));
@@ -1638,15 +1638,15 @@ impl LinuxSwitchPad {
     }
 
     fn send_input(&mut self, report: &[u8]) -> std::io::Result<()> {
-        // uhid_input2_req: size u16, data[4096]. Стековая подложка вместо
-        // vec на каждый репорт (горячий путь Switch до 1000 Гц при движении).
+        // uhid_input2_req: size u16, data[4096]. Stack backing instead of a
+        // vec per report (Switch hot path up to 1000 Hz during movement).
         debug_assert!(report.len() <= UHID_DATA_MAX);
         let mut ev = [0u8; 4 + 2 + UHID_DATA_MAX];
         ev[0..4].copy_from_slice(&UHID_INPUT2.to_le_bytes());
         ev[4..6].copy_from_slice(&(report.len() as u16).to_le_bytes());
         ev[6..6 + report.len()].copy_from_slice(report);
-        // Аудит 2026-12-10 (P1): ошибка пробрасывается вызывающему — иначе
-        // мёртвый uhid-fd молча замораживал виртуальный пад без реконнекта.
+        // Audit 2026-12-10 (P1): the error is propagated to the caller — otherwise
+        // a dead uhid fd silently froze the virtual pad without a reconnect.
         self.write_event(&ev[..6 + report.len()])
     }
 
@@ -1668,7 +1668,7 @@ impl LinuxSwitchPad {
         self.note_rumble(report);
         match report.first() {
             Some(&switch::REPORT_USB_COMMAND) => {
-                // Ответ на USB-инициализацию хоста: 0x81 + эхо команды.
+                // Reply to the host's USB initialization: 0x81 + command echo.
                 let cmd = report.get(1).copied().unwrap_or(0);
                 self.send_input(&[switch::REPORT_USB_REPLY, cmd])?;
             }
@@ -1687,8 +1687,8 @@ impl LinuxSwitchPad {
     }
 
     fn drain_events(&mut self) -> std::io::Result<()> {
-        // Буфер берём из поля на время обработки (аллокации на вызов нет),
-        // возвращаем обратно при любом выходе.
+        // Take the buffer out of the field for the duration of processing
+        // (no per-call allocation), put it back on any exit path.
         let mut buf = std::mem::take(&mut self.read_buf);
         let result = self.drain_events_with_buf(&mut buf);
         self.read_buf = buf;
@@ -1696,14 +1696,14 @@ impl LinuxSwitchPad {
     }
 
     fn drain_events_with_buf(&mut self, buf: &mut [u8]) -> std::io::Result<()> {
-        // struct uhid_event целиком: type + самый большой union-член.
+        // The whole struct uhid_event: type + the largest union member.
         loop {
             let n = match self.file.read(&mut buf[..]) {
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                // Аудит 2026-12-10 (P1): битый fd — ошибка вызывающему,
-                // а не бесконечный warn в каждом кадре при замороженном паде.
+                // Audit 2026-12-10 (P1): a broken fd is an error to the caller,
+                // not an endless warn every frame with a frozen pad.
                 Err(e) => return Err(e),
             };
             if n < 4 {
@@ -1749,7 +1749,7 @@ impl LinuxSwitchPad {
                     ev[4..8].copy_from_slice(&id);
                     self.write_event(&ev)?;
                 }
-                _ => {} // START/STOP/OPEN/CLOSE — состояние хоста, действий не требует
+                _ => {} // START/STOP/OPEN/CLOSE — host state, no action required
             }
         }
         Ok(())
@@ -1767,9 +1767,9 @@ fn encode_12bit(values: [u16; 6]) -> [u8; 9] {
     out
 }
 
-/// Данные ответа виртуального пада на subcommand хоста. Калибровки
-/// стиков — те же центр 2048 / ход 1400, что зашиты в pack_stick,
-/// иначе хост пересчитает стики по чужой калибровке.
+/// Reply data of the virtual pad to a host subcommand. Stick calibrations
+/// use the same center 2048 / travel 1400 hardcoded in pack_stick,
+/// otherwise the host would rescale the sticks with a foreign calibration.
 fn subcommand_reply_data(sub: u8, args: &[u8]) -> (u8, Vec<u8>) {
     use switch::subcommand;
     match sub {
@@ -1796,7 +1796,7 @@ fn subcommand_reply_data(sub: u8, args: &[u8]) -> (u8, Vec<u8>) {
             data.resize(5 + len, 0);
             (0x90, data)
         }
-        subcommand::GET_VOLTAGE => (0xd0, vec![0x70, 0x17]), // ~6000 мВ
+        subcommand::GET_VOLTAGE => (0xd0, vec![0x70, 0x17]), // ~6000 mV
         _ => (0x80, Vec::new()),
     }
 }
@@ -1808,9 +1808,9 @@ impl VirtualPad for LinuxSwitchPad {
         self.timer = self.timer.wrapping_add(1);
         let report = switch::build_standard_report(state, self.timer);
         let body: [u8; 47] = report[2..49].try_into().unwrap();
-        // Switch Pro шлёт ~60-120 Гц; демон может звать send на 1000 Гц.
-        // Неизменное состояние повторяем не чаще раза в 16 мс (heartbeat
-        // для хоста), изменения — сразу.
+        // Switch Pro sends at ~60-120 Hz; the daemon may call send at 1000 Hz.
+        // Unchanged state is repeated no more than once per 16 ms (heartbeat
+        // for the host), changes go out immediately.
         let heartbeat = self
             .last_sent
             .map(|t| t.elapsed() >= Duration::from_millis(16))
@@ -1818,9 +1818,9 @@ impl VirtualPad for LinuxSwitchPad {
         if body == self.last_body && !heartbeat {
             return Ok(());
         }
-        // Аудит 2026-12-10 (P1): при ошибке записи `last_body`/`last_sent`
-        // не обновляем и возвращаем ошибку — сессия реконнектится, а не
-        // оставляет хосту замороженный пад.
+        // Audit 2026-12-10 (P1): on a write error we do not update
+        // `last_body`/`last_sent` and return the error — the session reconnects
+        // instead of leaving the host with a frozen pad.
         self.send_input(&report).map_err(PlatformError::Io)?;
         self.last_body = body;
         self.last_sent = Some(Instant::now());
@@ -1839,15 +1839,15 @@ impl Drop for LinuxSwitchPad {
     }
 }
 
-/// Прямой hidraw-бэкенд с exclusive grab — скрывает физическое устройство от SDL/Steam,
-/// пока демон работает. При Drop захват снимается (пад снова виден системе).
+/// Direct hidraw backend with exclusive grab — hides the physical device from SDL/Steam
+/// while the daemon runs. On Drop the grab is released (the pad is visible to the system again).
 pub struct HidRaw {
     file: std::fs::File,
     grabbed: bool,
-    /// HIDIOCGRAB недоступен на этом ядре (7.x удалили ioctl):
-    /// set_grabbed зовётся из горячего цикла сессии на каждый кадр,
-    /// и без защёлки каждый вызов повторно дёргал ioctl и писал
-    /// warn — лог рос на ~500 строк/с при живом демоне.
+    /// HIDIOCGRAB is unavailable on this kernel (7.x removed the ioctl):
+    /// set_grabbed is called from the hot session loop on every frame,
+    /// and without the latch each call kept hitting the ioctl and logging
+    /// a warn — the log grew by ~500 lines/s with a live daemon.
     grab_unsupported: bool,
 }
 
@@ -1860,10 +1860,10 @@ impl HidRaw {
             .read(true)
             .write(true)
             .open(path)?;
-        // Grab — best-effort: в новых ядрах (7.x) HIDIOCGRAB удалён, скрытие
-        // физического устройства от SDL/Steam тогда через environment.d.
-        // Аргумент ioctl — ЗНАЧЕНИЕ int (не указатель): ядро трактует arg
-        // как 0/1, адрес переменной всегда != 0 и ungrab не работал бы.
+        // Grab is best-effort: on newer kernels (7.x) HIDIOCGRAB was removed,
+        // hiding the physical device from SDL/Steam then goes through environment.d.
+        // The ioctl argument is an int VALUE (not a pointer): the kernel treats arg
+        // as 0/1, a variable's address is always != 0 and ungrab would not work.
         let rc = unsafe { libc::ioctl(file.as_raw_fd(), HIDIOCGRAB, 1 as libc::c_int) };
         let grabbed = rc >= 0;
         if grabbed {
@@ -1881,9 +1881,9 @@ impl HidRaw {
         })
     }
 
-    /// Включить/выключить exclusive grab: в родном режиме вывода
-    /// физический геймпад должен остаться виден играм. На ядрах 7.x
-    /// HIDIOCGRAB недоступен, тогда grabbed остаётся false и вызов — no-op.
+    /// Enable/disable the exclusive grab: in native output mode the
+    /// physical gamepad must remain visible to games. On 7.x kernels
+    /// HIDIOCGRAB is unavailable, so grabbed stays false and the call is a no-op.
     pub fn set_grabbed(&mut self, grab: bool) {
         use std::os::fd::AsRawFd;
         if grab == self.grabbed || self.grab_unsupported {
@@ -1900,9 +1900,9 @@ impl HidRaw {
             self.grabbed = grab;
             tracing::info!(grabbed = grab, "hidraw grab переключён");
         } else {
-            // Защёлкнуть неподдержанность: без этого grabbed остаётся
-            // false, и каждый кадр сессии повторял ioctl + warn
-            // (509 МБ лога за день на живом демоне).
+            // Latch the unsupported state: without this, grabbed stays
+            // false and every session frame repeated the ioctl + warn
+            // (509 MB of log per day with a live daemon).
             self.grab_unsupported = true;
             if grab {
                 tracing::warn!("HIDIOCGRAB недоступен — физический геймпад останется виден играм");
@@ -1910,7 +1910,7 @@ impl HidRaw {
         }
     }
 
-    /// Чтение с таймаутом через poll. 0 = нет данных за таймаут.
+    /// Read with a timeout via poll. 0 = no data within the timeout.
     pub fn read_timeout(&mut self, buf: &mut [u8], timeout_ms: u16) -> std::io::Result<usize> {
         use nix::poll::{poll, PollFd, PollFlags};
         use std::os::fd::AsFd;
@@ -1919,8 +1919,8 @@ impl HidRaw {
         if n == 0 {
             return Ok(0);
         }
-        // Отключение устройства: раньше POLLHUP никак не отличался от
-        // «нет данных», и цикл мог крутиться на мёртвом fd вечно.
+        // Device disconnect: POLLHUP used to be indistinguishable from
+        // "no data", and the loop could spin on a dead fd forever.
         if let Some(re) = fds[0].revents() {
             if re.contains(PollFlags::POLLHUP) || re.contains(PollFlags::POLLERR) {
                 return Err(std::io::Error::new(
@@ -1935,8 +1935,8 @@ impl HidRaw {
 
     pub fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         use std::io::Write;
-        // Аудит 2026-12-10: short write (EINTR/частичный hidraw write)
-        // раньше терялся молча; write_all гарантирует весь репорт.
+        // Audit 2026-12-10: a short write (EINTR/partial hidraw write)
+        // used to be lost silently; write_all guarantees the whole report.
         self.file.write_all(data)?;
         Ok(data.len())
     }
@@ -1954,7 +1954,7 @@ impl Drop for HidRaw {
     }
 }
 
-/// Разбирает HID_ID вида `0003:000004B4:00002412` в (vid, pid).
+/// Parses a HID_ID like `0003:000004B4:00002412` into (vid, pid).
 pub fn parse_hid_id(s: &str) -> Option<(u16, u16)> {
     let mut it = s.split(':');
     let _bus = it.next()?;
@@ -1963,8 +1963,8 @@ pub fn parse_hid_id(s: &str) -> Option<(u16, u16)> {
     Some((vid, pid))
 }
 
-/// Достаёт (vid, pid) из сегмента syspath вида `0003:04B4:2412.001C`
-/// (fallback, если у udev-события hidraw нет свойства HID_ID).
+/// Extracts (vid, pid) from a syspath segment like `0003:04B4:2412.001C`
+/// (fallback when the hidraw udev event has no HID_ID property).
 pub fn parse_syspath_ids(path: &std::path::Path) -> Option<(u16, u16)> {
     for comp in path.components() {
         let Some(seg) = comp.as_os_str().to_str() else {
@@ -1985,8 +1985,8 @@ pub fn parse_syspath_ids(path: &std::path::Path) -> Option<(u16, u16)> {
 }
 
 fn classify_hotplug(connected: bool, vid: u16, pid: u16, path: String) -> Option<HotplugEvent> {
-    // Аудит 2026-12-10: только устройства, которые умеет открыть сессия
-    // демона (V1/Switch/XInput), — V2-PID больше не дают ложных Connected.
+    // Audit 2026-12-10: only devices the daemon session knows how to open
+    // (V1/Switch/XInput) — V2 PIDs no longer produce false Connected events.
     if !flydigi_proto::discovery::is_supported_known(vid, pid) {
         return None;
     }
@@ -1997,9 +1997,9 @@ fn classify_hotplug(connected: bool, vid: u16, pid: u16, path: String) -> Option
     })
 }
 
-/// Дедуп интерфейсов одного устройства: V1 даёт несколько hidraw с одним
-/// VID/PID (game/mouse/vendor) — Connected эмитится только при появлении
-/// ПЕРВОГО интерфейса, Disconnected — когда ушёл ПОСЛЕДНИЙ.
+/// Dedup of interfaces of the same device: V1 exposes several hidraw nodes with
+/// one VID/PID (game/mouse/vendor) — Connected is emitted only when the FIRST
+/// interface appears, Disconnected when the LAST one goes away.
 fn dedup_hotplug(
     connected: &mut std::collections::HashMap<(u16, u16), std::collections::HashSet<String>>,
     event: HotplugEvent,
@@ -2026,14 +2026,14 @@ fn dedup_hotplug(
     }
 }
 
-/// Hotplug-монитор на udev: события hidraw (add/bind/remove/unbind).
-/// Дополняет polling discovery в демоне: переподключение hidraw-устройств
-/// (Flydigi V1, Switch Pro) видно сразу, а не на следующем секундном опросе.
-/// XInput/Sony живут в evdev (подсистема input) и монитором НЕ покрываются:
-/// их подключение обнаруживает секундный polling. Расширение монитора на
-/// input потребовало бы фильтрации собственных виртуальных устройств
-/// (uinput/uhid тоже появляются в input) и обработки remove-событий при
-/// udev-отвязке игрового iface — отложено (аудит 2026-12-13, P3-5).
+/// udev-based hotplug monitor: hidraw events (add/bind/remove/unbind).
+/// Complements polling discovery in the daemon: reconnects of hidraw devices
+/// (Flydigi V1, Switch Pro) are visible immediately, not at the next one-second poll.
+/// XInput/Sony live in evdev (the input subsystem) and are NOT covered by the monitor:
+/// their connection is detected by the one-second polling. Extending the monitor to
+/// input would require filtering out our own virtual devices (uinput/uhid also appear
+/// in input) and handling remove events when udev unbinds the game iface — deferred
+/// (audit 2026-12-13, P3-5).
 pub struct UdevHotplug {
     socket: udev::MonitorSocket,
     connected: std::collections::HashMap<(u16, u16), std::collections::HashSet<String>>,
@@ -2109,26 +2109,26 @@ mod tests {
 
     #[test]
     fn physical_mouse_excludes_virtual_and_pad_interfaces() {
-        // Наша виртуальная мышь и мышиный интерфейс пада — не источники.
+        // Our virtual mouse and the pad's mouse interface are not sources.
         assert!(is_excluded_mouse_name("FlyStation Virtual Mouse"));
         assert!(is_excluded_mouse_name("Flydigi Flydigi VADER4"));
         assert!(is_excluded_mouse_name("Flydigi Vader 4 Pro"));
-        // Реальная мышь проходит (регистр не важен).
+        // A real mouse passes (case does not matter).
         assert!(!is_excluded_mouse_name("MCHOSE A7 V2 Ultra"));
         assert!(!is_excluded_mouse_name("Logitech USB Optical Mouse"));
     }
 
     #[test]
     fn physical_mouse_score_skips_touchpads_and_prefers_real_mice() {
-        // Тачпад — не кандидат, даже с BTN_LEFT и REL-осями.
+        // A touchpad is not a candidate, even with BTN_LEFT and REL axes.
         assert_eq!(physical_mouse_score("ELAN Touchpad", true), None);
         assert_eq!(physical_mouse_score("Synaptics TrackPad", true), None);
-        // Наша виртуальная мышь и интерфейс пада — тоже мимо.
+        // Our virtual mouse and the pad interface are excluded too.
         assert_eq!(
             physical_mouse_score("FlyStation Virtual Mouse", false),
             None
         );
-        // Настоящая мышь без абсолютных осей выигрывает у приёмника с ABS.
+        // A real mouse without absolute axes beats a receiver with ABS.
         let mouse = physical_mouse_score("Logitech USB Optical Mouse", false).unwrap();
         let receiver = physical_mouse_score("USB Receiver", true).unwrap();
         assert!(mouse > receiver);
@@ -2152,7 +2152,7 @@ mod tests {
                 ..
             })
         ));
-        // Sony DS4/DualSense через evdev поддерживаются; DS3 — нет.
+        // Sony DS4/DualSense via evdev are supported; DS3 is not.
         assert!(classify_hotplug(true, 0x054c, 0x05c4, "hidraw9".into()).is_some());
         assert!(classify_hotplug(true, 0x054c, 0x0ce6, "hidraw9".into()).is_some());
         assert!(classify_hotplug(true, 0x054c, 0x0df2, "hidraw9".into()).is_some());
@@ -2160,19 +2160,19 @@ mod tests {
             classify_hotplug(true, 0x054c, 0x0268, "hidraw9".into()),
             None
         );
-        // V2-PID Flydigi: сессия открыть не умеет — Connected не даём.
+        // Flydigi V2 PID: the session cannot open it — no Connected emitted.
         assert_eq!(
             classify_hotplug(true, 0x37d7, 0x2501, "hidraw9".into()),
             None
         );
-        // Switch Pro — поддерживается.
+        // Switch Pro is supported.
         assert!(classify_hotplug(true, 0x057e, 0x2009, "hidraw1".into()).is_some());
     }
 
     #[test]
     fn hotplug_dedup_emits_once_per_device() {
-        // Аудит 2026-12-10: несколько hidraw-интерфейсов одного устройства
-        // давали дубль Connected/Disconnected на каждый интерфейс.
+        // Audit 2026-12-10: multiple hidraw interfaces of one device
+        // produced duplicate Connected/Disconnected per interface.
         let mut connected: std::collections::HashMap<
             (u16, u16),
             std::collections::HashSet<String>,
@@ -2197,9 +2197,9 @@ mod tests {
 
     #[test]
     fn pad_events_all_buttons_and_axes_fit_buffer() {
-        // Регрессия P0 аудита 2026-12-10: жёсткий буфер на 27 событий при
-        // максимуме 20 кнопок + 8 осей = 28 паниковал на кадре, где всё
-        // изменилось одновременно.
+        // P0 regression from the 2026-12-10 audit: a hardcoded 27-event buffer
+        // with a maximum of 20 buttons + 8 axes = 28 panicked on a frame where
+        // everything changed at once.
         let all_buttons = BUTTON_MAP
             .iter()
             .fold(Buttons::empty(), |acc, (flag, _)| acc | *flag);
@@ -2237,24 +2237,24 @@ mod tests {
     fn uinput_evdev_loopback_button_and_axis() {
         use std::thread;
 
-        // Запоминаем существующие устройства: при запущенном демоне в системе
-        // уже есть FlyStation Virtual Pad с тем же именем, и тест должен
-        // читать именно своё устройство, а не первое с этим именем.
+        // Remember existing devices: with the daemon running the system already
+        // has a FlyStation Virtual Pad with the same name, and the test must
+        // read its own device, not the first one with that name.
         let before: std::collections::HashSet<std::path::PathBuf> =
             evdev::enumerate().map(|(p, _)| p).collect();
         let mut pad = match LinuxPad::new() {
             Ok(pad) => pad,
             Err(e) => {
-                // На CI-раннере /dev/uinput может быть недоступен (root-only
-                // или модуль не загружен) — пропускаем, не валим прогон.
-                // CI-шаг открывает доступ, так что штатно тест выполняется.
+                // On a CI runner /dev/uinput may be unavailable (root-only
+                // or the module is not loaded) — skip, do not fail the run.
+                // The CI step grants access, so normally the test does run.
                 eprintln!("skipping uinput loopback: /dev/uinput unavailable: {e}");
                 return;
             }
         };
         let mut dev = None;
-        // udev/sysfs exposure may lag the successful uinput create; на
-        // CI-раннере udev может быть медленным или вовсе не создать узел.
+        // udev/sysfs exposure may lag the successful uinput create; on a
+        // CI runner udev may be slow or not create the node at all.
         for _ in 0..150 {
             if let Some((_, d)) = evdev::enumerate()
                 .find(|(p, d)| d.name() == Some("FlyStation Virtual Pad") && !before.contains(p))
@@ -2363,18 +2363,18 @@ mod tests {
             t.poll_watchdog(now + Duration::from_millis(150)),
             Some(RumbleCommand::STOP)
         );
-        // Повторный опрос после срабатывания watchdog — тишина.
+        // Polling again after the watchdog fired — silence.
         assert_eq!(t.poll_watchdog(now + Duration::from_millis(500)), None);
     }
 
     #[test]
     fn ff_watchdog_accounts_delay_and_repeats() {
-        // Аудит 2026-12-10: дедлайн = delay + length × повторы.
+        // Audit 2026-12-10: deadline = delay + length × repeats.
         let mut t = FfTracker::default();
         let now = Instant::now();
         t.upload(1, 0xFFFF, 0xFFFF, 100, 50);
         assert!(t.play(1, now, 3).is_some());
-        // 50 + 100*3 = 350 мс: на 349 ещё играет, на 350 — стоп.
+        // 50 + 100*3 = 350 ms: still playing at 349, stopped at 350.
         assert_eq!(t.poll_watchdog(now + Duration::from_millis(349)), None);
         assert_eq!(
             t.poll_watchdog(now + Duration::from_millis(350)),
@@ -2404,7 +2404,7 @@ mod tests {
         t.upload(1, 0xFFFF, 0xFFFF, 2000, 0);
         assert!(t.play(1, Instant::now(), 1).is_some());
         assert_eq!(t.erase(1), Some(RumbleCommand::STOP));
-        // Erase неиграющего/неизвестного эффекта — не событие.
+        // Erase of a non-playing/unknown effect is not an event.
         assert_eq!(t.erase(1), None);
         assert_eq!(t.erase(99), None);
     }
@@ -2432,13 +2432,13 @@ mod tests {
         t.upload(2, 0x8000, 0x8000, 5000, 0);
         t.play(1, now, 1);
         t.play(2, now, 1);
-        // Истёк короткий эффект — длинный продолжает играть.
+        // The short effect expired — the long one keeps playing.
         let cmd = t
             .poll_watchdog(now + Duration::from_millis(150))
             .expect("короткий эффект истёк");
         assert_eq!((cmd.left, cmd.right), (0x8000, 0x8000));
         assert_eq!(t.poll_watchdog(now + Duration::from_millis(200)), None);
-        // Истёк и длинный — STOP.
+        // The long one expired too — STOP.
         assert_eq!(
             t.poll_watchdog(now + Duration::from_millis(6000)),
             Some(RumbleCommand::STOP)
@@ -2447,8 +2447,8 @@ mod tests {
 
     #[test]
     fn keyboard_codes_cover_canonical_vdev_list() {
-        // Канонический список vdev и parse_key_code не должны расходиться:
-        // валидация профилей опирается на vdev, вывод — на parse_key_code.
+        // The canonical vdev list and parse_key_code must not diverge:
+        // profile validation relies on vdev, output on parse_key_code.
         for name in vdev::KEY_NAMES {
             assert!(
                 parse_key_code(name).is_some(),
@@ -2456,8 +2456,8 @@ mod tests {
             );
         }
         for name in vdev::MOUSE_BUTTON_NAMES {
-            // Колесо — ось REL_WHEEL, а не KeyCode: parse_mouse_button
-            // для него None, маршрутизация — через wheel_delta.
+            // The wheel is the REL_WHEEL axis, not a KeyCode: parse_mouse_button
+            // returns None for it, routing goes through wheel_delta.
             if wheel_delta(name, true).is_some() {
                 assert!(parse_mouse_button(name).is_none());
                 continue;

@@ -1,8 +1,8 @@
-//! Интеграционные тесты CLI (аудит 2026-12-13, P3-8): exit-коды, guard
-//! прямого HID при живом демоне, запись конфига через mock-IPC и
-//! предупреждение об игнорируемом --backup. XDG_RUNTIME_DIR каждого
-//! запуска — пустой временный каталог: реальный сокет демона пользователя
-//! не затрагивается.
+//! CLI integration tests (audit 2026-12-13, P3-8): exit codes, the direct-HID
+//! guard with a live daemon, config writing via mock IPC and
+//! the warning about the ignored --backup. XDG_RUNTIME_DIR of each
+//! run is an empty temporary directory: the user's real daemon socket
+//! is not touched.
 
 #![cfg(unix)]
 
@@ -32,7 +32,7 @@ fn cli(runtime: &Path, args: &[&str]) -> Output {
         .expect("запуск flystation-cli")
 }
 
-/// Мок-демон: на каждое соединение отвечает следующим ответом из списка.
+/// Mock daemon: answers each connection with the next response from the list.
 fn mock_daemon(
     runtime: &Path,
     responses: Vec<flystation_ipc::Response>,
@@ -73,7 +73,7 @@ fn status_fixture() -> flystation_ipc::DaemonStatus {
     }
 }
 
-/// Файл, проходящий parse_config: 520 байт, версия 1.x в первом байте.
+/// A file that passes parse_config: 520 bytes, version 1.x in the first byte.
 fn config_blob_file(dir: &Path) -> PathBuf {
     let file = dir.join("config.bin");
     let mut blob = vec![0u8; 520];
@@ -82,7 +82,7 @@ fn config_blob_file(dir: &Path) -> PathBuf {
     file
 }
 
-/// Файл поколения V1 (Vader 2/2 Pro): 520 байт, версия 0.1.
+/// A V1-generation file (Vader 2/2 Pro): 520 bytes, version 0.1.
 fn v1_config_blob_file(dir: &Path) -> PathBuf {
     let file = dir.join("config-v1.bin");
     let mut blob = vec![0u8; 520];
@@ -128,7 +128,7 @@ fn status_with_mock_daemon_exits_zero() {
 #[test]
 fn direct_hid_guarded_when_daemon_alive() {
     let dir = tmp_dir("guard");
-    // daemon_available() посылает Ping — мок отвечает ok.
+    // daemon_available() sends Ping — the mock answers ok.
     let server = mock_daemon(&dir, vec![flystation_ipc::Response::ok()]);
     let out = cli(&dir, &["dump"]);
     server.join().unwrap();
@@ -189,8 +189,8 @@ fn restore_nonzero_config_id_rejected() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Регрессия: restore отклонял блобы поколения V1 (версия 0.1, Vader 2)
-/// новым парсером — «неподдерживаемая версия конфига: 0.1».
+/// Regression: restore rejected V1-generation blobs (version 0.1, Vader 2)
+/// with the new parser — "unsupported config version: 0.1".
 #[test]
 fn restore_via_mock_daemon_accepts_v1_blob() {
     let dir = tmp_dir("restore-v1");
@@ -220,7 +220,7 @@ fn restore_via_mock_daemon_succeeds() {
     let dir = tmp_dir("restore-mock");
     let file = config_blob_file(&dir);
     // daemon_write_blob: Ping (daemon_running) → SetDeviceBlob → ok,
-    // затем GetDeviceConfig → сводка.
+    // then GetDeviceConfig → summary.
     let server = mock_daemon(
         &dir,
         vec![

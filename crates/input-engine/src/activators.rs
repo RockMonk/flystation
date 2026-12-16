@@ -1,28 +1,28 @@
-//! Активаторы: single/double/triple/long/start-press/release-press.
+//! Activators: single/double/triple/long/start-press/release-press.
 //!
-//! Чистый конечный автомат без I/O: вызывающий код передаёт текущее
-//! состояние кнопки и время (`now_ms`) на каждый кадр. Одиночное
-//! нажатие (Single) срабатывает только после истечения окна ожидания
-//! двойного нажатия, поэтому `update` нужно вызывать и на кадрах без
-//! изменения кнопки. Тесты — на [`crate::clock::VirtualClock`].
+//! A pure finite state machine without I/O: the calling code passes the current
+//! button state and time (`now_ms`) on every frame. A single press (Single)
+//! fires only after the double-press wait window expires, so `update` must also
+//! be called on frames where the button does not change. Tests use
+//! [`crate::clock::VirtualClock`].
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivatorKind {
-    /// Сразу при нажатии (поведение обычной кнопки, по умолчанию).
+    /// Immediately on press (regular button behavior, the default).
     #[default]
     Start,
-    /// Одно нажатие: срабатывает при отпускании + истечении окна.
+    /// Single press: fires on release + window expiry.
     Single,
-    /// Двойное нажатие в пределах окна.
+    /// Double press within the window.
     Double,
-    /// Тройное нажатие в пределах окна.
+    /// Triple press within the window.
     Triple,
-    /// Длинное нажатие: срабатывает один раз при достижении порога.
+    /// Long press: fires once when the threshold is reached.
     Long,
-    /// При отпускании после нажатия.
+    /// On release after a press.
     Release,
 }
 
@@ -38,10 +38,10 @@ fn default_long_ms() -> u64 {
 pub struct ActivatorConfig {
     #[serde(default)]
     pub kind: ActivatorKind,
-    /// Окно для Single/Double/Triple, мс.
+    /// Window for Single/Double/Triple, in ms.
     #[serde(default = "default_window_ms")]
     pub window_ms: u64,
-    /// Порог длинного нажатия, мс.
+    /// Long-press threshold, in ms.
     #[serde(default = "default_long_ms")]
     pub long_ms: u64,
 }
@@ -99,8 +99,8 @@ impl Activator {
         self.single_deadline = None;
     }
 
-    /// Обработать кадр. Возвращает true ровно на том кадре, где
-    /// активатор сработал (импульс; удержание цели — забота движка).
+    /// Process a frame. Returns true on exactly the frame where the
+    /// activator fired (a pulse; holding the target is the engine's job).
     pub fn update(&mut self, pressed: bool, now_ms: u64) -> bool {
         let press_edge = pressed && !self.prev_pressed;
         let release_edge = !pressed && self.prev_pressed;

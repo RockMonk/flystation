@@ -1,11 +1,11 @@
 use super::*;
 use iced::widget::column;
 
-/// Строка профиля (вкладка «Профили», правая колонка): имя
-/// применённого профиля, индикатор черновика и выходной стандарт.
-/// Длинный текст ошибки сюда не кладётся (раньше он сжимался в
-/// вертикальную полосу и ломал чипы «Выход»): вместо него — короткое
-/// «не применён» в строке и приглушённая строка ошибки под ней.
+/// Profile row ("Profiles" tab, right column): name
+/// of the applied profile, draft indicator and output standard.
+/// Long error text is not placed here (it used to be squeezed into
+/// a vertical strip and break the "Output" chips): instead — a short
+/// "not applied" in the row and a muted error line below it.
 pub(crate) fn profile_info_row(state: &FlyStation) -> Element<'_, Message> {
     let dirty = state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false);
     let applied = state.profile_name.clone();
@@ -63,13 +63,13 @@ pub(crate) fn profile_info_row(state: &FlyStation) -> Element<'_, Message> {
     col.into()
 }
 
-/// Топбар (56px, редизайн): лого → устройство → профиль (комбо
-/// со списком демона) → индикатор применённости → Undo/Redo →
-/// Тестер → пауза вывода → палитра команд (Ctrl+K).
+/// Top bar (56px, redesign): logo → device → profile (combo
+/// with the daemon's list) → applied indicator → Undo/Redo →
+/// Tester → output pause → command palette (Ctrl+K).
 pub(crate) fn topbar(state: &FlyStation) -> Element<'_, Message> {
     let lang = state.app_settings.lang;
     let rail = state.window_width < 900.0;
-    // Профиль: список имён демона; выбор применяет профиль целиком.
+    // Profile: the daemon's list of names; selecting applies the whole profile.
     let names: Vec<String> = state.profiles.iter().map(|p| p.name.clone()).collect();
     let current_name = state
         .profile_name
@@ -214,8 +214,8 @@ pub(crate) fn topbar(state: &FlyStation) -> Element<'_, Message> {
         .into()
 }
 
-/// Командная палитра (Ctrl+K): поиск по действиям оболочки,
-/// запуск — кликом; Esc/Ctrl+K закрывают (см. palette_key_event).
+/// Command palette (Ctrl+K): search across shell actions,
+/// run by clicking; Esc/Ctrl+K close it (see palette_key_event).
 pub(crate) fn palette_panel(state: &FlyStation) -> Element<'_, Message> {
     let lang = state.app_settings.lang;
     let query = state.palette_query.to_lowercase();
@@ -300,7 +300,7 @@ pub(crate) fn palette_panel(state: &FlyStation) -> Element<'_, Message> {
         .into()
 }
 
-/// Поднавигация маппинга (редизайн): Radial, список биндов, тестер.
+/// Mapping sub-navigation (redesign): Radial, binding list, tester.
 pub(crate) fn header(state: &FlyStation) -> Element<'_, Message> {
     if state.page != Page::Mapping {
         return row![].into();
@@ -310,9 +310,9 @@ pub(crate) fn header(state: &FlyStation) -> Element<'_, Message> {
     };
     let profile = draft.current();
     let panel = state.mapping_panel;
-    // Поднавигация внутри маппинга: секции сайдбара ведут в панели,
-    // здесь остаются Radial (нет отдельной секции в макете),
-    // список биндов и тестер.
+    // Sub-navigation inside mapping: sidebar sections lead to panels,
+    // here remain Radial (no separate section in the mockup),
+    // the binding list and the tester.
     let row = row![
         app_chip(
             format!("Radial ({})", profile.radial_menus.len()),
@@ -339,9 +339,9 @@ pub(crate) fn header(state: &FlyStation) -> Element<'_, Message> {
         .into()
 }
 
-/// Apply-bar (редизайн): выезжает снизу при dirty — «N изменений •
-/// Сбросить • Сохранить • Применить». Число изменений — реальный
-/// diff черновика (`ProfileDraft::diff_count`).
+/// Apply bar (redesign): slides out from the bottom when dirty — "N changes •
+/// Discard • Save • Apply". The change count is the draft's real
+/// diff (`ProfileDraft::diff_count`).
 pub(crate) fn apply_bar(state: &FlyStation) -> Element<'_, Message> {
     let Some(draft) = &state.draft else {
         return column![].into();
@@ -419,8 +419,8 @@ pub(crate) fn service_status_sidebar(state: &FlyStation) -> Element<'_, Message>
         "Сервис: остановлен"
     };
     let mut col = column![text(label).size(11).style(theme::faint_style)].spacing(2);
-    // Глобальный индикатор mute (аудит этап 4): виден на любой странице,
-    // пока идёт запись макроса/захват кнопки или демон подтвердил mute.
+    // Global mute indicator (audit stage 4): visible on any page
+    // while macro recording/button capture is running or the daemon confirmed the mute.
     if state.output_muted || state.macro_recording.is_some() || state.combo_button_capture.is_some()
     {
         col = col.push(text("● Вывод заглушён (запись)").size(11).style(|_| {
@@ -432,9 +432,9 @@ pub(crate) fn service_status_sidebar(state: &FlyStation) -> Element<'_, Message>
     col.into()
 }
 
-/// Сайдбар редизайна: секции capability-driven (нет gyro — нет
-/// секции), бейджи dirty/конфликтов/счётчика макросов, фокус-кольцо
-/// геймпад-навигации. <900px — rail 64px (только значки).
+/// Redesign sidebar: capability-driven sections (no gyro — no
+/// section), dirty/conflict/macro-count badges, gamepad navigation
+/// focus ring. <900px — 64px rail (icons only).
 pub(crate) fn sidebar(state: &FlyStation) -> Element<'_, Message> {
     let rail = state.window_width < 900.0;
     let width = if rail {
@@ -476,8 +476,8 @@ pub(crate) fn sidebar(state: &FlyStation) -> Element<'_, Message> {
     container(col).style(theme::card_style).into()
 }
 
-/// Заголовок секции контента: название + однострочное описание
-/// (редизайн; строки оболочки — через i18n-словарь).
+/// Content section header: title + one-line description
+/// (redesign; shell strings go through the i18n dictionary).
 pub(crate) fn section_header(state: &FlyStation) -> Element<'_, Message> {
     let lang = state.app_settings.lang;
     let (title_key, desc_ru, desc_en) = match state.page {
@@ -550,7 +550,7 @@ pub(crate) fn section_header(state: &FlyStation) -> Element<'_, Message> {
         },
     };
     let desc = if lang == Lang::En { desc_en } else { desc_ru };
-    // Offline-состояние: устройство отключено посреди работы.
+    // Offline state: the device was disconnected mid-work.
     let offline = state.status.is_some()
         && !state
             .status
@@ -572,9 +572,9 @@ pub(crate) fn section_header(state: &FlyStation) -> Element<'_, Message> {
     col.into()
 }
 
-/// Статус-бар (28px, редизайн): подключение, батарея, измеренный
-/// polling Hz, версия прошивки, активный слой, latency p50, статус
-/// ремапа — всё моноширинным из реальных снимков демона.
+/// Status bar (28px, redesign): connection, battery, measured
+/// polling Hz, firmware version, active layer, latency p50, remap
+/// status — all in monospace from the daemon's real snapshots.
 pub(crate) fn status_bar(state: &FlyStation) -> Element<'_, Message> {
     let lang = state.app_settings.lang;
     let status = state.status.as_ref();
@@ -642,9 +642,9 @@ pub(crate) fn status_bar(state: &FlyStation) -> Element<'_, Message> {
     .into()
 }
 
-/// Тосты справа снизу (редизайн): стек до 5, вид-точка, действие
-/// «Отменить»/«Снять паузу», крестик. Автопропадание — по ttl_ms
-/// в обработчике Tick.
+/// Toasts at the bottom right (redesign): stack of up to 5, kind dot, action
+/// "Undo"/"Lift pause", close button. Auto-dismiss — by ttl_ms
+/// in the Tick handler.
 pub(crate) fn toasts_view(state: &FlyStation) -> Element<'_, Message> {
     let mut col = column![].spacing(8).align_x(Alignment::End);
     for (i, toast) in state.toasts.iter().enumerate() {

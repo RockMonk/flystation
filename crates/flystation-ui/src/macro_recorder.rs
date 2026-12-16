@@ -1,19 +1,19 @@
-//! Запись макросов: состояние записи и конвертация событий кнопок
-//! демона в шаги комбо движка. Чистая логика без iced и I/O.
-//! События приходят из кольцевого буфера демона (точные timestamps
-//! каждого кадра), UI опрашивает их каждые 100 мс во время записи.
+//! Macro recording: recording state and conversion of the daemon's button
+//! events into the engine's combo steps. Pure logic without iced and I/O.
+//! Events come from the daemon's ring buffer (exact timestamps
+//! of every frame), the UI polls them every 100 ms while recording.
 
 use flystation_ipc::{AnalogSample, InputEvent};
 use input_engine::combos::{ComboStep, Side};
 
-/// Лимит событий записи: ~2048 переходов ≈ 4000 шагов — TOML профиля
-/// помещается в лимит IPC-запроса (256 КБ).
+/// Recording event limit: ~2048 transitions ≈ 4000 steps — the profile TOML
+/// fits within the IPC request limit (256 KB).
 pub const MAX_RECORDING_EVENTS: usize = 2048;
 
-/// Кап длительности записи (аудит этап 4): mute вывода в демоне сам
-/// продлевается каждые 2 с тика записи, поэтому без капа запись могла
-/// держать вывод заглушённым бессрочно. По истечении UI сам завершает
-/// запись как усечённую.
+/// Recording duration cap (audit stage 4): the output mute in the daemon is
+/// extended every 2 s by the recording tick itself, so without a cap a recording could
+/// keep the output muted indefinitely. When it expires, the UI itself finishes
+/// the recording as truncated.
 pub const MAX_RECORDING_MS: u64 = 120_000;
 
 pub fn now_wall_ms() -> u64 {
@@ -45,10 +45,10 @@ impl MacroRecording {
         }
     }
 
-    /// Добавить события из ответа демона. Первый запрос (since_seq=0)
-    /// возвращает и историю буфера — она отсекается по времени старта
-    /// записи, но last_seq продвигается по ВСЕМ полученным событиям,
-    /// чтобы следующий опрос не тянул историю повторно.
+    /// Add events from the daemon's response. The first request (since_seq=0)
+    /// also returns the buffer history — it is cut off by the recording start time,
+    /// but last_seq advances over ALL received events,
+    /// so the next poll does not pull the history again.
     pub fn extend(&mut self, events: Vec<InputEvent>) {
         for e in events {
             if e.seq <= self.last_seq {
@@ -65,16 +65,16 @@ impl MacroRecording {
         self.events.len() >= MAX_RECORDING_EVENTS
     }
 
-    /// Истёк ли кап длительности записи (elapsed_ms обновляет тик).
+    /// Whether the recording duration cap has expired (elapsed_ms is updated by the tick).
     pub fn is_expired(&self) -> bool {
         self.elapsed_ms >= MAX_RECORDING_MS
     }
 }
 
-/// События → шаги комбо: паузы между событиями сохраняют тайминги
-/// (удержание кнопки, промежутки и движение аналога), зажатые в конце
-/// кнопки отпускаются. Аналоговые снимки дают шаги Stick/Trigger только
-/// по изменившимся осям. Паузы длиннее 60000 мс клампятся.
+/// Events → combo steps: pauses between events preserve the timings
+/// (button holds, gaps and analog movement), buttons still held at the end
+/// are released. Analog snapshots produce Stick/Trigger steps only
+/// for axes that changed. Pauses longer than 60000 ms are clamped.
 pub fn events_to_steps(events: &[InputEvent]) -> Vec<ComboStep> {
     let mut steps = Vec::new();
     let mut last_t: Option<u64> = None;
@@ -113,18 +113,18 @@ pub fn events_to_steps(events: &[InputEvent]) -> Vec<ComboStep> {
     steps
 }
 
-/// Порог первого снимка записи (совпадает с deadband демона в 256):
-/// стик в покое даёт шум ±сотни единиц, и без порога каждая запись
-/// начиналась бы с двух лишних Stick-шагов (-129, -129) — на живом
-/// железе именно такой мусорный префикс стоял в записанных макросах.
+/// Threshold for the first recording snapshot (matches the daemon's deadband of 256):
+/// a stick at rest produces noise of ±hundreds of units, and without a threshold every recording
+/// would start with two extra Stick steps (-129, -129) — on real
+/// hardware exactly such a garbage prefix appeared in recorded macros.
 const FIRST_SAMPLE_STICK_EPS: i32 = 256;
 
-/// Шаги аналога: только изменившиеся оси; первый снимок в нейтрали
-/// (стик в 0, 0) шага не даёт — иначе каждая запись начиналась бы
-/// с двух лишних Stick-шагов.
+/// Analog steps: only changed axes; a first snapshot at neutral
+/// (stick at 0, 0) produces no step — otherwise every recording would start
+/// with two extra Stick steps.
 fn push_analog_steps(sample: AnalogSample, prev: Option<AnalogSample>, steps: &mut Vec<ComboStep>) {
-    // Первый снимок: только заметно отклонённые оси (шум покоя
-    // ±сотни единиц не шаг). Триггеры — выше покоя.
+    // First snapshot: only noticeably deflected axes (rest noise
+    // of ±hundreds of units is not a step). Triggers — above rest.
     let left_changed = match prev {
         None => {
             (sample.lx as i32).abs() > FIRST_SAMPLE_STICK_EPS
@@ -175,7 +175,7 @@ fn push_analog_steps(sample: AnalogSample, prev: Option<AnalogSample>, steps: &m
     }
 }
 
-/// Последние n событий строками для панели записи (свежие внизу).
+/// The last n events as lines for the recording panel (newest at the bottom).
 pub fn recent_lines(events: &[InputEvent], start_wall_ms: u64, n: usize) -> Vec<String> {
     events
         .iter()
@@ -287,7 +287,7 @@ mod tests {
         ]);
         assert_eq!(rec.events.len(), 2);
         assert_eq!(rec.last_seq, 3);
-        // Повторная доставка тех же seq не дублирует события.
+        // Redelivery of the same seq does not duplicate events.
         rec.extend(vec![ev(2, 1010, "A", true), ev(3, 1100, "A", false)]);
         assert_eq!(rec.events.len(), 2);
     }
@@ -334,9 +334,9 @@ mod tests {
             analog_ev(2, 1020, sample(12000, -5000, 0, 0, 0, 128)),
             analog_ev(3, 1040, sample(12000, -5000, 0, 0, 0, 200)),
         ]);
-        // Первый снимок: только ненейтральные оси (левый стик) + правый
-        // триггер; нейтральный правый стик (0, 0) шага не даёт.
-        // Далее — только изменения.
+        // First snapshot: only non-neutral axes (left stick) + right
+        // trigger; the neutral right stick (0, 0) produces no step.
+        // After that — only changes.
         assert_eq!(
             steps,
             vec![
@@ -389,8 +389,8 @@ mod tests {
 
     #[test]
     fn first_sample_rest_noise_gives_no_stick_steps() {
-        // Живое железо: стик в покое даёт ±129 на первом снимке записи.
-        // Без порога каждая запись начиналась с мусорных Stick-шагов.
+        // Real hardware: a stick at rest gives ±129 on the first recording snapshot.
+        // Without a threshold every recording started with garbage Stick steps.
         let steps = events_to_steps(&[
             analog_ev(1, 1000, sample(-129, -129, -129, 128, 0, 0)),
             ev(2, 1500, "A", true),
@@ -405,7 +405,7 @@ mod tests {
                 ComboStep::ReleaseButton { code: "A".into() },
             ]
         );
-        // Заметно отклонённый стик в первом снимке шаг даёт.
+        // A noticeably deflected stick in the first snapshot does produce a step.
         let steps = events_to_steps(&[analog_ev(1, 1000, sample(5000, 0, 0, 0, 0, 0))]);
         assert_eq!(
             steps,

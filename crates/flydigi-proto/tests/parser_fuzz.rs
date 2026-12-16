@@ -1,7 +1,7 @@
-//! Property-тесты парсеров (фаза 7).
-//! cargo-fuzz в системе не установлен, поэтому фаззинг делается через
-//! proptest: произвольные байты/события не должны паниковать, а инварианты
-//! парсеров должны держаться на любом входе.
+//! Property tests for the parsers (phase 7).
+//! cargo-fuzz is not installed on the system, so fuzzing is done via
+//! proptest: arbitrary bytes/events must not panic, and parser invariants
+//! must hold for any input.
 
 use flydigi_proto::config::{
     parse_config, parse_led_config, serialize_config, serialize_led_config, ConfigReader,
@@ -39,8 +39,8 @@ proptest! {
 
     #[test]
     fn parse_buttons_hat_never_panic(data in prop::collection::vec(any::<u8>(), 0..=64)) {
-        // Аудит 2026-12-10: диапазон расширен до пустого входа (был 11..=32,
-        // короткие репорты фазз не ловил — на них парсеры и падали).
+        // Audit 2026-12-10: range extended to include empty input (was 11..=32;
+        // the fuzz did not catch short reports — those are what crashed the parsers).
         let _ = parse_buttons(&data);
         let _ = parse_hat(&data);
     }

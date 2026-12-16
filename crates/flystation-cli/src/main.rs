@@ -1,4 +1,4 @@
-//! FlyStation CLI (каркас). Команды реализуются по фазам.
+//! FlyStation CLI (skeleton). Commands are implemented phase by phase.
 
 use clap::{Parser, Subcommand};
 use flystation_ipc::Request;
@@ -11,96 +11,96 @@ use std::time::{Duration, Instant};
 struct Cli {
     #[command(subcommand)]
     command: Command,
-    /// Разрешить прямой доступ к hidraw при работающем демоне
-    /// (конфликтует с сессией демона; только для отладки).
+    /// Allow direct hidraw access while the daemon is running
+    /// (conflicts with the daemon's session; for debugging only).
     #[arg(long, global = true)]
     force_direct: bool,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Показать подключённые устройства Flydigi
+    /// Show connected Flydigi devices
     Info,
-    /// Статус демона через IPC (pid, uptime, устройство, метрики латентности)
+    /// Daemon status via IPC (pid, uptime, device, latency metrics)
     Status,
-    /// Дамп HID-репортов (sniffer, Фаза 0)
+    /// Dump HID reports (sniffer, Phase 0)
     Dump {
-        /// Печатать сырые байты
+        /// Print raw bytes
         #[arg(short, long)]
         raw: bool,
-        /// Декодировать полное состояние (кнопки/стики/триггеры/gyro)
+        /// Decode full state (buttons/sticks/triggers/gyro)
         #[arg(short, long)]
         decoded: bool,
-        /// Число репортов
+        /// Number of reports
         #[arg(short, long, default_value_t = 20)]
         count: usize,
-        /// Путь к hidraw (по умолчанию vendor-интерфейс, iface 2)
+        /// Path to hidraw (default: vendor interface, iface 2)
         #[arg(short, long)]
         path: Option<String>,
     },
-    /// Интерактивная проверка карты кнопок: печатает изменения при нажатиях (Фаза 0)
+    /// Interactive button map check: prints changes on presses (Phase 0)
     Buttons {
-        /// Окно захвата, секунд
+        /// Capture window, seconds
         #[arg(short, long, default_value_t = 30)]
         secs: u64,
     },
-    /// Захват gyro с интеграцией для измерения масштаба (Фаза 0)
+    /// Capture gyro with integration to measure scale (Phase 0)
     Gyro {
-        /// Окно захвата, секунд
+        /// Capture window, seconds
         #[arg(short, long, default_value_t = 12)]
         secs: u64,
-        /// Известный угол поворота, градусы
+        /// Known rotation angle, degrees
         #[arg(short, long, default_value_t = 360.0)]
         angle: f64,
     },
-    /// Passthrough: физический пад → виртуальный (uinput), Фаза 2
+    /// Passthrough: physical pad → virtual (uinput), Phase 2
     Passthrough {
-        /// Длительность, секунд
+        /// Duration, seconds
         #[arg(short, long, default_value_t = 60)]
         secs: u64,
     },
-    /// Тест вибрации через виртуальный пад (FF-путь), Linux
+    /// Rumble test via the virtual pad (FF path), Linux
     Fftest,
-    /// Применить профиль
+    /// Apply a profile
     Apply { profile: PathBuf },
-    /// Список профилей, известных демону
+    /// List profiles known to the daemon
     Profiles,
-    /// Имя активного профиля демона
+    /// Name of the daemon's active profile
     CurrentProfile,
-    /// Тест вибрации
+    /// Rumble test
     Rumble {
         #[arg(default_value_t = 128)]
         left: u8,
         #[arg(default_value_t = 128)]
         right: u8,
-        /// Длительность, секунд
+        /// Duration, seconds
         #[arg(short, long, default_value_t = 2)]
         secs: u64,
-        /// Сила левого триггера (по умолчанию = left)
+        /// Left trigger strength (defaults to left)
         #[arg(long)]
         left_trigger: Option<u8>,
-        /// Сила правого триггера (по умолчанию = right)
+        /// Right trigger strength (defaults to right)
         #[arg(long)]
         right_trigger: Option<u8>,
     },
-    /// Управление подсветкой устройства (LED-конфиг V1)
+    /// Device lighting control (V1 LED config)
     Led {
         #[command(subcommand)]
         action: LedCommand,
     },
-    /// Кривые стиков и триггеров устройства (основной конфиг V1)
+    /// Device stick and trigger curves (V1 main config)
     StickCurve {
         #[command(subcommand)]
         action: StickCurveCommand,
     },
-    /// Показать логи
+    /// Show logs
     Logs,
-    /// Настройки gyro/mouse активного профиля
+    /// Gyro/mouse settings of the active profile
     Settings {
         #[command(subcommand)]
         action: SettingsCommand,
     },
-    /// Конфигурация устройства (Фаза 5, config-блобы V1)
+    /// Device configuration (Phase 5, V1 config blobs)
     DeviceConfig {
         #[command(subcommand)]
         action: DeviceConfigCommand,
@@ -109,133 +109,133 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum SettingsCommand {
-    /// Показать текущие настройки gyro, stick→mouse и mouse→stick
+    /// Show current gyro, stick→mouse and mouse→stick settings
     Show,
-    /// Изменить настройки (неуказанные параметры остаются как есть)
+    /// Change settings (unspecified parameters stay as they are)
     Set {
-        /// Gyro: включить или выключить (true/false)
+        /// Gyro: enable or disable (true/false)
         #[arg(long)]
         gyro_enabled: Option<bool>,
-        /// Gyro: чувствительность по X, counts/°
+        /// Gyro: X sensitivity, counts/°
         #[arg(long)]
         gyro_sensitivity_x: Option<f32>,
-        /// Gyro: чувствительность по Y, counts/°
+        /// Gyro: Y sensitivity, counts/°
         #[arg(long)]
         gyro_sensitivity_y: Option<f32>,
-        /// Gyro: мёртвая зона, °/с
+        /// Gyro: deadzone, °/s
         #[arg(long)]
         gyro_deadzone_dps: Option<f32>,
-        /// Gyro: сглаживание 0.0..=0.95
+        /// Gyro: smoothing 0.0..=0.95
         #[arg(long)]
         gyro_smoothing: Option<f32>,
-        /// Gyro: инверсия X (true/false)
+        /// Gyro: invert X (true/false)
         #[arg(long)]
         gyro_invert_x: Option<bool>,
-        /// Gyro: инверсия Y (true/false)
+        /// Gyro: invert Y (true/false)
         #[arg(long)]
         gyro_invert_y: Option<bool>,
-        /// Gyro: инверсия Z, крен/roll (true/false)
+        /// Gyro: invert Z, roll (true/false)
         #[arg(long)]
         gyro_invert_z: Option<bool>,
-        /// Левый стик→мышь: включить или выключить (true/false)
+        /// Left stick→mouse: enable or disable (true/false)
         #[arg(long)]
         stick_mouse_left_enabled: Option<bool>,
-        /// Левый стик→мышь: чувствительность по X, counts/сек
+        /// Left stick→mouse: X sensitivity, counts/sec
         #[arg(long)]
         stick_mouse_left_sensitivity_x: Option<f32>,
-        /// Левый стик→мышь: чувствительность по Y, counts/сек
+        /// Left stick→mouse: Y sensitivity, counts/sec
         #[arg(long)]
         stick_mouse_left_sensitivity_y: Option<f32>,
-        /// Левый стик→мышь: мёртвая зона 0.0..=0.9
+        /// Left stick→mouse: deadzone 0.0..=0.9
         #[arg(long)]
         stick_mouse_left_deadzone: Option<f32>,
-        /// Левый стик→мышь: инверсия X (true/false)
+        /// Left stick→mouse: invert X (true/false)
         #[arg(long)]
         stick_mouse_left_invert_x: Option<bool>,
-        /// Левый стик→мышь: инверсия Y (true/false)
+        /// Left stick→mouse: invert Y (true/false)
         #[arg(long)]
         stick_mouse_left_invert_y: Option<bool>,
-        /// Правый стик→мышь: включить или выключить (true/false)
+        /// Right stick→mouse: enable or disable (true/false)
         #[arg(long)]
         stick_mouse_right_enabled: Option<bool>,
-        /// Правый стик→мышь: чувствительность по X, counts/сек
+        /// Right stick→mouse: X sensitivity, counts/sec
         #[arg(long)]
         stick_mouse_right_sensitivity_x: Option<f32>,
-        /// Правый стик→мышь: чувствительность по Y, counts/сек
+        /// Right stick→mouse: Y sensitivity, counts/sec
         #[arg(long)]
         stick_mouse_right_sensitivity_y: Option<f32>,
-        /// Правый стик→мышь: мёртвая зона 0.0..=0.9
+        /// Right stick→mouse: deadzone 0.0..=0.9
         #[arg(long)]
         stick_mouse_right_deadzone: Option<f32>,
-        /// Правый стик→мышь: инверсия X (true/false)
+        /// Right stick→mouse: invert X (true/false)
         #[arg(long)]
         stick_mouse_right_invert_x: Option<bool>,
-        /// Правый стик→мышь: инверсия Y (true/false)
+        /// Right stick→mouse: invert Y (true/false)
         #[arg(long)]
         stick_mouse_right_invert_y: Option<bool>,
-        /// Mouse→stick: включить или выключить (true/false)
+        /// Mouse→stick: enable or disable (true/false)
         #[arg(long)]
         mouse_stick_enabled: Option<bool>,
-        /// Mouse→stick: чувствительность, доля отклонения на count
+        /// Mouse→stick: sensitivity, deflection fraction per count
         #[arg(long)]
         mouse_stick_sensitivity: Option<f32>,
-        /// Mouse→stick: время возврата к центру, мс
+        /// Mouse→stick: return-to-center time, ms
         #[arg(long)]
         mouse_stick_decay_ms: Option<u64>,
-        /// Mouse→stick: инверсия X (true/false)
+        /// Mouse→stick: invert X (true/false)
         #[arg(long)]
         mouse_stick_invert_x: Option<bool>,
-        /// Mouse→stick: инверсия Y (true/false)
+        /// Mouse→stick: invert Y (true/false)
         #[arg(long)]
         mouse_stick_invert_y: Option<bool>,
     },
-    /// Сбросить настройки к проверенным значениям Vader 4 Pro
+    /// Reset settings to the verified Vader 4 Pro values
     ResetVader4Pro,
 }
 
 #[derive(Debug, Subcommand)]
 enum LedCommand {
-    /// Показать текущий LED-конфиг (только чтение)
+    /// Show the current LED config (read-only)
     Show {
-        /// ID конфигурации устройства
+        /// Device configuration ID
         #[arg(long, default_value_t = 0)]
         config_id: u8,
-        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        /// Path to the HID device (default: first found)
         #[arg(long)]
         path: Option<String>,
     },
-    /// Все LED одним цветом (steady), запись с бэкапом и read-back
+    /// All LEDs one color (steady), write with backup and read-back
     Steady {
-        /// Цвет RRGGBB или #RRGGBB
+        /// Color RRGGBB or #RRGGBB
         color: String,
-        /// Яркость 0..=100 (по умолчанию — текущая из конфига)
+        /// Brightness 0..=100 (default: current value from the config)
         #[arg(long)]
         brightness: Option<u8>,
-        /// ID конфигурации устройства
+        /// Device configuration ID
         #[arg(long, default_value_t = 0)]
         config_id: u8,
-        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        /// Path to the HID device (default: first found)
         #[arg(long)]
         path: Option<String>,
-        /// Куда сохранить бэкап текущего LED-конфига перед записью
+        /// Where to save a backup of the current LED config before writing
         #[arg(long)]
         backup: Option<PathBuf>,
     },
-    /// Эффект streamlined, запись с бэкапом и read-back
+    /// Streamlined effect, write with backup and read-back
     Streamlined {
-        /// Скорость эффекта 0..=100
+        /// Effect speed 0..=100
         #[arg(long, default_value_t = 50)]
         speed: u8,
-        /// Яркость 0..=100 (по умолчанию — текущая из конфига)
+        /// Brightness 0..=100 (default: current value from the config)
         #[arg(long)]
         brightness: Option<u8>,
-        /// ID конфигурации устройства
+        /// Device configuration ID
         #[arg(long, default_value_t = 0)]
         config_id: u8,
-        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        /// Path to the HID device (default: first found)
         #[arg(long)]
         path: Option<String>,
-        /// Куда сохранить бэкап текущего LED-конфига перед записью
+        /// Where to save a backup of the current LED config before writing
         #[arg(long)]
         backup: Option<PathBuf>,
     },
@@ -243,47 +243,47 @@ enum LedCommand {
 
 #[derive(Debug, Subcommand)]
 enum StickCurveCommand {
-    /// Показать все кривые стиков и триггеров (только чтение)
+    /// Show all stick and trigger curves (read-only)
     Show {
-        /// ID конфигурации устройства
+        /// Device configuration ID
         #[arg(long, default_value_t = 0)]
         config_id: u8,
-        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        /// Path to the HID device (default: first found)
         #[arg(long)]
         path: Option<String>,
     },
-    /// Установить кривую (неуказанные поля остаются как есть), запись с бэкапом и read-back
+    /// Set a curve (unspecified fields stay as they are), write with backup and read-back
     Set {
-        /// Кривая: left, right, trigger-left или trigger-right
+        /// Curve: left, right, trigger-left or trigger-right
         target: String,
-        /// Тип кривой
+        /// Curve type
         #[arg(long = "type")]
         curve_type: Option<u8>,
-        /// Мёртвая зона (zero)
+        /// Deadzone (zero)
         #[arg(long)]
         zero: Option<u8>,
-        /// Точка 0, X
+        /// Point 0, X
         #[arg(long)]
         point0_x: Option<u8>,
-        /// Точка 0, Y
+        /// Point 0, Y
         #[arg(long)]
         point0_y: Option<u8>,
-        /// Точка 1, X
+        /// Point 1, X
         #[arg(long)]
         point1_x: Option<u8>,
-        /// Точка 1, Y
+        /// Point 1, Y
         #[arg(long)]
         point1_y: Option<u8>,
-        /// Конечная точка (end)
+        /// End point (end)
         #[arg(long)]
         end: Option<u8>,
-        /// ID конфигурации устройства
+        /// Device configuration ID
         #[arg(long, default_value_t = 0)]
         config_id: u8,
-        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        /// Path to the HID device (default: first found)
         #[arg(long)]
         path: Option<String>,
-        /// Куда сохранить бэкап текущего конфига перед записью
+        /// Where to save a backup of the current config before writing
         #[arg(long)]
         backup: Option<PathBuf>,
     },
@@ -291,60 +291,60 @@ enum StickCurveCommand {
 
 #[derive(Debug, Subcommand)]
 enum DeviceConfigCommand {
-    /// Прочитать основной config-блоб и показать разбор (только чтение)
+    /// Read the main config blob and show the parsed result (read-only)
     Show {
-        /// ID конфигурации устройства
+        /// Device configuration ID
         #[arg(long, default_value_t = 0)]
         config_id: u8,
-        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        /// Path to the HID device (default: first found)
         #[arg(long)]
         path: Option<String>,
     },
-    /// Прочитать основной config-блоб и сохранить сырые байты в файл (бэкап)
+    /// Read the main config blob and save the raw bytes to a file (backup)
     Dump {
-        /// ID конфигурации устройства
+        /// Device configuration ID
         #[arg(long, default_value_t = 0)]
         config_id: u8,
-        /// Файл для сырого блоба (520 байт)
+        /// File for the raw blob (520 bytes)
         file: PathBuf,
-        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        /// Path to the HID device (default: first found)
         #[arg(long)]
         path: Option<String>,
     },
-    /// Снять полный бэкап: основной блоб — в файл, LED-блоб — в файл .led.bin рядом
+    /// Take a full backup: main blob to a file, LED blob to a .led.bin file next to it
     Backup {
-        /// ID конфигурации устройства
+        /// Device configuration ID
         #[arg(long, default_value_t = 0)]
         config_id: u8,
-        /// Файл для сырого блоба (520 байт)
+        /// File for the raw blob (520 bytes)
         file: PathBuf,
-        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        /// Path to the HID device (default: first found)
         #[arg(long)]
         path: Option<String>,
     },
-    /// Восстановить config-блоб из файла: бэкап текущего, запись, read-back, откат при несовпадении
+    /// Restore a config blob from a file: backup the current one, write, read-back, roll back on mismatch
     Restore {
-        /// ID конфигурации устройства
+        /// Device configuration ID
         #[arg(long, default_value_t = 0)]
         config_id: u8,
-        /// Файл с сырым блобом (520 байт; с --led — LED-блоб)
+        /// File with the raw blob (520 bytes; with --led, the LED blob)
         file: PathBuf,
-        /// Куда сохранить бэкап текущего конфига перед записью
+        /// Where to save a backup of the current config before writing
         #[arg(long)]
         backup: Option<PathBuf>,
-        /// Восстанавливать LED-блоб вместо основного конфига
+        /// Restore the LED blob instead of the main config
         #[arg(long)]
         led: bool,
-        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        /// Path to the HID device (default: first found)
         #[arg(long)]
         path: Option<String>,
     },
-    /// Прочитать LED-конфиг и показать разбор (только чтение)
+    /// Read the LED config and show the parsed result (read-only)
     LedShow {
-        /// ID конфигурации устройства
+        /// Device configuration ID
         #[arg(long, default_value_t = 0)]
         config_id: u8,
-        /// Путь к HID-устройству (по умолчанию — первое найденное)
+        /// Path to the HID device (default: first found)
         #[arg(long)]
         path: Option<String>,
     },
@@ -509,7 +509,7 @@ fn main() -> anyhow::Result<()> {
             let rt = right_trigger.unwrap_or(right);
             match try_ipc_rumble(left, right, lt, rt, secs) {
                 Ok(true) => {
-                    // Демон клампит длительность IPC-rumble десятью секундами.
+                    // The daemon clamps IPC rumble duration to ten seconds.
                     let shown_secs = secs.min(10);
                     println!(
                         "вибрация {shown_secs}с через демон (left={left} right={right} lt={lt} rt={rt})"
@@ -521,9 +521,9 @@ fn main() -> anyhow::Result<()> {
                     println!(
                         "вибрация {secs}с напрямую (left={left} right={right} lt={lt} rt={rt})"
                     );
-                    // Моторы V1 (Vader 2/2P) авто-останавливаются: освежаем
-                    // команду каждые 50 мс, пока идёт вибрация, иначе короткий
-                    // импульс при любой силе/длительности (железо 2026-12-15).
+                    // V1 motors (Vader 2/2P) auto-stop: refresh the command
+                    // every 50 ms while rumbling, otherwise it is a short
+                    // pulse at any strength/duration (hardware 2026-12-15).
                     let deadline = Instant::now() + Duration::from_secs(secs);
                     let packet = flydigi_proto::v1::rumble_packet(left, right, lt, rt);
                     while Instant::now() < deadline {
@@ -591,8 +591,8 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Passthrough { secs } => {
             guard_direct_hid(cli.force_direct)?;
-            // Аудит 2026-12-10, этап 6: бэкенд выбирается cfg-ом; на прочих
-            // ОС честный отказ вместо неописанной ветки без backend.
+            // Audit 2026-12-10, stage 6: the backend is selected via cfg; on other
+            // OSes an honest refusal instead of an undefined branch without a backend.
             #[cfg(target_os = "linux")]
             run_passthrough(secs, platform::linux::LinuxOutput)?;
             #[cfg(target_os = "windows")]
@@ -633,17 +633,17 @@ fn main() -> anyhow::Result<()> {
                 std::thread::sleep(Duration::from_secs(2));
                 dev.send_events(&[InputEvent::new(EventType::FORCEFEEDBACK.0, id, 0)])?;
             }
-            // Аудит 2026-12-10, этап 6: не-Linux — ошибка с ненулевым exit
-            // code, а не «успешная» печать в stdout (скрипты не должны
-            // считать тест пройденным).
+            // Audit 2026-12-10, stage 6: non-Linux is an error with a nonzero exit
+            // code, not a "successful" print to stdout (scripts must not
+            // consider the test passed).
             #[cfg(not(target_os = "linux"))]
             anyhow::bail!("fftest доступен только на Linux");
         }
         Command::Apply { profile } => {
             let text = std::fs::read_to_string(&profile)?;
             let mut parsed = input_engine::profile::Profile::parse_toml(&text)?;
-            // Разрешаем ссылки Layer.rumble на глобальную библиотеку паттернов
-            // до валидации (иначе «паттерн не найден» для библиотечной ссылки).
+            // Resolve Layer.rumble references to the global pattern library
+            // before validation (otherwise "pattern not found" for a library reference).
             if let Ok(resp) =
                 flystation_ipc::request(&Request::ListRumblePatterns, Duration::from_secs(2))
             {
@@ -837,15 +837,15 @@ fn main() -> anyhow::Result<()> {
             },
         },
         Command::DeviceConfig { action } => {
-            // Аудит 2026-12-10 (этап 2): чтения/записи конфига — через демона
-            // (GetDeviceBlob/SetDeviceBlob). Прямой HID — только чтение при
-            // остановленном демоне или --force-direct; direct-записи удалены.
+            // Audit 2026-12-10 (stage 2): config reads/writes go through the daemon
+            // (GetDeviceBlob/SetDeviceBlob). Direct HID is read-only with the daemon
+            // stopped or --force-direct; direct writes have been removed.
             match action {
                 DeviceConfigCommand::Show { config_id, path } => {
                     let blob = daemon_get_blob(false, config_id, path, cli.force_direct)?;
                     println!("прочитано байт: {}", blob.len());
-                    // Поколение V1 (Vader 2 / 2 Pro, версия 0.1) — отдельная
-                    // раскладка; V2-парсер её отвергает.
+                    // The V1 generation (Vader 2 / 2 Pro, version 0.1) has a separate
+                    // layout; the V2 parser rejects it.
                     let back = if flydigi_proto::config::is_v1_config(&blob) {
                         let cfg = flydigi_proto::config::parse_config_v1(&blob)
                             .map_err(|e| anyhow::anyhow!("разбор не удался: {e}"))?;
@@ -915,8 +915,8 @@ fn main() -> anyhow::Result<()> {
                 } => {
                     let new_blob = std::fs::read(&file)
                         .map_err(|e| anyhow::anyhow!("не удалось прочитать файл: {e}"))?;
-                    // Поколение V1 (Vader 2/2 Pro, версия 0.1) разбирается
-                    // своим парсером — новый parse_config его отклоняет.
+                    // The V1 generation (Vader 2/2 Pro, version 0.1) is parsed
+                    // by its own parser — the new parse_config rejects it.
                     if let Err(e) = if led {
                         flydigi_proto::config::parse_led_config(&new_blob).map(|_| ())
                     } else if flydigi_proto::config::is_v1_config(&new_blob) {
@@ -1011,8 +1011,8 @@ fn main() -> anyhow::Result<()> {
         Command::StickCurve { action } => match action {
             StickCurveCommand::Show { config_id, path } => {
                 let blob = daemon_get_blob(false, config_id, path, cli.force_direct)?;
-                // Поколение V1: кривые — JoyMapping (zero,p0x,p0y,p1x,p1y)×2,
-                // триггерных кривых в этой раскладке нет.
+                // V1 generation: curves are JoyMapping (zero,p0x,p0y,p1x,p1y)×2,
+                // there are no trigger curves in this layout.
                 if flydigi_proto::config::is_v1_config(&blob) {
                     let cfg = flydigi_proto::config::parse_config_v1(&blob)
                         .map_err(|e| anyhow::anyhow!("разбор не удался: {e}"))?;
@@ -1100,9 +1100,9 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Passthrough-цикл: физический пад → виртуальный через любой бэкенд PAL.
-/// На Windows бэкенд пока заглушка Фазы 9 и `create_pad` вернёт честную
-/// ошибку Unsupported до открытия устройства.
+/// Passthrough loop: physical pad → virtual via any PAL backend.
+/// On Windows the backend is still a Phase 9 stub and `create_pad` will return
+/// an honest Unsupported error before opening the device.
 fn run_passthrough<B: OutputBackend>(secs: u64, backend: B) -> anyhow::Result<()> {
     let mut pad = backend.create_pad(vdev::PadModel::Xbox360)?;
     let dev = open_device(None)?;
@@ -1118,7 +1118,7 @@ fn run_passthrough<B: OutputBackend>(secs: u64, backend: B) -> anyhow::Result<()
             pad.send(&s)?;
             frames += 1;
         }
-        // FF-passthrough: вибрация из игры → физический пад (0x0F).
+        // FF passthrough: rumble from the game → physical pad (0x0F).
         if let Some(cmd) = pad.poll_ff()? {
             let l = (cmd.left >> 8) as u8;
             let r = (cmd.right >> 8) as u8;
@@ -1131,10 +1131,10 @@ fn run_passthrough<B: OutputBackend>(secs: u64, backend: B) -> anyhow::Result<()
     Ok(())
 }
 
-/// Прямой доступ к hidraw конфликтует с сессией демона (второй владелец
-/// HID; устройство игнорирует команды во время чужого трафика — сбои
-/// чтения конфига зафиксированы в FIXES.txt). Команды, открывающие
-/// vendor-интерфейс, при работающем демоне отказывают, кроме --force-direct.
+/// Direct hidraw access conflicts with the daemon's session (a second HID
+/// owner; the device ignores commands during foreign traffic — config read
+/// failures are documented in FIXES.txt). Commands that open the vendor
+/// interface refuse while the daemon is running, except with --force-direct.
 fn guard_direct_hid(force: bool) -> anyhow::Result<()> {
     if !force && flystation_ipc::daemon_available() {
         anyhow::bail!(
@@ -1146,20 +1146,20 @@ fn guard_direct_hid(force: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Жив ли демон: сокет отвечает на Ping.
+/// Whether the daemon is alive: the socket answers Ping.
 fn daemon_running() -> bool {
     flystation_ipc::daemon_available()
 }
 
-/// Сокет демона существует (демон заявлялся, но может быть болен):
-/// в этом случае прямой доступ к HID запрещён — сессия может жить.
+/// The daemon's socket exists (the daemon announced itself but may be sick):
+/// in this case direct HID access is forbidden — the session may be alive.
 fn daemon_socket_present() -> bool {
     flystation_ipc::socket_path().exists()
 }
 
-/// Прочитать config-блоб через демона (GetDeviceBlob, поллинг до кэша).
-/// Прямое чтение — только когда демона нет (сокета нет) или --force-direct:
-/// при живом сокете второй владелец HID конфликтует с сессией.
+/// Read the config blob through the daemon (GetDeviceBlob, polling until cached).
+/// Direct reading only when there is no daemon (no socket) or --force-direct:
+/// with a live socket a second HID owner conflicts with the session.
 fn daemon_get_blob(
     led: bool,
     config_id: u8,
@@ -1211,9 +1211,9 @@ fn daemon_get_blob(
     read_device_blob(path, led, config_id)
 }
 
-/// Записать config-блоб только через демона (SetDeviceBlob + поллинг
-/// сводки): safety-модель, журнал намерения и откат живут в демоне —
-/// прямая запись из CLI удалена (аудит 2026-12-10, этап 2).
+/// Write the config blob only through the daemon (SetDeviceBlob + polling
+/// the summary): the safety model, intent journal and rollback live in the daemon —
+/// direct writing from the CLI has been removed (audit 2026-12-10, stage 2).
 fn daemon_write_blob(led: bool, blob: &[u8], config_id: u8) -> anyhow::Result<String> {
     if config_id != 0 {
         anyhow::bail!("config_id != 0 через демона не адресуется (демон пишет config_id=0)");
@@ -1282,7 +1282,7 @@ fn warn_backup_param_ignored(backup: &Option<PathBuf>) {
     }
 }
 
-/// Последние строки лога демона (~/.local/state/flystation/logs).
+/// Last lines of the daemon log (~/.local/state/flystation/logs).
 fn print_logs() -> anyhow::Result<()> {
     let state_home = std::env::var_os("XDG_STATE_HOME")
         .filter(|v| !v.is_empty())
@@ -1307,8 +1307,8 @@ fn print_logs() -> anyhow::Result<()> {
     match newest {
         Some((_, path)) => {
             let text = std::fs::read_to_string(&path)?;
-            // writeln! вместо println!: пайп в head обрывает stdout —
-            // не паникуем на EPIPE, просто заканчиваем вывод.
+            // writeln! instead of println!: a pipe to head cuts off stdout —
+            // do not panic on EPIPE, just finish the output.
             use std::io::Write;
             let stdout = std::io::stdout();
             let mut out = stdout.lock();
@@ -1331,7 +1331,7 @@ fn print_logs() -> anyhow::Result<()> {
     }
 }
 
-/// Текущие настройки gyro/mouse активного профиля через IPC.
+/// Current gyro/mouse settings of the active profile via IPC.
 fn fetch_motion_settings() -> anyhow::Result<flystation_ipc::MotionSettings> {
     match flystation_ipc::request(&Request::GetMotionSettings, Duration::from_secs(2)) {
         Ok(resp) if resp.ok => resp
@@ -1342,7 +1342,7 @@ fn fetch_motion_settings() -> anyhow::Result<flystation_ipc::MotionSettings> {
     }
 }
 
-/// Отправить настройки демону: он валидирует, сохраняет TOML и применяет на лету.
+/// Send settings to the daemon: it validates, saves the TOML and applies on the fly.
 fn send_motion_settings(
     settings: flystation_ipc::MotionSettings,
 ) -> anyhow::Result<flystation_ipc::MotionSettings> {
@@ -1383,19 +1383,19 @@ fn print_motion_settings(settings: &flystation_ipc::MotionSettings) {
     );
 }
 
-/// Прочитать config-блоб устройства напрямую по HID (команды 235/229):
-/// запрос, затем сбор пакетов `ConfigReader` до таймаута 5 секунд.
-/// Только чтение — записи в устройство здесь нет.
+/// Read the device's config blob directly over HID (commands 235/229):
+/// a request, then collecting packets with `ConfigReader` until a 5-second timeout.
+/// Read-only — there are no device writes here.
 fn read_device_blob(path: Option<String>, led: bool, config_id: u8) -> anyhow::Result<Vec<u8>> {
     let dev = open_device(path)?;
     read_blob_from(&dev, led, config_id)
 }
 
-/// Чтение блоба с уже открытого устройства (команды 235/229).
-/// Устройство игнорирует запрос, пришедший сразу после предыдущей
-/// передачи: на железе LED после основного конфига дал 0 пакетов без
-/// паузы и все 49 после 0,2 с. Поэтому при неудаче — пауза 300 мс
-/// и повтор запроса, до 3 попыток.
+/// Read the blob from an already opened device (commands 235/229).
+/// The device ignores a request that arrives right after the previous
+/// transfer: on hardware, LED after the main config gave 0 packets without
+/// a pause and all 49 after 0.2 s. So on failure, pause 300 ms
+/// and retry the request, up to 3 attempts.
 fn read_blob_from(dev: &hidapi::HidDevice, led: bool, config_id: u8) -> anyhow::Result<Vec<u8>> {
     use flydigi_proto::config::{read_config_request, ConfigReader};
     for attempt in 0..3 {
@@ -1427,12 +1427,12 @@ fn read_blob_from(dev: &hidapi::HidDevice, led: bool, config_id: u8) -> anyhow::
     anyhow::bail!("устройство не прислало все пакеты конфига за 3 попытки")
 }
 
-/// Запись блоба пакетами 234/231: каждый пакет ждёт ACK до 3 с,
-/// Сравнение записанного блоба с read-back: длины могут отличаться
-/// (LED читается на 490 байт, пишется 470–500), поэтому общий префикс
-/// Safety-модель записи (Фаза 5 p5-2): прочитать текущий блоб и сохранить
-/// его в backup-файл (если задан), записать новый, перечитать и сравнить;
-/// Разбор цвета RRGGBB или #RRGGBB для команды led.
+/// Writing the blob in 234/231 packets: each packet waits for an ACK up to 3 s,
+/// Comparing the written blob with the read-back: lengths may differ
+/// (LED reads as 490 bytes, writes 470–500), so the common prefix
+/// Write safety model (Phase 5 p5-2): read the current blob and save it
+/// to a backup file (if specified), write the new one, re-read and compare;
+/// Parse an RRGGBB or #RRGGBB color for the led command.
 fn parse_hex_color(s: &str) -> anyhow::Result<[u8; 3]> {
     let h = s.strip_prefix('#').unwrap_or(s);
     if h.len() != 6 {
@@ -1447,9 +1447,9 @@ fn parse_hex_color(s: &str) -> anyhow::Result<[u8; 3]> {
     ])
 }
 
-/// Rumble через демона. Ok(true) — выполнено через IPC; Ok(false) —
-/// демон не запущен, можно напрямую; Err — демон запущен, но отказал:
-/// напрямую нельзя, второй владелец hidraw конфликтует с сессией.
+/// Rumble through the daemon. Ok(true) — done via IPC; Ok(false) —
+/// the daemon is not running, direct access is allowed; Err — the daemon is running but refused:
+/// direct access is not allowed, a second hidraw owner conflicts with the session.
 fn try_ipc_rumble(
     left: u8,
     right: u8,
@@ -1471,9 +1471,9 @@ fn try_ipc_rumble(
             resp.error.unwrap_or_default()
         )),
         Err(e) => {
-            // Аудит 2026-12-10: транспортная ошибка IPC ≠ «демона нет».
-            // Если сокет существует, демон может держать сессию — прямой
-            // rumble вторым владельцем HID запрещён.
+            // Audit 2026-12-10: an IPC transport error ≠ "no daemon".
+            // If the socket exists, the daemon may hold a session — direct
+            // rumble by a second HID owner is forbidden.
             if daemon_socket_present() {
                 Err(format!(
                     "демон недоступен ({e}), но его сокет существует: прямой rumble запрещён (сессия может быть жива)"
@@ -1486,10 +1486,10 @@ fn try_ipc_rumble(
     }
 }
 
-/// Запрашивает device info (0xEC) и печатает ответ.
-/// Через IPC к демону; напрямую по hidraw — только когда демон НЕ
-/// запущен (при работающем демоне второй владелец HID конфликтует
-/// с сессией, а ответ 0xEC уже ловит основной цикл демона).
+/// Requests device info (0xEC) and prints the response.
+/// Via IPC to the daemon; directly over hidraw only when the daemon is NOT
+/// running (with a running daemon a second HID owner conflicts with
+/// the session, and the 0xEC response is already caught by the daemon's main loop).
 fn query_device_info() -> anyhow::Result<()> {
     match flystation_ipc::request(&Request::DeviceInfo, Duration::from_secs(2)) {
         Ok(resp) if resp.ok => {
@@ -1516,9 +1516,9 @@ fn query_device_info() -> anyhow::Result<()> {
             );
         }
         Err(e) => {
-            // Аудит 2026-12-10: прямой fallback — только когда демона
-            // заведомо нет (сокета нет). Если сокет есть, а IPC мёртв,
-            // второй владелец hidraw запрещён.
+            // Audit 2026-12-10: direct fallback only when the daemon is
+            // definitely absent (no socket). If the socket exists but IPC is dead,
+            // a second hidraw owner is forbidden.
             if daemon_socket_present() {
                 anyhow::bail!(
                     "демон недоступен ({e}), но его сокет существует: прямой запрос info запрещён"
@@ -1557,7 +1557,7 @@ fn query_device_info() -> anyhow::Result<()> {
     anyhow::bail!("device info: нет ответа за 2с");
 }
 
-/// Открывает указанный hidraw или vendor-интерфейс (iface 2) первого Flydigi V1.
+/// Opens the specified hidraw or the vendor interface (iface 2) of the first Flydigi V1.
 fn open_device(path: Option<String>) -> anyhow::Result<hidapi::HidDevice> {
     let api = hidapi::HidApi::new()?;
     let target = match path {
@@ -1569,7 +1569,7 @@ fn open_device(path: Option<String>) -> anyhow::Result<hidapi::HidDevice> {
     Ok(api.open_path(&cpath)?)
 }
 
-/// Имена нажатых кнопок из флагов DeviceState.
+/// Names of pressed buttons from the DeviceState flags.
 fn buttons_names(b: flydigi_proto::Buttons) -> Vec<&'static str> {
     use flydigi_proto::Buttons as B;
     let mut v = Vec::new();
@@ -1601,7 +1601,7 @@ fn buttons_names(b: flydigi_proto::Buttons) -> Vec<&'static str> {
     v
 }
 
-/// Декодирование имён кнопок по сырым байтам (карта SDL, подтверждена).
+/// Decode button names from raw bytes (SDL map, confirmed).
 fn decode_buttons(b: [u8; 4]) -> Vec<&'static str> {
     let mut v = Vec::new();
     let mut add = |byte: u8, mask: u8, name: &'static str| {
@@ -1632,8 +1632,8 @@ fn decode_buttons(b: [u8; 4]) -> Vec<&'static str> {
     v
 }
 
-/// Аудит 2026-12-13 (P3-8): чистые функции CLI. Поведение с IPC
-/// (guard, exit-коды, запись через демона) — в tests/cli.rs на mock-сокете.
+/// Audit 2026-12-13 (P3-8): pure CLI functions. Behavior with IPC
+/// (guard, exit codes, writing through the daemon) is in tests/cli.rs on a mock socket.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1666,7 +1666,7 @@ mod tests {
 
     #[test]
     fn force_direct_skips_daemon_guard() {
-        // --force-direct не ходит в IPC даже при живом демоне.
+        // --force-direct does not go to IPC even with a live daemon.
         assert!(guard_direct_hid(true).is_ok());
     }
 }

@@ -46,7 +46,7 @@ pub(crate) fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<
             };
             draft.edit_transient(|p| {
                 if let Curve::Custom { points } = analog::curve_mut(p, control) {
-                    // Концы (0,0) и (1,1) закреплены — двигаем только interior.
+                    // The endpoints (0,0) and (1,1) are fixed — only interior points move.
                     if i > 0 && i < points.len().saturating_sub(1) {
                         points[i].1 = v.clamp(0.0, 1.0);
                     }
@@ -199,8 +199,8 @@ pub(crate) fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<
             Task::none()
         }
         AnalogMessage::ZoneMappingKindChanged(idx, mi, kind) => {
-            // Макрос и Radial без единого комбо/меню выбрать нельзя —
-            // тост, как в инспекторе кнопки (иначе невалидная ссылка).
+            // Macro and Radial cannot be selected without a single combo/menu —
+            // a toast, as in the button inspector (otherwise an invalid reference).
             let has_combos = state
                 .draft
                 .as_ref()
@@ -230,7 +230,7 @@ pub(crate) fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<
                 return Task::none();
             };
             draft.edit(|p| {
-                // Имена по умолчанию — до заимствования зоны.
+                // Default names — before borrowing the zone.
                 let first_combo = p.combos.first().map(|c| c.name.clone()).unwrap_or_default();
                 let first_menu = p
                     .radial_menus
@@ -247,8 +247,8 @@ pub(crate) fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<
                 if let Some(zone) = analog::zones_mut(p, control).get_mut(idx) {
                     if let Some(m) = zone.mappings.get_mut(mi) {
                         let old = analog::parse_zone_mapping_full(m);
-                        // Цель/частота сохраняются между режимами, где
-                        // это осмысленно (как SetActionKind у кнопок).
+                        // Target/rate are preserved between modes where
+                        // it makes sense (like SetActionKind for buttons).
                         let (old_inner, old_code, old_rate) = match &old {
                             analog::ParsedZoneMapping::Single { kind: k, code } => {
                                 (Some(*k), code.to_string(), None)

@@ -1,4 +1,4 @@
-//! Абстракция времени для детерминированных тестов активаторов/комбо.
+//! Time abstraction for deterministic tests of activators/combos.
 
 use std::cell::Cell;
 use std::time::Instant;
@@ -7,11 +7,11 @@ pub trait Clock {
     fn now_ms(&self) -> u64;
 }
 
-/// Системные часы на монотонном таймере (`Instant`): значение никогда не
-/// идёт назад при переводах wall clock. Аудит 2026-12-10: раньше был
-/// `SystemTime` (epoch), и шаг часов назад замораживал все дедлайны
-/// активаторов/комбо в движке. Значения — миллисекунды от создания часов,
-/// не epoch: для дедлайнов и длительностей этого достаточно.
+/// System clock based on a monotonic timer (`Instant`): the value never
+/// goes backwards when the wall clock is adjusted. Audit 2026-12-10: it used
+/// to be `SystemTime` (epoch), and stepping the clock backwards froze all
+/// activator/combo deadlines in the engine. Values are milliseconds since the
+/// clock was created, not epoch: that is enough for deadlines and durations.
 #[derive(Debug)]
 pub struct SystemClock {
     start: Instant,
@@ -31,7 +31,7 @@ impl Clock for SystemClock {
     }
 }
 
-/// Управляемые часы для тестов.
+/// Controllable clock for tests.
 #[derive(Debug, Default)]
 pub struct VirtualClock {
     ms: Cell<u64>,
@@ -69,7 +69,7 @@ mod tests {
 
     #[test]
     fn virtual_clock_saturates_instead_of_overflowing() {
-        // Аудит 2026-12-10: `get() + delta` паниковал в debug около u64::MAX.
+        // Audit 2026-12-10: `get() + delta` panicked in debug builds near u64::MAX.
         let c = VirtualClock::new();
         c.advance(u64::MAX);
         assert_eq!(c.now_ms(), u64::MAX);

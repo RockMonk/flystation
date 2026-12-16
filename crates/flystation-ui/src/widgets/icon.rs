@@ -1,8 +1,8 @@
-//! Векторные значки на canvas. Шрифт iced (Fira Sans) не содержит
-//! глифов ↩ ↪ ● ▾ ▸ — они рендерились пустыми квадратами, поэтому
-//! все символы-иконки рисуются путями. Система координат значка —
-//! 24×24, виджет масштабирует её под свой размер; цвет берётся из
-//! темы (tone) или задаётся явно (dot).
+//! Vector icons on canvas. The iced font (Fira Sans) does not contain
+//! the glyphs ↩ ↪ ● ▾ ▸ — they rendered as empty squares, so
+//! all icon symbols are drawn as paths. The icon coordinate system is
+//! 24×24, the widget scales it to its size; the color comes from
+//! the theme (tone) or is set explicitly (dot).
 
 use crate::theme;
 use iced::mouse;
@@ -16,35 +16,35 @@ pub enum Icon {
     Close,
     ChevronDown,
     ChevronRight,
-    /// Список профилей (навигация).
+    /// Profile list (navigation).
     Profiles,
-    /// Геймпад (навигация «Маппинг»).
+    /// Gamepad ("Mapping" navigation).
     Mapping,
-    /// Солнце-яркость (навигация «Подсветка»).
+    /// Sun/brightness ("Lighting" navigation).
     Light,
-    /// Ползунки (навигация «Настройки»).
+    /// Sliders ("Settings" navigation).
     Settings,
-    /// Кнопки ABXY (навигация «Кнопки»).
+    /// ABXY buttons ("Buttons" navigation).
     Buttons,
-    /// Стик: окружность, точка центра и риски (навигация «Стики»).
+    /// Stick: circle, center dot and tick marks ("Sticks" navigation).
     Sticks,
-    /// Триггеры: два вертикальных бара (навигация «Триггеры»).
+    /// Triggers: two vertical bars ("Triggers" navigation).
     Triggers,
-    /// Гироскоп: окружность со стрелкой (навигация «Гироскоп»).
+    /// Gyroscope: circle with an arrow ("Gyroscope" navigation).
     Gyro,
-    /// Макросы: молния (навигация «Макросы»).
+    /// Macros: lightning bolt ("Macros" navigation).
     Macros,
-    /// Вибрация: концентрические дуги (навигация «Вибрация»).
+    /// Rumble: concentric arcs ("Rumble" navigation).
     Rumble,
-    /// Тестер: линия активности (навигация «Тестер»).
+    /// Tester: activity line ("Tester" navigation).
     Tester,
-    /// Пауза: две вертикальные черты (топбар).
+    /// Pause: two vertical bars (top bar).
     Pause,
-    /// Поиск (командная палитра Ctrl+K).
+    /// Search (command palette Ctrl+K).
     Search,
 }
 
-/// Цвет значка из палитры темы.
+/// Icon color from the theme palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Text,
@@ -76,7 +76,7 @@ struct DotCanvas {
     color: Color,
 }
 
-/// Цветная точка статуса (замена глифа ●).
+/// Colored status dot (replacement for the ● glyph).
 pub fn dot<'a, M: Clone + 'a>(color: Color, size: f32) -> Element<'a, M> {
     canvas::Canvas::new(DotCanvas { color })
         .width(Length::Fixed(size))
@@ -84,7 +84,7 @@ pub fn dot<'a, M: Clone + 'a>(color: Color, size: f32) -> Element<'a, M> {
         .into()
 }
 
-/// Часть мыши для значка: подсвечивается акцентом.
+/// Mouse part for the icon: highlighted with the accent color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MousePart {
     Left,
@@ -115,7 +115,7 @@ struct MouseCanvas {
     part: Option<MousePart>,
 }
 
-/// Векторная мышь с подсветкой выбранной кнопки/колеса.
+/// Vector mouse with the selected button/wheel highlighted.
 pub fn mouse<'a, M: Clone + 'a>(part: Option<MousePart>, size: f32) -> Element<'a, M> {
     canvas::Canvas::new(MouseCanvas { part })
         .width(Length::Fixed(size))
@@ -380,7 +380,7 @@ impl<Message> canvas::Program<Message> for MouseCanvas {
         let accent = p.primary;
         let mut frame = scaled_frame(renderer, bounds);
 
-        // Корпус мыши и разделители кнопок.
+        // Mouse body and button separators.
         let body = Path::rounded_rectangle(Point::new(6.0, 3.0), Size::new(12.0, 18.0), 6.0.into());
         frame.stroke(&body, stroke(outline, 1.6));
         let split = Path::new(|b| {
@@ -393,7 +393,7 @@ impl<Message> canvas::Program<Message> for MouseCanvas {
         let wheel = Path::rounded_rectangle(Point::new(10.6, 4.6), Size::new(2.8, 4.4), 1.4.into());
         frame.stroke(&wheel, stroke(outline, 1.2));
 
-        // Подсветка выбранной части.
+        // Highlight of the selected part.
         let highlight = |frame: &mut Frame, path: Path| frame.fill(&path, accent);
         match self.part {
             Some(MousePart::Left) => highlight(

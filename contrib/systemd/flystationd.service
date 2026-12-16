@@ -1,19 +1,19 @@
 # FlyStation daemon — systemd user service.
 #
-# Установка (после сборки/установки бинарника):
+# Install (after building/installing the binary):
 #   install -Dm755 target/release/flystationd ~/.local/bin/flystationd
 #   mkdir -p ~/.config/systemd/user
 #   cp contrib/systemd/flystationd.service ~/.config/systemd/user/
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now flystationd
 #
-# Скрытие физического устройства от SDL/Steam — через environment.d
-# (contrib/environment.d/flystation.conf), требует перелогина.
+# Hiding the physical device from SDL/Steam — via environment.d
+# (contrib/environment.d/flystation.conf), requires re-login.
 
 [Unit]
 Description=FlyStation daemon (Flydigi Vader 4 Pro)
 After=graphical-session.target
-# Не зацикливать рестарты при фатальной ошибке (нет прав, битый профиль).
+# Do not loop restarts on a fatal error (no permissions, broken profile).
 StartLimitIntervalSec=30
 StartLimitBurst=5
 
@@ -21,9 +21,9 @@ StartLimitBurst=5
 ExecStart=%h/.local/bin/flystationd
 Restart=on-failure
 RestartSec=2
-# Изоляция. NoNewPrivileges намеренно НЕ включён: в native-режиме демон
-# вызывает root-помощник через sudo -n (setuid sudo), а NNP это запрещает.
-# AF_NETLINK нужен udev-монитору hotplug.
+# Isolation. NoNewPrivileges is intentionally NOT enabled: in native mode the
+# daemon calls the root helper via sudo -n (setuid sudo), which NNP forbids.
+# AF_NETLINK is needed by the udev hotplug monitor.
 ProtectSystem=strict
 PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK

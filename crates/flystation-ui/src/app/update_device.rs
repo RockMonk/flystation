@@ -13,9 +13,9 @@ pub(crate) fn update_device(state: &mut FlyStation, msg: DeviceMessage) -> Task<
             device_config_task(state, true, true)
         }
         DeviceMessage::ColorChanged(s) => {
-            // HEX и каналы R/G/B синхронны: валидный HEX обновляет каналы.
-            // Невалидный HEX показываем ошибкой, а не молча оставляем
-            // старый цвет (аудит этап 4).
+            // HEX and the R/G/B channels stay in sync: a valid HEX updates the channels.
+            // An invalid HEX is shown as an error rather than silently keeping
+            // the old color (audit stage 4).
             match device::parse_hex_color(&s) {
                 Ok(rgb) => {
                     state.led_rgb = rgb;
@@ -46,7 +46,7 @@ pub(crate) fn update_device(state: &mut FlyStation, msg: DeviceMessage) -> Task<
             Task::none()
         }
         DeviceMessage::ApplySteady => {
-            // Невалидный HEX в поле не должен молча записывать старый цвет.
+            // An invalid HEX in the field must not silently write the old color.
             if let Err(e) = device::parse_hex_color(&state.led_color_text) {
                 state.led_error = Some(e.clone());
                 push_toast(
@@ -65,7 +65,7 @@ pub(crate) fn update_device(state: &mut FlyStation, msg: DeviceMessage) -> Task<
         }
         DeviceMessage::ApplyStreamlined => {
             state.device_busy = true;
-            // UI-шкала 0..100 → loop_time устройства (минимум = бывшие 50).
+            // UI scale 0..100 → device loop_time (minimum = the former 50).
             let speed = 100u8.saturating_sub(device::speed_to_loop_time(state.led_speed));
             let brightness = state.led_brightness as u8;
             Task::perform(

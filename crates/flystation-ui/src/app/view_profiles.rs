@@ -1,9 +1,9 @@
 use super::*;
 use iced::widget::column;
 
-/// «Профили»: пад предпросмотра (с информацией о профиле/слое над
-/// геймпадом) и библиотека профилей. Экран «Устройство» этой
-/// информации намеренно не содержит.
+/// "Profiles": preview pad (with profile/layer info above
+/// the gamepad) and the profile library. The "Device" screen
+/// intentionally does not contain this information.
 pub(crate) fn profiles_view(state: &FlyStation) -> Element<'_, Message> {
     let pressed = state
         .live_state
@@ -11,11 +11,11 @@ pub(crate) fn profiles_view(state: &FlyStation) -> Element<'_, Message> {
         .map(|s| s.buttons.clone())
         .unwrap_or_default();
     let layer_name = layout_layer_name(state);
-    // Просмотр чужого профиля: бейджи берутся из него, а схема пада —
-    // по его типу геймпада, а не по подключённому.
+    // Viewing someone else's profile: badges are taken from it, and the pad layout —
+    // from its gamepad type, not from the connected one.
     let preview = state.preview_profile.as_ref();
-    // Слой предпросмотра выбирается по слоям самого профиля, а не
-    // черновика: иначе слой, которого нет в черновике, не показать.
+    // The preview layer is selected from the profile's own layers, not the
+    // draft's: otherwise a layer missing from the draft could not be shown.
     let preview_layer_name: Option<String> = preview.and_then(|profile| {
         state
             .layout_layer
@@ -146,8 +146,8 @@ pub(crate) fn profiles_view(state: &FlyStation) -> Element<'_, Message> {
         .align_x(Alignment::Center)
         .height(Length::Fill);
     let pad = pad_col;
-    // Информация о профиле/слоях — только здесь, в правой колонке
-    // вкладки «Профили»; над рисунком геймпада её нет.
+    // Profile/layer info — only here, in the right column
+    // of the "Profiles" tab; it is not above the gamepad drawing.
     let mut profiles_head = column![].spacing(8);
     if let Some(profile) = preview {
         let kind = connected_kind(state);

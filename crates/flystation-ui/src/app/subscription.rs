@@ -5,8 +5,8 @@ pub fn subscription(state: &FlyStation) -> Subscription<Message> {
     if state.app_settings.live_monitor {
         timers.push(iced::time::every(Duration::from_millis(33)).map(|_| Message::LiveTick));
     }
-    // Запись макроса: опрос буфера событий 10 Гц независимо от настроек
-    // монитора; живая подсветка пада на время записи тоже принудительно.
+    // Macro recording: poll the event buffer at 10 Hz regardless of monitor
+    // settings; live pad highlighting during recording is also forced.
     if state.macro_recording.is_some() {
         timers
             .push(iced::time::every(Duration::from_millis(100)).map(|_| Message::MacroRecordTick));
@@ -14,17 +14,17 @@ pub fn subscription(state: &FlyStation) -> Subscription<Message> {
             timers.push(iced::time::every(Duration::from_millis(33)).map(|_| Message::LiveTick));
         }
     }
-    // Захват кнопки геймпада в шаг: опрос буфера событий 10 Гц.
+    // Capturing a gamepad button into a step: poll the event buffer at 10 Hz.
     if state.combo_button_capture.is_some() {
         timers
             .push(iced::time::every(Duration::from_millis(100)).map(|_| Message::ComboButtonTick));
     }
-    // Запись тестера: живой опрос нужен независимо от монитора.
+    // Tester recording: live polling is needed regardless of the monitor.
     if state.tester_recording && !state.app_settings.live_monitor {
         timers.push(iced::time::every(Duration::from_millis(33)).map(|_| Message::LiveTick));
     }
     let timers = Subscription::batch(timers);
-    // Ресайз окна — адаптивные брейкпоинты (<1200 / <900).
+    // Window resize — responsive breakpoints (<1200 / <900).
     let resize = iced::event::listen_with(
         |event: iced::Event, _status: iced::event::Status, _window: iced::window::Id| {
             if let iced::Event::Window(iced::window::Event::Resized(size)) = event {
@@ -34,8 +34,8 @@ pub fn subscription(state: &FlyStation) -> Subscription<Message> {
             }
         },
     );
-    // В режиме записи клавиши слушаем только её: иначе Ctrl+S/Ctrl+Z
-    // срабатывали бы как хоткеи вместо записи физической клавиши.
+    // In key recording mode we listen only for it: otherwise Ctrl+S/Ctrl+Z
+    // would fire as hotkeys instead of recording the physical key.
     let keys = if state.layout_key_capture {
         iced::event::listen_with(layout_key_event)
     } else if state.combo_key_capture.is_some() {
@@ -43,8 +43,8 @@ pub fn subscription(state: &FlyStation) -> Subscription<Message> {
     } else if state.palette_open {
         iced::event::listen_with(palette_key_event)
     } else if hotkeys_suppressed(state) {
-        // Захват кнопки геймпада или запись макроса: хоткеи UI
-        // (Ctrl+S/Ctrl+Z/...) не должны срабатывать посреди захвата.
+        // Gamepad button capture or macro recording: UI hotkeys
+        // (Ctrl+S/Ctrl+Z/...) must not fire in the middle of a capture.
         iced::event::listen_with(no_keys_event)
     } else {
         iced::event::listen_with(hotkey_event)
@@ -52,13 +52,13 @@ pub fn subscription(state: &FlyStation) -> Subscription<Message> {
     Subscription::batch([timers, keys, resize])
 }
 
-/// Хоткеи отключены на время захвата кнопки геймпада и записи макроса.
+/// Hotkeys are disabled during gamepad button capture and macro recording.
 pub(crate) fn hotkeys_suppressed(state: &FlyStation) -> bool {
     state.combo_button_capture.is_some() || state.macro_recording.is_some()
 }
 
-/// Пока открыта командная палитра: Esc и Ctrl+K закрывают её,
-/// остальные клавиши уходят в поле поиска палитры.
+/// While the command palette is open: Esc and Ctrl+K close it,
+/// other keys go to the palette's search field.
 pub(crate) fn palette_key_event(
     event: iced::Event,
     _status: iced::event::Status,
@@ -90,8 +90,8 @@ pub(crate) fn no_keys_event(
     None
 }
 
-/// Запись клавиши в шаг макроса: первая нажатая клавиша становится
-/// кодом шага, Esc отменяет запись.
+/// Recording a key into a macro step: the first pressed key becomes
+/// the step's code, Esc cancels the recording.
 pub(crate) fn combo_key_event(
     event: iced::Event,
     _status: iced::event::Status,
@@ -111,8 +111,8 @@ pub(crate) fn combo_key_event(
     )))
 }
 
-/// Следующая нажатая клавиша записывается в действие «Клавиша».
-/// Esc отменяет запись, не меняя действие.
+/// The next pressed key is recorded into the "Key" action.
+/// Esc cancels the recording without changing the action.
 pub(crate) fn layout_key_event(
     event: iced::Event,
     _status: iced::event::Status,
@@ -132,11 +132,11 @@ pub(crate) fn layout_key_event(
     )))
 }
 
-/// Ctrl+K — поиск по раскладке, Ctrl+S — сохранить профиль в файл,
-/// Ctrl+Z / Ctrl+Shift+Z — отмена / возврат шага черновика.
-/// Через `listen_with`: `on_key_press` срабатывает только для событий
-/// со статусом Ignored, поэтому фокус в поле ввода глушил хоткеи.
-/// Физические клавиши (Code::KeyK/KeyS/KeyZ) не зависят от раскладки.
+/// Ctrl+K — layout search, Ctrl+S — save the profile to a file,
+/// Ctrl+Z / Ctrl+Shift+Z — undo / redo a draft step.
+/// Via `listen_with`: `on_key_press` only fires for events
+/// with Ignored status, so focus in an input field suppressed the hotkeys.
+/// Physical keys (Code::KeyK/KeyS/KeyZ) are layout-independent.
 pub(crate) fn hotkey_event(
     event: iced::Event,
     _status: iced::event::Status,
@@ -155,8 +155,8 @@ pub(crate) fn hotkey_event(
         return None;
     }
     match physical_key {
-        // Ctrl+K — командная палитра (редизайн); поиск по раскладке
-        // остался полем в инспекторе кнопок.
+        // Ctrl+K — command palette (redesign); layout search
+        // remained a field in the button inspector.
         Physical::Code(Code::KeyK) => Some(Message::TogglePalette),
         Physical::Code(Code::KeyS) => Some(Message::DraftSave),
         Physical::Code(Code::KeyZ) if modifiers.shift() => Some(Message::DraftRedo),

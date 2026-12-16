@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Reproducible AppImage build for FlyStation (Linux x86_64).
+#
+# Usage: packaging/build-appimage.sh
+# Output: target/FlyStation-<version>-x86_64.AppImage
+#
+# Bundles the GUI, daemon and CLI into usr/bin (the GUI auto-starts the daemon
+# as a sibling executable). The GUI (iced/winit) loads X11/Wayland client
+# libraries from the host at runtime, so a desktop session is required.
+# libudev is bundled for the daemon; other host libraries are expected present.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+ARCH="x86_64"
+APPDIR="$ROOT/target/AppDir"
+APPIMAGETOOL="${APPIMAGETOOL:-$ROOT/target/appimagetool-x86_64.AppImage}"
+OUT="$ROOT/target/FlyStation-${VERSION}-${ARCH}.AppImage"
+
+echo "==> building release binaries (version $VERSION)"
+cargo build --release
+
+echo "==> assembling AppDir"
+rm -rf "$APPDIR"
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" \
+  "$APPDIR/usr/share/applications" \
+  "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
+  "$APPDIR/usr/share/icons/hicolor/128x128/apps" \
+  "$APPDIR/usr/share/icons/hicolor/scalable/apps"
+
+install -m755 target/release/flystation-ui target/release/flystationd target/release/flystation-cli "$APPDIR/usr/bin/"
+install -m644 contrib/applications/flystation.desktop "$APPDIR/usr/share/applications/flystation.desktop"
+sed -i 's/^Icon=.*/Icon=flystation/' "$APPDIR/usr/share/applications/flystation.desktop"
+install -m644 packaging/flystation-256.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/flystation.png"
+install -m644 packaging/flystation-128.png "$APPDIR/usr/share/icons/hicolor/128x128/apps/flystation.png"
+install -m644 packaging/flystation.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/flystation.svg"
+cp packaging/flystation-256.png "$APPDIR/.DirIcon"
+install -m755 packaging/AppRun "$APPDIR/AppRun"
+
+echo "==> bundling non-core shared libraries"
+# Daemon links libudev; bundle it (and libcap, its dependency) so the AppImage
+# runs on hosts without systemd-libs dev packages. Core glibc stays on the host.
+for lib in libudev.so.1 libcap.so.2; do
+  p="$(ldconfig -p 2>/dev/null | grep -m1 "$lib" | awk '{print $NF}')"
+  if [ -n "$p" ] && [ -f "$p" ]; then
+    cp -L "$p" "$APPDIR/usr/lib/"
+    echo "    bundled $lib"
+  fi
+done
+
+echo "==> fetching appimagetool (if needed)"
+if [ ! -x "$APPIMAGETOOL" ]; then
+  curl -sL -o "$APPIMAGETOOL" \
+    https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+  chmod +x "$APPIMAGETOOL"
+fi
+
+echo "==> packaging AppImage"
+ARCH="$ARCH" "$APPIMAGETOOL" --no-appstream "$APPDIR" "$OUT"
+chmod +x "$OUT"
+echo "==> done: $OUT"
+ls -la "$OUT"

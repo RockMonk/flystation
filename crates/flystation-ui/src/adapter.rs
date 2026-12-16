@@ -1,11 +1,11 @@
-//! Единый адаптер бэкенда для UI (`DeviceBackend`): приложение работает
-//! только через него, а не напрямую с IPC. Реальная реализация —
-//! [`DaemonBackend`] поверх `ipc_client` (блокирующий Unix-сокет в
-//! `spawn_blocking`, см. там). [`MockBackend`] — за тем же интерфейсом
-//! и на тех же реальных типах (`DaemonStatus`/`LiveState`/`Profile`…),
-//! включается `FLYSTATION_UI_MOCK=1` или в тестах адаптера: данные
-//! не выдумываются, отсутствующие у демона возможности помечены
-//! capability-флагами, а не фиктивными полями.
+//! Unified backend adapter for the UI (`DeviceBackend`): the application works
+//! only through it, not directly with IPC. The real implementation is
+//! [`DaemonBackend`] on top of `ipc_client` (blocking Unix socket in
+//! `spawn_blocking`, see there). [`MockBackend`] sits behind the same interface
+//! and uses the same real types (`DaemonStatus`/`LiveState`/`Profile`…),
+//! enabled by `FLYSTATION_UI_MOCK=1` or in adapter tests: data
+//! is not invented, capabilities missing from the daemon are marked
+//! with capability flags rather than fake fields.
 
 use crate::ipc_client::{self, DaemonSnapshot};
 use flystation_ipc::{LiveState, MotionSettings, ProfileSummary};
@@ -14,43 +14,43 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-/// Boxed future для object-safe trait (async-fn в trait не dyn-совместим).
+/// Boxed future for an object-safe trait (async fn in a trait is not dyn-compatible).
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Возможности подключённого устройства: capability-driven UI
-/// (нет gyro/LED — секция скрыта или задизейблена с пояснением).
+/// Capabilities of the connected device: capability-driven UI
+/// (no gyro/LED — the section is hidden or disabled with an explanation).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capabilities {
-    /// Канонический вид устройства: flydigi-v1 / xinput / switch-pro.
+    /// Canonical device kind: flydigi-v1 / xinput / switch-pro.
     pub device_kind: String,
     pub has_gyro: bool,
     pub has_led_config: bool,
-    /// Есть ли отдельный LED-блоб (229/231). У Vader 2/2 Pro нет:
-    /// подсветка — Basic LED в основном конфиге.
+    /// Whether there is a separate LED blob (229/231). Vader 2/2 Pro has none:
+    /// lighting is Basic LED in the main config.
     pub has_led_blob: bool,
-    /// Можно ли писать подсветку (LED-блоб у V4P/Unknown; у V2/V2P —
-    /// патч Basic LED в основном конфиге через safety-модель демона).
+    /// Whether lighting can be written (LED blob on V4P/Unknown; on V2/V2P —
+    /// a Basic LED patch in the main config via the daemon's safety model).
     pub led_writable: bool,
     pub has_back_buttons: bool,
-    /// Отдельная вибрация триггеров (у Apex 4 / Vader 3 Pro её нет).
+    /// Separate trigger rumble (Apex 4 / Vader 3 Pro does not have it).
     pub has_trigger_rumble: bool,
-    /// Разрешена ли запись config/LED-блоба (Apex 4/V3P — только чтение).
+    /// Whether writing config/LED blob is allowed (Apex 4/V3P — read-only).
     pub config_writable: bool,
-    /// Кнопки, отсутствующие на этом устройстве (ALL_BUTTONS-имена).
+    /// Buttons absent on this device (ALL_BUTTONS names).
     pub hidden_buttons: &'static [&'static str],
-    /// Поддерживаемые `output_device` профиля.
+    /// Supported profile `output_device` values.
     pub output_kinds: &'static [&'static str],
-    /// Частоты хост-опроса демоном, которые можно установить (Гц);
-    /// пусто — частота задана подключением/драйвером и не меняется.
+    /// Daemon host polling rates that can be set (Hz);
+    /// empty — the rate is fixed by the connection/driver and cannot change.
     pub polling_rates_hz: &'static [u16],
-    /// Можно ли менять частоту опроса (сессия демона пейсит поток).
+    /// Whether the polling rate can be changed (the daemon session paces the stream).
     pub polling_mutable: bool,
 }
 
-/// Возможности по виду подключённого устройства (connected_kind из
-/// `input_engine::profile::connected_kind_of`) и модели V1 из ответа
-/// device info (`DeviceInfo.device_type`). None — ответа ещё не было:
-/// ведём себя как с Vader 4 Pro, чтобы не менять прежнее поведение.
+/// Capabilities by connected device kind (connected_kind from
+/// `input_engine::profile::connected_kind_of`) and the V1 model from the
+/// device info response (`DeviceInfo.device_type`). None — no response yet:
+/// behave as with Vader 4 Pro so the previous behavior is unchanged.
 pub fn capabilities_for(connected_kind: &str, device_type: Option<u16>) -> Capabilities {
     match connected_kind {
         "xinput" => Capabilities {
@@ -81,9 +81,9 @@ pub fn capabilities_for(connected_kind: &str, device_type: Option<u16>) -> Capab
             polling_rates_hz: &[],
             polling_mutable: false,
         },
-        // Sony через evdev (hid-playstation): gyro/accel с узла Motion
-        // Sensors есть, Flydigi-конфига и LED-подсветки нет, отдельных
-        // моторов триггеров нет. Лепестки M1–M4 — только у Edge.
+        // Sony via evdev (hid-playstation): gyro/accel from the Motion
+        // Sensors node is present, there is no Flydigi config or LED lighting,
+        // no separate trigger motors. Paddles M1–M4 — only on Edge.
         "dualshock4" | "dualsense" | "dualsense-edge" => {
             let edge = connected_kind == "dualsense-edge";
             Capabilities {
@@ -111,16 +111,16 @@ pub fn capabilities_for(connected_kind: &str, device_type: Option<u16>) -> Capab
                 .unwrap_or(input_engine::V1Model::Vader4Pro);
             Capabilities {
                 device_kind: "flydigi-v1".to_string(),
-                // Vader 2/2 Pro: gyro двумя упакованными 12-битными осями
-                // в байтах 4..6 (без accel и roll) — секция gyro работает.
+                // Vader 2/2 Pro: gyro as two packed 12-bit axes
+                // in bytes 4..6 (no accel and roll) — the gyro section works.
                 has_gyro: model.has_sensors() || model.has_packed_gyro(),
-                // LED-конфиг пишется тем же блобом, что и основной: для
-                // непроверенных моделей запись отключена, поэтому и
-                // LED-секцию не показываем.
+                // LED config is written with the same blob as the main one: for
+                // unverified models writing is disabled, so we also
+                // do not show the LED section.
                 has_led_config: model.config_writable(),
                 has_led_blob: model.has_separate_led_blob(),
-                // Подсветка пишется: LED-блобом у V4P/Unknown и патчем
-                // Basic LED в основном конфиге у V2/V2P (демон маршрутизирует).
+                // Lighting is writable: via the LED blob on V4P/Unknown and via a
+                // Basic LED patch in the main config on V2/V2P (the daemon routes it).
                 led_writable: model.config_writable() || model.has_packed_gyro(),
                 has_back_buttons: true,
                 has_trigger_rumble: model.has_trigger_rumble(),
@@ -134,8 +134,8 @@ pub fn capabilities_for(connected_kind: &str, device_type: Option<u16>) -> Capab
     }
 }
 
-/// Единый интерфейс UI к бэкенду. Все методы асинхронны и не должны
-/// блокировать UI-поток: реализация демона уходит в `spawn_blocking`.
+/// The UI's unified interface to the backend. All methods are async and must not
+/// block the UI thread: the daemon implementation goes into `spawn_blocking`.
 pub trait DeviceBackend: Send + Sync {
     fn capabilities(&self, connected_kind: &str, device_type: Option<u16>) -> Capabilities;
     fn load_snapshot(&self) -> BoxFuture<'static, DaemonSnapshot>;
@@ -205,7 +205,7 @@ pub trait DeviceBackend: Send + Sync {
     ) -> BoxFuture<'static, Result<(String, String), String>>;
 }
 
-/// Реальный бэкенд: демон FlyStation по IPC.
+/// Real backend: the FlyStation daemon over IPC.
 pub struct DaemonBackend;
 
 impl DeviceBackend for DaemonBackend {
@@ -329,10 +329,10 @@ impl DeviceBackend for DaemonBackend {
     }
 }
 
-/// Мок за тем же интерфейсом: те же реальные типы, детерминированные
-/// значения (Vader 4 Pro, батарея 87%, профиль по умолчанию). Живой
-/// ввод — пустой кадр; методы записи подтверждают операцию и хранят
-/// профиль в памяти, чтобы сценарии UI проходили без демона.
+/// Mock behind the same interface: the same real types, deterministic
+/// values (Vader 4 Pro, battery 87%, default profile). Live
+/// input is an empty frame; write methods acknowledge the operation and store
+/// the profile in memory so UI scenarios work without a daemon.
 pub struct MockBackend {
     profile_toml: std::sync::Mutex<String>,
     rumble_library: std::sync::Mutex<Vec<input_engine::rumble::RumblePattern>>,
@@ -584,8 +584,8 @@ impl DeviceBackend for MockBackend {
     }
 }
 
-/// Выбор бэкенда по окружению: `FLYSTATION_UI_MOCK=1` — мок (сценарии
-/// без демона/устройства), иначе реальный IPC-демон.
+/// Backend selection by environment: `FLYSTATION_UI_MOCK=1` — mock (scenarios
+/// without a daemon/device), otherwise the real IPC daemon.
 pub fn default_backend() -> Arc<dyn DeviceBackend> {
     if std::env::var("FLYSTATION_UI_MOCK").as_deref() == Ok("1") {
         Arc::new(MockBackend::new())
@@ -618,41 +618,41 @@ mod tests {
 
     #[test]
     fn v1_capabilities_follow_device_type() {
-        // Vader 4 Pro (85/91/105): полный набор.
+        // Vader 4 Pro (85/91/105): full set.
         let v4 = capabilities_for("flydigi-v1", Some(85));
         assert!(v4.has_led_config && v4.config_writable);
         assert!(v4.has_led_blob && v4.led_writable);
         assert!(v4.has_trigger_rumble);
         assert!(v4.hidden_buttons.is_empty());
-        // Apex 4: нет C/Z, LED/конфиг только чтение, триггерной вибрации нет.
+        // Apex 4: no C/Z, LED/config read-only, no trigger rumble.
         let apex = capabilities_for("flydigi-v1", Some(84));
         assert_eq!(apex.hidden_buttons, &["C", "Z"]);
         assert!(!apex.has_led_config && !apex.config_writable);
         assert!(!apex.has_trigger_rumble);
-        // Vader 3 Pro (80/81): C/Z есть, запись конфига и триггерная
-        // вибрация не подтверждены.
+        // Vader 3 Pro (80/81): C/Z present, config writing and trigger
+        // rumble are not confirmed.
         let v3 = capabilities_for("flydigi-v1", Some(80));
         assert!(v3.hidden_buttons.is_empty());
         assert!(!v3.has_led_config && !v3.config_writable);
         assert!(!v3.has_trigger_rumble);
-        // Неизвестный V1-DeviceType сохраняет прежнее поведение V4P.
+        // An unknown V1 DeviceType keeps the previous V4P behavior.
         let unknown = capabilities_for("flydigi-v1", Some(28));
         assert!(unknown.has_led_config && unknown.has_trigger_rumble);
-        // Vader 2 Pro (22) и Vader 2 (20/21/23): C/Z есть, gyro — двумя
-        // упакованными осями (секция видна и работает). Запись конфига
-        // разрешена: полный блоб с read-back проверен LED-патчем на железе
+        // Vader 2 Pro (22) and Vader 2 (20/21/23): C/Z present, gyro — as two
+        // packed axes (the section is visible and works). Config writing
+        // is allowed: the full blob with read-back was verified by the LED patch on hardware
         // (2026-12-13).
         for t in [22u16, 20, 21, 23] {
             let v2 = capabilities_for("flydigi-v1", Some(t));
             assert!(v2.hidden_buttons.is_empty(), "device_type={t}");
             assert!(v2.has_gyro, "device_type={t}");
-            // LED-блоба нет (229 молчит), но подсветка пишется патчем
-            // Basic LED основного конфига — led_writable включён.
+            // No LED blob (229 is silent), but lighting is written via the
+            // Basic LED patch of the main config — led_writable is enabled.
             assert!(!v2.has_led_blob && v2.led_writable, "device_type={t}");
             assert!(v2.has_led_config && v2.config_writable, "device_type={t}");
             assert!(!v2.has_trigger_rumble, "device_type={t}");
         }
-        // Sony: gyro есть, конфига/триггерной вибрации нет; лепестки — только Edge.
+        // Sony: gyro present, no config/trigger rumble; paddles — only Edge.
         let ds = capabilities_for("dualsense", None);
         assert!(ds.has_gyro && !ds.has_led_config && !ds.has_trigger_rumble);
         assert!(!ds.has_back_buttons);

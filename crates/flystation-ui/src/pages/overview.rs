@@ -1,8 +1,8 @@
-//! Раздел «Профили» (бывший «Обзор»): живой просмотр геймпада (схема
-//! как в маппинге, но только чтение) и библиотека профилей. Состояние
-//! сервиса и устройства убрано отсюда — ему место в «Настройках»
-//! (диагностика). Фиксированный viewport как в маппинге: список
-//! профилей скроллится внутри карточки, пад масштабируется под окно.
+//! "Profiles" section (formerly "Overview"): live gamepad view (the
+//! diagram as in mapping, but read-only) and the profile library. Service
+//! and device status was moved out of here — it belongs in "Settings"
+//! (diagnostics). Fixed viewport as in mapping: the profile list
+//! scrolls inside its card, the pad scales to fit the window.
 
 use crate::app::Message;
 use crate::theme;

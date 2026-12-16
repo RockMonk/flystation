@@ -31,9 +31,9 @@ pub(crate) fn update_rumble(state: &mut FlyStation, msg: RumbleMessage) -> Task<
             Task::none()
         }
         RumbleMessage::Test => {
-            // Тест сразу учитывает уровень черновика, чтобы ползунок
-            // был слышен до «Применить»; игровую FF масштабирует
-            // микшер демона по уровню применённого профиля.
+            // The test immediately accounts for the draft level so the slider
+            // is audible before "Apply"; in-game FF is scaled
+            // by the daemon's mixer according to the applied profile's level.
             let level = state
                 .draft
                 .as_ref()

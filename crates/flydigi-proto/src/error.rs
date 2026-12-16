@@ -1,4 +1,4 @@
-//! Ошибки протокольного слоя.
+//! Protocol layer errors.
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

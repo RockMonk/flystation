@@ -9,8 +9,8 @@ Written in **Rust**, GUI on **iced**, designed with a future Windows port in min
 
 **[Русская версия / Russian version](./README.ru.md)**
 
-> ## ⚠️ Early alpha — v0.1.0-alpha
-> This is an **early alpha** release. The core is covered by **419 automated tests**
+> ## ⚠️ Early alpha — v0.1.1-alpha
+> This is an **early alpha** release. The core is covered by **439 automated tests**
 > (unit, property-based, fuzzing, mock-IPC integration) and runs on real hardware,
 > but only some device paths have been hardware-verified (see the honest status
 > table below). Expect rough edges. Device-config writes always follow a
@@ -86,17 +86,19 @@ talk to the daemon over a Unix-socket JSON IPC.
 
 ## Download & run (AppImage, early alpha)
 
-Grab `FlyStation-0.1.0-alpha-x86_64.AppImage` from
+Grab `FlyStation-0.1.1-alpha-x86_64.AppImage` from
 [Releases](https://github.com/RockMonk/flystation/releases):
 
 ```bash
-chmod +x FlyStation-0.1.0-alpha-x86_64.AppImage
-./FlyStation-0.1.0-alpha-x86_64.AppImage
+chmod +x FlyStation-0.1.1-alpha-x86_64.AppImage
+./FlyStation-0.1.1-alpha-x86_64.AppImage
 ```
 
 The AppImage bundles the GUI, the daemon and the CLI; the GUI auto-starts the
-daemon. **System integration is not installed by the AppImage** — for full
-functionality install the contrib files once (see below).
+daemon. It needs a desktop session (X11/Wayland client libraries are loaded from
+the host). **System integration is not installed by the AppImage** — for full
+functionality install the contrib files once (see below). Reproducible build:
+`packaging/build-appimage.sh`.
 
 ### System integration (recommended)
 
@@ -124,7 +126,7 @@ Rust toolchain is pinned in `rust-toolchain.toml` (1.98.1).
 
 ```bash
 cargo build --workspace
-cargo test --workspace            # 419 tests
+cargo test --workspace            # 439 tests
 cargo clippy --workspace --all-targets -- -D warnings
 
 cargo run -p flystationd          # daemon
@@ -159,13 +161,23 @@ and CLI exit-code tests. CI: GitHub Actions matrix **ubuntu + windows**
 
 ## Documentation
 
-- [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) — how it works, module by module
-- [`docs/PROFILES.md`](./docs/PROFILES.md) — TOML profile reference
-- [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md) — double input, native mode, permissions
-- [`docs/DEVICE_SUPPORT_RESEARCH.md`](./docs/DEVICE_SUPPORT_RESEARCH.md) — protocol research
-- [`RESEARCH.md`](./RESEARCH.md), [`PLAN.md`](./PLAN.md) — original research & roadmap
+English versions are available for every document (`.en.md` alongside the Russian
+originals); the README itself is English-first with a [Russian version](./README.ru.md).
+
+- [`docs/ARCHITECTURE.en.md`](./docs/ARCHITECTURE.en.md) — how it works, module by module
+- [`docs/PROFILES.en.md`](./docs/PROFILES.en.md) — TOML profile reference
+- [`docs/TROUBLESHOOTING.en.md`](./docs/TROUBLESHOOTING.en.md) — double input, native mode, permissions
+- [`docs/DEVICE_SUPPORT_RESEARCH.en.md`](./docs/DEVICE_SUPPORT_RESEARCH.en.md) — protocol & device research
+- [`docs/PROTOCOL-V4P.en.md`](./docs/PROTOCOL-V4P.en.md) — Vader 4 Pro protocol notes
+- [`docs/UI_CONCEPT.en.md`](./docs/UI_CONCEPT.en.md), [`docs/UI_REDESIGN_MAP.en.md`](./docs/UI_REDESIGN_MAP.en.md) — GUI design
+- [`docs/RUMBLE_PATTERNS_PLAN.en.md`](./docs/RUMBLE_PATTERNS_PLAN.en.md) — rumble patterns design
+- [`docs/NEXT_STEPS.en.md`](./docs/NEXT_STEPS.en.md) — next steps & Windows port feasibility
+- [`RESEARCH.en.md`](./RESEARCH.en.md), [`PLAN.en.md`](./PLAN.en.md) — research & roadmap
+- [`AUDIT-2026-12-10.en.md`](./AUDIT-2026-12-10.en.md), [`AUDIT-2026-12-13.en.md`](./AUDIT-2026-12-13.en.md) — full audits
 - [`FIXES.txt`](./FIXES.txt) — changelog of every fix (Russian)
-- [`AUDIT-2026-12-13.md`](./AUDIT-2026-12-13.md) — latest full audit (Russian)
+
+Russian originals: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md),
+[`docs/PROFILES.md`](./docs/PROFILES.md), [`PLAN.md`](./PLAN.md), etc.
 
 ## License
 

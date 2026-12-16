@@ -1,12 +1,12 @@
-//! FlyStation daemon: passthrough с exclusive grab, hotplug, FF-passthrough.
+//! FlyStation daemon: passthrough with exclusive grab, hotplug, FF passthrough.
 //!
-//! Захватывает физический hidraw (SDL/Steam его не видят), создаёт виртуальный пад,
-//! пересылает ввод и вибрацию. При переподключении устройства — автоматически
-//! переоткрывает. Остановка — Ctrl-C / SIGTERM (systemd).
+//! Grabs the physical hidraw (SDL/Steam don't see it), creates a virtual pad,
+//! forwards input and rumble. Reopens automatically when the device is
+//! reconnected. Shutdown via Ctrl-C / SIGTERM (systemd).
 //!
-//! Реализация — Linux-only (evdev/uinput/udev, Unix-сокет IPC): на остальных
-//! ОС `main` завершается явной ошибкой (аудит 2026-12-10, этап 6; Windows —
-//! Фаза 9: ViGEm/HidHide/named pipes поверх тех же PAL-trait'ов).
+//! The implementation is Linux-only (evdev/uinput/udev, Unix socket IPC): on
+//! other OSes `main` exits with an explicit error (audit 2026-12-10, stage 6;
+//! Windows — Phase 9: ViGEm/HidHide/named pipes on top of the same PAL traits).
 
 #[cfg(target_os = "linux")]
 mod device_op;
@@ -33,8 +33,8 @@ use std::time::{Duration, Instant};
 
 fn main() -> anyhow::Result<()> {
     let _guard = logging::init()?;
-    // Аудит 2026-12-10, этап 6: автономно на Windows не поддерживается —
-    // честная ошибка вместо притворной работы без сессий и IPC.
+    // Audit 2026-12-10, stage 6: standalone Windows is not supported —
+    // an honest error instead of pretending to work without sessions and IPC.
     #[cfg(not(target_os = "linux"))]
     anyhow::bail!(
         "flystationd автономно поддерживается только на Linux (Windows — Фаза 9: ViGEm/HidHide/named pipes)"
@@ -47,8 +47,8 @@ fn main() -> anyhow::Result<()> {
 fn run_daemon() -> anyhow::Result<()> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "flystationd starting");
 
-    // Retention бэкапов конфигов при старте (аудит 2026-12-13, P2-4);
-    // бэкап активного журнала защищён внутри prune_backups.
+    // Config backup retention at startup (audit 2026-12-13, P2-4);
+    // the active journal's backup is protected inside prune_backups.
     device_op::prune_default_backups();
 
     let _instance = flystation_ipc::SingleInstance::acquire()?;
@@ -63,8 +63,8 @@ fn run_daemon() -> anyhow::Result<()> {
         })?;
     }
 
-    // udev-hotplug поверх polling: события видны сразу и пишутся в лог;
-    // если монитор недоступен — демон продолжает работать на опросе.
+    // udev hotplug on top of polling: events are visible immediately and logged;
+    // if the monitor is unavailable the daemon keeps working on polling.
     #[cfg(target_os = "linux")]
     let mut hotplug = match platform::linux::UdevHotplug::new() {
         Ok(m) => Some(m),
@@ -110,16 +110,16 @@ fn run_daemon() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Путь к vendor-интерфейсу первого Flydigi V1: выбор по usage page
-/// 0xFFA0 (см. `flydigi_proto::discovery::vendor_device`), а не по номеру
-/// интерфейса.
+/// Path to the vendor interface of the first Flydigi V1: selected by usage
+/// page 0xFFA0 (see `flydigi_proto::discovery::vendor_device`), not by
+/// interface number.
 #[cfg(target_os = "linux")]
 fn find_vendor_path() -> Option<String> {
     let devices = flydigi_proto::discovery::list().ok()?;
     flydigi_proto::discovery::vendor_path(&devices)
 }
 
-/// Путь к hidraw Nintendo Switch Pro Controller (057e:2009).
+/// Path to the Nintendo Switch Pro Controller hidraw (057e:2009).
 #[cfg(target_os = "linux")]
 fn find_switch_path() -> Option<String> {
     let devices = flydigi_proto::discovery::list().ok()?;
@@ -131,8 +131,8 @@ fn find_xinput_path() -> Option<std::path::PathBuf> {
     platform::linux::find_xinput_path()
 }
 
-/// Sony-контроллер (DS4/DualSense/Edge) среди evdev-узлов hid-playstation:
-/// (модель, gamepad-узел, узел Motion Sensors если есть).
+/// Sony controller (DS4/DualSense/Edge) among hid-playstation evdev nodes:
+/// (model, gamepad node, Motion Sensors node if present).
 #[cfg(target_os = "linux")]
 fn find_sony_path() -> Option<(
     flydigi_proto::sony::SonyKind,
@@ -142,8 +142,8 @@ fn find_sony_path() -> Option<(
     platform::linux::find_sony_paths()
 }
 
-/// Достаточно ли изменился аналог для записи нового снимка (deadband):
-/// стики > 256 i16 (~0.8% хода), триггеры > 4. Первый снимок — всегда.
+/// Whether the analog values changed enough to record a new snapshot (deadband):
+/// sticks > 256 i16 (~0.8% of travel), triggers > 4. The first snapshot — always.
 #[cfg(target_os = "linux")]
 fn analog_changed(
     prev: Option<flystation_ipc::AnalogSample>,
@@ -223,8 +223,8 @@ fn run_switch_session(
     result
 }
 
-/// Как бы сессия ни завершилась, IPC не должен показывать устаревшее
-/// «устройство подключено» и отдавать чужие device info / rumble.
+/// However the session ends, IPC must not show a stale "device connected"
+/// or hand out someone else's device info / rumble.
 #[cfg(target_os = "linux")]
 fn clear_session_state(shared_state: &Arc<Mutex<SharedState>>) {
     let lock_result = shared_state.lock();
@@ -260,11 +260,11 @@ fn clear_session_state(shared_state: &Arc<Mutex<SharedState>>) {
         s.device_summary = None;
         s.led_blob = None;
         s.device_blob = None;
-        // Без устройства нет и применённого профиля: UI не должен показывать
-        // «профиль применён» без пада (аудит 2026-12-13, P3-9). При переподключении
-        // pending_profile применится и имя восстановится.
+        // Without a device there is no applied profile either: the UI must not show
+        // "profile applied" without a pad (audit 2026-12-13, P3-9). On reconnect
+        // pending_profile will be applied and the name restored.
         s.active_profile_name = None;
-        // Отключение устройства снимает mute вывода (защита от залипания).
+        // Device disconnect lifts the output mute (protection against getting stuck).
         s.output_mute_until_ms = None;
         s.frames_hz = 0;
         s.latency_p50_us = 0;
@@ -282,8 +282,8 @@ fn run_session_inner(
     let mut hid = platform::linux::HidRaw::open(path)
         .map_err(|e| anyhow::anyhow!("open/grab {path}: {e}"))?;
     let backend = platform::linux::LinuxOutput;
-    // Виртуальный пад создаётся sync_output_pad по output_device
-    // применённого профиля; в родном режиме (native) его нет.
+    // The virtual pad is created by sync_output_pad according to the applied
+    // profile's output_device; in native mode there is none.
     let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
     let mut output_device = String::new();
     let mut output_attempt: Option<Instant> = None;
@@ -302,8 +302,8 @@ fn run_session_inner(
             None
         }
     };
-    // Физическая мышь нужна только для mouse->stick; если её нет или
-    // нет прав на /dev/input/event*, демон продолжает работать без неё.
+    // The physical mouse is only needed for mouse->stick; if it is absent or
+    // there are no permissions for /dev/input/event*, the daemon keeps working without it.
     let mut physical_mouse: Option<Box<dyn PhysicalMouse>> = match backend.create_physical_mouse() {
         Ok(m) => Some(m),
         Err(e) => {
@@ -318,15 +318,15 @@ fn run_session_inner(
     }
     let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
     tracing::info!(profile = %engine.profile().name, "passthrough активен (grab + виртуальный пад)");
-    // Device info для IPC-клиентов: ответ 0xEC поймает основной цикл ниже.
-    // Запрос повторяется, пока ответ не получен: донгл теряет ~15% пакетов,
-    // одного запроса при старте недостаточно (аудит 2026-12-13, P1-1).
+    // Device info for IPC clients: the 0xEC response is caught by the main loop below.
+    // The request is repeated until a response arrives: the dongle loses ~15% of packets,
+    // a single request at startup is not enough (audit 2026-12-13, P1-1).
     hid.write(&flydigi_proto::v1::device_info_request())?;
     let mut info_received = false;
     let mut last_info_request = Instant::now();
-    // VID/PID подключённого устройства — для предупреждения о SDL-ignore
-    // в native-режиме (аудит 2026-12-13, P1-2). None, если discovery не
-    // нашёл устройство по пути (предупреждение просто не выводится).
+    // VID/PID of the connected device — for the SDL-ignore warning
+    // in native mode (audit 2026-12-13, P1-2). None if discovery did not
+    // find the device by path (the warning is simply not emitted).
     let session_ids: Option<(u16, u16)> =
         flydigi_proto::discovery::list().ok().and_then(|devices| {
             devices
@@ -337,20 +337,20 @@ fn run_session_inner(
     let mut sdl_ignore_warned = false;
     let sdl_ignore_env = std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES").unwrap_or_default();
 
-    // Детект зависания потока: vendor-интерфейс стримит безусловно
-    // (~1000 Гц донгл / ~500 Гц провод), поэтому молчание дольше порога —
-    // не норма, а зависший поток или отключение. Сессия завершается,
-    // внешний цикл переоткроет устройство.
+    // Stream stall detection: the vendor interface streams unconditionally
+    // (~1000 Hz dongle / ~500 Hz wired), so silence longer than the threshold
+    // is not normal but a stalled stream or a disconnect. The session ends
+    // and the outer loop reopens the device.
     const STALL_TIMEOUT: Duration = Duration::from_secs(3);
-    // Метрики латентности: report ts (hidraw read) → pad.send выполнен.
-    // Раз в секунду: p50/p95/max, частота, максимальный размер батча.
+    // Latency metrics: report ts (hidraw read) → pad.send completed.
+    // Once per second: p50/p95/max, rate, maximum batch size.
     const METRICS_INTERVAL: Duration = Duration::from_secs(1);
-    // Моторы V1 (Vader 2/2P) авто-останавливаются: активную вибрацию
-    // освежаем каждые 50 мс, как Switch (см. rumble_refresh_due).
+    // V1 motors (Vader 2/2P) auto-stop: active rumble is refreshed
+    // every 50 ms, like Switch (see rumble_refresh_due).
     const RUMBLE_REFRESH: Duration = Duration::from_millis(50);
-    // LiveState для UI собирается с частотой монитора (~30 Гц), а не
-    // каждый кадр: имена кнопок/слой — строковые аллокации, ни к чему
-    // делать их на 1000 Гц (аудит P2).
+    // LiveState for the UI is built at monitor rate (~30 Hz), not
+    // every frame: button names/layer are string allocations, no need
+    // to do them at 1000 Hz (audit P2).
     const LIVE_INTERVAL: Duration = Duration::from_millis(33);
     let mut metrics = platform::linux::LatencyMetrics::new();
     let mut last_input = Instant::now();
@@ -358,52 +358,52 @@ fn run_session_inner(
     let mut last_live: Option<Instant> = None;
     let mut last_frame: Option<Instant> = None;
     let mut ipc_rumble_until: Option<Instant> = None;
-    // Хост-опрос (SetPollingRate): целевая частота обработки потока.
-    // 0 — авто: каждый репорт как раньше. Иначе цикл пейсится сном
-    // до периода и дренирует очередь, обрабатывая только последний
-    // входной репорт периода (промежуточные — в журнал макросов не
-    // попадают: это осознанный компромисс низкой частоты).
+    // Host polling (SetPollingRate): target rate for processing the stream.
+    // 0 — auto: every report as before. Otherwise the loop is paced by sleeping
+    // until the period and drains the queue, processing only the last
+    // input report of the period (intermediate ones do not make it into
+    // the macro journal: a deliberate trade-off of the low rate).
     let mut poll_rate_hz: u16 = 0;
     let mut poll_last_cfg: Option<Instant> = None;
     let mut next_poll_at: Option<Instant> = None;
-    // Запись макросов: переходы кнопок — в кольцевой буфер IPC;
-    // mute вывода читается из SharedState с частотой live-монитора.
+    // Macro recording: button transitions go into the IPC ring buffer;
+    // output mute is read from SharedState at the live monitor rate.
     let mut prev_buttons = flydigi_proto::state::Buttons::empty();
     let mut muted = false;
     let mut was_muted = false;
-    // Запись аналога (стики/триггеры) во время mute: прореживание по
-    // времени (~50 Гц) и deadband — см. record_macro_input.
+    // Analog recording (sticks/triggers) while muted: time throttling
+    // (~50 Hz) and deadband — see record_macro_input.
     let mut last_analog: Option<Instant> = None;
     let mut prev_analog: Option<flystation_ipc::AnalogSample> = None;
-    // Единый арбитр вибрации: FF/IPC/комбо микшируются, стоп одного
-    // источника не гасит остальные (аудит P1).
+    // Single rumble arbiter: FF/IPC/combo are mixed; stopping one
+    // source does not silence the others (audit P1).
     let mut mixer = platform::RumbleMixer::default();
-    // Освежение rumble V1: последняя отправленная команда (l, r, lt, rt)
-    // и время отправки — для периодической переотправки активной вибрации.
+    // V1 rumble refresh: the last sent command (l, r, lt, rt)
+    // and its send time — for periodically resending active rumble.
     let mut current_rumble: (u8, u8, u8, u8) = (0, 0, 0, 0);
     let mut last_rumble_sent = Instant::now();
-    // Операция с конфигом устройства — пошаговая машина состояний:
-    // ввод продолжает идти между пакетами конфига (аудит P3).
+    // Device-config operation is a step-by-step state machine:
+    // input keeps flowing between config packets (audit P3).
     let mut device_op: Option<device_op::DeviceOpRunner> = None;
-    // Аудит 2026-12-10 (этап 2): незавершённая запись прошлой сессии
-    // (журнал намерения) — сначала аварийный откат к бэкапу, потом очередь.
-    // Аудит 2026-12-13 (P3-2): откат ждёт подтверждения модели ответом
-    // 0xEC — блоб LED/конфига не переносим между моделями V1 (журнал V4P
-    // на Vader 2 давал вечный «откат не подтверждён»). Пока откат ждёт,
-    // очередь конфигов не берётся: новая запись перезаписала бы журнал.
+    // Audit 2026-12-10 (stage 2): an unfinished write from the previous session
+    // (intent journal) — emergency rollback to the backup first, then the queue.
+    // Audit 2026-12-13 (P3-2): the rollback waits for the model confirmed by the
+    // 0xEC response — LED/config blobs are not portable between V1 models (a V4P
+    // journal on a Vader 2 caused an endless "rollback not confirmed"). While the
+    // rollback waits, the config queue is not taken: a new write would overwrite the journal.
     let mut recovery_op: Option<ipc::DeviceConfigOp> = device_op::recovery_op();
     let recovery_model: Option<String> = device_op::recovery_journal_model();
-    // Модель V1: до ответа 0xEC ведём себя как с Vader 4 Pro (прежнее
-    // поведение). Ответ info уточняет карту кнопок, масштабы сенсоров и
-    // доступность записи конфига.
+    // V1 model: until the 0xEC response we behave as with a Vader 4 Pro
+    // (previous behavior). The info response refines the button map, sensor
+    // scales and config-write availability.
     let mut v1_model = flydigi_proto::v1::V1Model::Vader4Pro;
     let mut buf = [0u8; 64];
     while !shutdown.load(Ordering::SeqCst) {
         if let Some(batch) =
             apply_pending_profile(&mut engine, &mut applied_profile_toml, shared_state)
         {
-            // Горячая замена обязана дослать release всего, что держал
-            // старый профиль, иначе клавиши/кнопки залипнут (аудит P1).
+            // A hot swap must send releases for everything the old profile
+            // was holding, otherwise keys/buttons stick (audit P1).
             send_release_batch(&batch, &mut keyboard, &mut mouse, false);
         }
         sync_output_pad(
@@ -413,9 +413,9 @@ fn run_session_inner(
             &engine.profile().output_device,
             &mut output_attempt,
         );
-        // Родной режим: физический геймпад виден играм, захват снят,
-        // а игровой интерфейс возвращён hid-generic помощником
-        // (на ядре 7.x скрытие — udev-отвязка, grab недоступен).
+        // Native mode: the physical gamepad is visible to games, the grab is released,
+        // and the game interface is returned to hid-generic by the helper
+        // (on kernel 7.x hiding is a udev unbind, grab is unavailable).
         hid.set_grabbed(!input_engine::profile::is_native_output(
             &engine.profile().output_device,
         ));
@@ -429,18 +429,18 @@ fn run_session_inner(
                 &mut sdl_ignore_warned,
             );
         }
-        // Повторный запрос device info, пока ответ не получен: при
-        // прореженном опросе ответ мог прийти в одном батче с input
-        // и потеряться, либо сам запрос мог пропасть (P1-1).
+        // Re-request device info until a response arrives: with throttled polling
+        // the response could have come in the same batch as input and been lost,
+        // or the request itself could have vanished (P1-1).
         if info_retry_due(last_info_request, Instant::now(), info_received) {
             hid.write(&flydigi_proto::v1::device_info_request())?;
             last_info_request = Instant::now();
         }
-        // Берём queued-операцию конфига из IPC: один владелец hidraw —
-        // сессия; второй процесс в устройство не пишет.
+        // Take the queued config operation from IPC: the session is the single
+        // hidraw owner; no second process writes to the device.
         if device_op.is_none() && recovery_op.is_none() {
             let queued = shared_state.lock().ok().and_then(|mut s| {
-                // TTL: протухшую в очереди операцию не выполняем (этап 2).
+                // TTL: do not run an operation that went stale in the queue (stage 2).
                 ipc::expire_pending_device_op(&mut s, Instant::now());
                 if s.device_op_busy {
                     return None;
@@ -462,9 +462,9 @@ fn run_session_inner(
                 device_op = Some(runner);
             }
         }
-        // Пейсинг хост-опроса: раз в 100 мс перечитываем целевую
-        // частоту из SharedState; при заданной частоте спим до
-        // следующего периода, чтобы не крутить горячий цикл впустую.
+        // Host polling pacing: re-read the target rate from SharedState
+        // every 100 ms; with a set rate, sleep until the next period
+        // so the hot loop does not spin idly.
         if poll_last_cfg
             .map(|t| t.elapsed() >= Duration::from_millis(100))
             .unwrap_or(true)
@@ -496,10 +496,10 @@ fn run_session_inner(
             }
             next_poll_at = Some(iter_start + poll_interval);
         }
-        // Чтение: в авто — один репорт (как раньше); при прореживании
-        // — дренируем очередь периода и берём только последний
-        // входной репорт (+ info-ответ). Пакеты конфига/ACK идут
-        // раннеру все, без пропусков.
+        // Reading: in auto — one report (as before); when throttled —
+        // drain the period's queue and take only the last input report
+        // (+ the info response). All config/ACK packets go to the runner,
+        // none skipped.
         let mut pending_state: Option<flydigi_proto::state::DeviceState> = None;
         let mut info_report: Option<([u8; 64], usize)> = None;
         let mut got_any = false;
@@ -548,8 +548,8 @@ fn run_session_inner(
                         }
                     }
                 }
-                // Дробный dt по Instant между кадрами — без квантования
-                // в целые мс на 1000 Гц (аудит P3).
+                // Fractional dt from Instant between frames — no quantization
+                // to whole ms at 1000 Hz (audit P3).
                 let dt_ms = last_frame
                     .map(|t| t.elapsed().as_secs_f32() * 1000.0)
                     .unwrap_or(16.0);
@@ -575,9 +575,9 @@ fn run_session_inner(
                     );
                 }
                 if muted && !was_muted {
-                    // Начало mute (запись макроса): отпускаем всё зажатое
-                    // и обнуляем пад, чтобы кнопки/клавиши не залипли
-                    // заглушёнными на время записи.
+                    // Mute start (macro recording): release everything held
+                    // and zero the pad so buttons/keys do not stay stuck
+                    // muted for the duration of the recording.
                     let batch = engine.release_held();
                     if let Some(kb) = keyboard.as_mut() {
                         for ev in &batch.key_events {
@@ -597,8 +597,8 @@ fn run_session_inner(
                 if let Some(slot) = out.slot_request {
                     handle_slot_request(shared_state, slot);
                 }
-                // Mute глушит только вывод движка: ввод, буфер событий
-                // и live-монитор продолжают работать.
+                // Mute silences only the engine's output: input, the event buffer
+                // and the live monitor keep working.
                 if !muted {
                     if let Some(pad) = pad.as_mut() {
                         pad.send(&out.pad)?;
@@ -636,14 +636,14 @@ fn run_session_inner(
                 }
                 metrics.observe(last_input.elapsed());
             }
-            // Info-ответ обрабатывается НЕЗАВИСИМО от input-репорта того же
-            // батча: при прореженном опросе они почти всегда приходят вместе,
-            // и прежний else if терял info навсегда — модель не определялась
-            // (аудит 2026-12-13, P1-1).
+            // The info response is processed INDEPENDENTLY of an input report in the same
+            // batch: with throttled polling they almost always arrive together,
+            // and the old else if lost the info forever — the model was never identified
+            // (audit 2026-12-13, P1-1).
             if let Some((info_buf, info_len)) = info_report {
                 apply_info_response(&info_buf[..info_len], &mut v1_model, shared_state);
                 info_received = true;
-                // Модель подтверждена — решаем судьбу recovery-отката (P3-2).
+                // Model confirmed — decide the fate of the recovery rollback (P3-2).
                 if let Some(op) = recovery_op.take() {
                     let mismatch = recovery_model
                         .as_deref()
@@ -670,7 +670,7 @@ fn run_session_inner(
         } else if !got_any && last_input.elapsed() > STALL_TIMEOUT {
             anyhow::bail!("поток ввода завис: нет входных репортов дольше {STALL_TIMEOUT:?}");
         }
-        // Шаг операции с конфигом: отправка пакетов/проверка дедлайнов.
+        // Config operation step: sending packets/checking deadlines.
         if let Some(runner) = device_op.as_mut() {
             if let Some(result) = runner.tick(&mut hid, Instant::now()) {
                 let is_led = runner.is_led();
@@ -705,12 +705,12 @@ fn run_session_inner(
                         }
                     }
                 }
-                // Retention бэкапов после завершения операции (P2-4):
-                // при успехе журнал очищен, при неудаче его бэкап защищён.
+                // Backup retention after the operation finishes (P2-4):
+                // on success the journal is cleared, on failure its backup is protected.
                 device_op::prune_default_backups();
             }
         }
-        // IPC-rumble от CLI/UI: общий помощник для всех трёх сессий.
+        // IPC rumble from CLI/UI: a shared helper for all three sessions.
         poll_ipc_rumble(shared_state, &mut mixer, &mut ipc_rumble_until);
         if let Some(cmd) = pad
             .as_mut()
@@ -722,8 +722,8 @@ fn run_session_inner(
         mixer.set_level(engine.profile().rumble_level);
         let rumble_now = Instant::now();
         if let Some(cmd) = mixer.poll(rumble_now) {
-            // У Apex 4 / Vader 3 Pro моторов триггеров нет: байты LT/RT
-            // V1-команды для них не отправляем (нули вместо значений).
+            // Apex 4 / Vader 3 Pro have no trigger motors: we do not send the LT/RT
+            // bytes of the V1 command for them (zeros instead of values).
             let (lt, rt) = if v1_model.has_trigger_rumble() {
                 (
                     (cmd.left_trigger >> 8) as u8,
@@ -745,9 +745,9 @@ fn run_session_inner(
             hid.write(&flydigi_proto::v1::rumble_packet(l, r, lt, rt))?;
             last_rumble_sent = rumble_now;
         } else if rumble_refresh_due(current_rumble, last_rumble_sent, rumble_now, RUMBLE_REFRESH) {
-            // Моторы Vader 2/2P авто-останавливаются: пока вибрация активна,
-            // освежаем команду каждые RUMBLE_REFRESH, иначе она обрывается
-            // коротким импульсом при любой силе/длительности (железо 2026-12-15).
+            // Vader 2/2P motors auto-stop: while rumble is active we refresh
+            // the command every RUMBLE_REFRESH, otherwise it cuts off as a short
+            // pulse at any strength/duration (hardware 2026-12-15).
             let (l, r, lt, rt) = current_rumble;
             hid.write(&flydigi_proto::v1::rumble_packet(l, r, lt, rt))?;
             last_rumble_sent = rumble_now;
@@ -760,10 +760,10 @@ fn run_session_inner(
     Ok(())
 }
 
-/// Ожидание ответа Switch Pro: репорт `report_id`, для subcommand —
-/// с эхом команды в байте 14. Входные репорты на время инициализации
-/// пропускаются; отсутствие ответа — не фатально, сессия всё равно
-/// попробует читать стандартный поток.
+/// Waiting for a Switch Pro reply: a `report_id` report, for a subcommand —
+/// with the command echoed in byte 14. Input reports during initialization
+/// are skipped; a missing reply is not fatal, the session will still
+/// try to read the standard stream.
 #[cfg(target_os = "linux")]
 fn switch_wait_for_reply(
     hid: &mut platform::linux::HidRaw,
@@ -787,8 +787,8 @@ fn switch_wait_for_reply(
     None
 }
 
-/// Чтение калибровки стика из SPI. Пользовательская калибровка
-/// начинается с магии B2 A1, за ней — те же 9 байт, что в заводской.
+/// Reading stick calibration from SPI. User calibration starts
+/// with the magic B2 A1, followed by the same 9 bytes as the factory one.
 #[cfg(target_os = "linux")]
 fn switch_read_calibration(
     hid: &mut platform::linux::HidRaw,
@@ -830,11 +830,11 @@ fn switch_read_calibration(
     }
 }
 
-/// Инициализация Switch Pro: USB-handshake/baud/no-timeout (на
-/// Bluetooth пропускается — там нет ответа 0x81), вибрация и IMU
-/// включены, светодиод игрока, калибровки стиков из
-/// SPI (пользовательская поверх заводской), режим репортов 0x30 —
-/// последним. Возвращает калибровки и следующий счётчик пакетов.
+/// Switch Pro initialization: USB handshake/baud/no-timeout (skipped
+/// on Bluetooth — there is no 0x81 reply there), vibration and IMU
+/// enabled, player LED, stick calibrations from
+/// SPI (user over factory), report mode 0x30 —
+/// last. Returns the calibrations and the next packet counter.
 #[cfg(target_os = "linux")]
 fn switch_init(
     hid: &mut platform::linux::HidRaw,
@@ -850,8 +850,8 @@ fn switch_init(
         let replied = hid.write(&command).is_ok()
             && switch_wait_for_reply(hid, switch::REPORT_USB_REPLY, None).is_some();
         if i == 0 && !replied {
-            // Нет ответа 0x81 на handshake — это Bluetooth: USB-команды
-            // там не поддерживаются, остальные шаги пропускаем.
+            // No 0x81 reply to the handshake — this is Bluetooth: USB commands
+            // are not supported there, skip the remaining steps.
             break;
         }
     }
@@ -923,12 +923,12 @@ fn run_switch_session_inner(
     use flydigi_proto::switch;
     let mut hid = platform::linux::HidRaw::open(path)
         .map_err(|e| anyhow::anyhow!("open/grab {path}: {e}"))?;
-    // Скрываем физический evdev от hid-nintendo на всю сессию, иначе
-    // игры увидят ввод и напрямую, и через виртуальный пад.
+    // Hide the physical hid-nintendo evdev for the whole session, otherwise
+    // games would see input both directly and through the virtual pad.
     let mut switch_evdev_grab = platform::linux::grab_switch_evdev();
     let backend = platform::linux::LinuxOutput;
-    // Виртуальный пад создаётся sync_output_pad по output_device
-    // применённого профиля; в родном режиме (native) его нет.
+    // The virtual pad is created by sync_output_pad according to the applied
+    // profile's output_device; in native mode there is none.
     let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
     let mut output_device = String::new();
     let mut output_attempt: Option<Instant> = None;
@@ -1002,14 +1002,14 @@ fn run_switch_session_inner(
             &engine.profile().output_device,
             &mut output_attempt,
         );
-        // Родной режим: физический геймпад виден играм, захваты сняты.
+        // Native mode: the physical gamepad is visible to games, grabs released.
         let native = input_engine::profile::is_native_output(&engine.profile().output_device);
         hid.set_grabbed(!native);
         if let Some(grab) = switch_evdev_grab.as_mut() {
             grab.set_grabbed(!native);
         }
-        // Снятие grab не помогает, если SDL игнорирует устройство через
-        // окружение (аудит 2026-12-13, P1-2).
+        // Releasing the grab does not help if SDL ignores the device via
+        // the environment (audit 2026-12-13, P1-2).
         hid_visibility::warn_if_native_sdl_ignored(
             flydigi_proto::switch::SWITCH_PRO_VID,
             flydigi_proto::switch::SWITCH_PRO_PID,
@@ -1113,8 +1113,8 @@ fn run_switch_session_inner(
                         }
                     }
                 }
-                // Единая точка метрик со всеми сессиями: read→send
-                // (аудит 2026-12-13, P2-5; раньше здесь было engine→send).
+                // Single metrics point across all sessions: read→send
+                // (audit 2026-12-13, P2-5; this used to be engine→send).
                 metrics.observe(last_input.elapsed());
             }
         } else if last_input.elapsed() > STALL_TIMEOUT {
@@ -1169,8 +1169,8 @@ fn run_evdev_session_inner<P: platform::linux::EvdevGamepad>(
     shared_state: &Arc<Mutex<SharedState>>,
 ) -> anyhow::Result<()> {
     let backend = platform::linux::LinuxOutput;
-    // Виртуальный пад создаётся sync_output_pad по output_device
-    // применённого профиля; в родном режиме (native) его нет.
+    // The virtual pad is created by sync_output_pad according to the applied
+    // profile's output_device; in native mode there is none.
     let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
     let mut output_device = String::new();
     let mut output_attempt: Option<Instant> = None;
@@ -1218,8 +1218,8 @@ fn run_evdev_session_inner<P: platform::linux::EvdevGamepad>(
     let mut last_frame: Option<Instant> = None;
     let mut last_device_check = Instant::now();
     let mut ipc_rumble_until: Option<Instant> = None;
-    // Хост-опрос (SetPollingRate): при заданной частоте цикл пейсится
-    // сном до периода, evdev дренируется poll_timeout(0) в состояние.
+    // Host polling (SetPollingRate): with a set rate the loop is paced
+    // by sleeping until the period, evdev is drained into state with poll_timeout(0).
     let mut poll_rate_hz: u16 = 0;
     let mut poll_last_cfg: Option<Instant> = None;
     let mut next_poll_at: Option<Instant> = None;
@@ -1242,13 +1242,13 @@ fn run_evdev_session_inner<P: platform::linux::EvdevGamepad>(
             &engine.profile().output_device,
             &mut output_attempt,
         );
-        // Родной режим: физический геймпад виден играм, захват снят.
+        // Native mode: the physical gamepad is visible to games, the grab is released.
         pad_in.set_evdev_grabbed(!input_engine::profile::is_native_output(
             &engine.profile().output_device,
         ));
         reject_pending_device_op(shared_state, label);
-        // Пейсинг хост-опроса (как в V1-сессии): частота из SharedState
-        // раз в 100 мс, сон до следующего периода при заданной частоте.
+        // Host polling pacing (as in the V1 session): rate from SharedState
+        // every 100 ms, sleep until the next period with a set rate.
         if poll_last_cfg
             .map(|t| t.elapsed() >= Duration::from_millis(100))
             .unwrap_or(true)
@@ -1285,10 +1285,10 @@ fn run_evdev_session_inner<P: platform::linux::EvdevGamepad>(
             if !path.exists() {
                 anyhow::bail!("{label}-устройство отключено");
             }
-            // evdev — event-driven: в простое событий нет, поэтому
-            // stall-таймаут на молчание здесь неприменим. Живость
-            // проверяем ioctl-пробником; при ENODEV сессия завершается
-            // и внешний цикл переоткроет устройство.
+            // evdev is event-driven: there are no events when idle, so a
+            // silence-based stall timeout does not apply here. Liveness is
+            // checked with an ioctl probe; on ENODEV the session ends
+            // and the outer loop reopens the device.
             if let Err(e) = pad_in.check_evdev_alive() {
                 anyhow::bail!("{label}-устройство недоступно: {e}");
             }
@@ -1618,8 +1618,8 @@ fn poll_ipc_rumble(
             *ipc_rumble_until = None;
         }
     }
-    // Превью паттерна вибрации: плеер крутится до «Стоп» (looped) или
-    // завершения; события Rumble → combo-слот микшера (как комбо движка).
+    // Rumble pattern preview: the player runs until "Stop" (looped) or
+    // completion; Rumble events → the mixer's combo slot (like engine combos).
     let now_ms = now_wall_ms();
     let preview_events = match shared_state.lock() {
         Ok(mut s) => match s.rumble_preview.as_mut() {
@@ -1677,12 +1677,12 @@ fn publish_metrics(
     }
 }
 
-/// Привести виртуальный пад к стандарту выхода применённого профиля.
-/// Родной режим (native): виртуального пада нет, физический геймпад
-/// остаётся виден играм в своём исходном стандарте, профиль добавляет
-/// только клавиатуру/мышь. Ошибка создания виртуального пада (например,
-/// нет доступа к /dev/uhid) не роняет сессию: остаёмся на текущем
-/// выходе и повторяем попытку не чаще раза в 5 секунд.
+/// Bring the virtual pad in line with the applied profile's output standard.
+/// Native mode: there is no virtual pad, the physical gamepad stays
+/// visible to games in its original standard, the profile only adds
+/// keyboard/mouse. A virtual pad creation error (e.g. no access to
+/// /dev/uhid) does not crash the session: we stay on the current
+/// output and retry no more often than once every 5 seconds.
 #[cfg(target_os = "linux")]
 fn sync_output_pad(
     backend: &platform::linux::LinuxOutput,
@@ -1775,8 +1775,8 @@ fn apply_pending_profile(
     applied_toml: &mut Option<String>,
     shared_state: &Arc<Mutex<SharedState>>,
 ) -> Option<input_engine::engine::ReleaseBatch> {
-    // Клонируем TOML только когда он реально сменился: в установившемся
-    // режиме кадр не делает аллокаций (аудит P2).
+    // Clone the TOML only when it actually changed: in steady state
+    // a frame makes no allocations (audit P2).
     let (pending, kind) = {
         let s = shared_state.lock().ok()?;
         if s.pending_profile.as_ref().map(|p| p.toml.as_str()) == applied_toml.as_deref() {
@@ -1799,31 +1799,31 @@ fn apply_pending_profile(
         }
         _ => {
             tracing::warn!(profile = %pending.name, "pending-профиль отклонён при горячей замене");
-            // Помечаем обработанным, чтобы не логировать отказ каждый кадр.
+            // Mark as handled so the rejection is not logged every frame.
             *applied_toml = Some(pending.toml);
             None
         }
     }
 }
 
-/// Интервал повторного запроса device info, пока ответ не получен.
+/// Interval for re-requesting device info until a response arrives.
 #[cfg(target_os = "linux")]
 const INFO_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Пора ли повторить запрос device info. Чистая функция — тестируется
-/// без устройства (аудит 2026-12-13, P1-1).
+/// Whether it is time to repeat the device info request. A pure function —
+/// testable without a device (audit 2026-12-13, P1-1).
 #[cfg(target_os = "linux")]
 fn info_retry_due(last_request: Instant, now: Instant, received: bool) -> bool {
     !received && now.duration_since(last_request) >= INFO_RETRY_INTERVAL
 }
 
-/// Пора ли освежить активную вибрацию V1. Моторы Vader 2/2 Pro
-/// авто-останавливаются: ненулевую команду нужно переотправлять не реже
-/// интервала, иначе вибрация обрывается коротким импульсом при любой
-/// силе/длительности. Подтверждено на железе 2026-12-15: одиночный пакет
-/// 0x0F даёт короткий слабый импульс, освежение ~50 мс — непрерывную
-/// сильную вибрацию (формат 6/12 байт не важен). V4P устойчив и без
-/// освежения — повторная отправка того же значения ему не вредит.
+/// Whether it is time to refresh active V1 rumble. Vader 2/2 Pro motors
+/// auto-stop: a non-zero command must be resent at least every interval,
+/// otherwise the rumble cuts off as a short pulse at any strength/duration.
+/// Confirmed on hardware 2026-12-15: a single 0x0F packet gives a short weak
+/// pulse, refreshing every ~50 ms gives continuous strong rumble (the 6/12-byte
+/// format does not matter). V4P is stable without refresh — resending the same
+/// value does it no harm.
 #[cfg(target_os = "linux")]
 fn rumble_refresh_due(
     current: (u8, u8, u8, u8),
@@ -1834,9 +1834,9 @@ fn rumble_refresh_due(
     current != (0, 0, 0, 0) && now.saturating_duration_since(last_sent) >= interval
 }
 
-/// Применить ответ device info: уточнить модель V1 и опубликовать
-/// DeviceInfo для IPC-клиентов. Вызывается независимо от наличия
-/// input-репорта в том же батче (аудит 2026-12-13, P1-1).
+/// Apply a device info response: refine the V1 model and publish
+/// DeviceInfo for IPC clients. Called regardless of whether an
+/// input report is present in the same batch (audit 2026-12-13, P1-1).
 #[cfg(target_os = "linux")]
 fn apply_info_response(
     info: &[u8],
@@ -1870,8 +1870,8 @@ fn apply_info_response(
 mod tests {
     use super::*;
 
-    /// Превью паттерна: плеер в SharedState питает микшер через
-    /// poll_ipc_rumble; очистка плеера («Стоп») прекращает новые импульсы.
+    /// Pattern preview: the player in SharedState feeds the mixer via
+    /// poll_ipc_rumble; clearing the player ("Stop") stops new pulses.
     #[test]
     fn rumble_preview_player_feeds_mixer() {
         use input_engine::combos::ComboPlayer;
@@ -1897,20 +1897,20 @@ mod tests {
         let cmd = mixer.poll(Instant::now()).expect("превью даёт вибрацию");
         assert_eq!(cmd.left, 200 << 8);
         assert_eq!(cmd.right, 200 << 8);
-        // «Стоп»: плеер удалён — новых импульсов не будет.
+        // "Stop": the player is removed — there will be no new pulses.
         shared.lock().unwrap().rumble_preview = None;
         assert!(shared.lock().unwrap().rumble_preview.is_none());
     }
 
-    /// Регрессия (2026-12-15): моторы Vader 2/2P авто-останавливаются —
-    /// активную вибрацию нужно освежать, иначе короткий слабый импульс при
-    /// любой силе/длительности. Предикат: активна и прошёл интервал.
+    /// Regression (2026-12-15): Vader 2/2P motors auto-stop —
+    /// active rumble must be refreshed, otherwise a short weak pulse at
+    /// any strength/duration. Predicate: active and the interval has elapsed.
     #[test]
     fn v1_rumble_refresh_sustains_active_only() {
         let t0 = Instant::now();
         let interval = Duration::from_millis(50);
         let active = (200u8, 120u8, 0u8, 0u8);
-        // Сразу после отправки и до интервала — не освежаем.
+        // Right after sending and before the interval — no refresh.
         assert!(!rumble_refresh_due(active, t0, t0, interval));
         assert!(!rumble_refresh_due(
             active,
@@ -1918,7 +1918,7 @@ mod tests {
             t0 + Duration::from_millis(49),
             interval
         ));
-        // Интервал прошёл — освежаем (и при большем промежутке).
+        // Interval elapsed — refresh (also for larger gaps).
         assert!(rumble_refresh_due(
             active,
             t0,
@@ -1931,7 +1931,7 @@ mod tests {
             t0 + Duration::from_millis(200),
             interval
         ));
-        // Стоп-команда не освежается никогда.
+        // A stop command is never refreshed.
         assert!(!rumble_refresh_due(
             (0, 0, 0, 0),
             t0,
@@ -1940,9 +1940,9 @@ mod tests {
         ));
     }
 
-    /// Батч прореженного чтения: input-репорт и info-ответ приходят вместе.
-    /// Классификация выбирает оба, а применение info не зависит от input
-    /// (регрессия P1-1: прежний else if терял info навсегда).
+    /// Throttled-read batch: an input report and an info response arrive together.
+    /// Classification picks both, and applying info does not depend on input
+    /// (regression P1-1: the old else if lost the info forever).
     #[test]
     fn info_response_applied_alongside_input_report() {
         let mut input = [0u8; 32];
@@ -1952,7 +1952,7 @@ mod tests {
         info[0] = 0x04;
         info[3] = 22; // Vader 2 Pro
         info[15] = 0xEC;
-        // Оба репорта классифицируются в одном батче независимо.
+        // Both reports are classified independently within one batch.
         assert!(flydigi_proto::v1::parse_input_model(
             &input,
             flydigi_proto::v1::V1Model::Vader4Pro
@@ -1976,12 +1976,12 @@ mod tests {
         assert!(!info_retry_due(t0, t0, false));
         assert!(!info_retry_due(t0, t0 + Duration::from_millis(1999), false));
         assert!(info_retry_due(t0, t0 + Duration::from_secs(2), false));
-        // Полученный ответ больше не перезапрашиваем.
+        // Once a response is received we stop re-requesting.
         assert!(!info_retry_due(t0, t0 + Duration::from_secs(10), true));
     }
 
-    /// Аудит 2026-12-13 (P3-9): без устройства UI не должен показывать
-    /// «профиль применён» — имя активного профиля очищается при отключении.
+    /// Audit 2026-12-13 (P3-9): without a device the UI must not show
+    /// "profile applied" — the active profile name is cleared on disconnect.
     #[test]
     fn disconnect_clears_active_profile_name() {
         let shared = Arc::new(Mutex::new(ipc::SharedState::default()));
