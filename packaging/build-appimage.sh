@@ -38,12 +38,19 @@ install -m644 packaging/flystation-128.png "$APPDIR/usr/share/icons/hicolor/128x
 install -m644 packaging/flystation.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/flystation.svg"
 cp packaging/flystation-256.png "$APPDIR/.DirIcon"
 install -m755 packaging/AppRun "$APPDIR/AppRun"
+# appimagetool also expects the desktop file and a root-level icon named after
+# the Icon= key (flystation.png) at the AppDir root.
+cp "$APPDIR/usr/share/applications/flystation.desktop" "$APPDIR/flystation.desktop"
+cp packaging/flystation-256.png "$APPDIR/flystation.png"
 
 echo "==> bundling non-core shared libraries"
 # Daemon links libudev; bundle it (and libcap, its dependency) so the AppImage
 # runs on hosts without systemd-libs dev packages. Core glibc stays on the host.
+# Read the ldconfig cache once; awk scans it fully (no early exit, which would
+# SIGPIPE under `set -o pipefail`).
+ldcache="$(ldconfig -p 2>/dev/null || true)"
 for lib in libudev.so.1 libcap.so.2; do
-  p="$(ldconfig -p 2>/dev/null | grep -m1 "$lib" | awk '{print $NF}')"
+  p="$(printf '%s\n' "$ldcache" | awk -v l="$lib" '$1 == l && !found {print $NF; found=1}')"
   if [ -n "$p" ] && [ -f "$p" ]; then
     cp -L "$p" "$APPDIR/usr/lib/"
     echo "    bundled $lib"
