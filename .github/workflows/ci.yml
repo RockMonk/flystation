@@ -51,6 +51,33 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      # W0 smoke: the UI constructs its state and renders one view frame
+      # headlessly (no window/GPU) — catches OS-specific wiring breakage.
+      - name: GUI smoke (mock backend)
+        env:
+          FLYSTATION_UI_MOCK: "1"
+        run: cargo run -p flystation-ui -- --smoke
+
+  # ViGEmClient.dll for the Windows virtual-pad backend (W2). The SDK is
+  # MIT-licensed source-only (nefarius/ViGEmClient, archived/EOL — pinned
+  # tag); the official ViGEmBus installer does NOT ship the client DLL, so
+  # we build it ourselves and publish it as a release/artifact asset.
+  vigem-client:
+    runs-on: windows-latest
+    steps:
+      - name: Build ViGEmClient.dll (pinned v1.16.18.0)
+        run: |
+          git clone --depth 1 --branch v1.16.18.0 https://github.com/nefarius/ViGEmClient vigem-src
+          cmake -S vigem-src -B vigem-build -A x64 -DViGEmClient_DLL=ON
+          cmake --build vigem-build --config Release --target ViGEmClientShared
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item vigem-build/Release/ViGEmClient.dll dist/
+          Copy-Item vigem-src/LICENSE dist/ViGEmClient-LICENSE.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ViGEmClient-x64
+          path: dist/
+
   audit:
     runs-on: ubuntu-latest
     steps:

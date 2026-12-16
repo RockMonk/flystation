@@ -29,16 +29,21 @@ daemon entry path", not a rewrite. The owner has a Windows 11 PC for live testin
 - A Flydigi pad in **DInput mode** (2.4G dongle `04b4:2412`) — the V1 protocol path
   that is hardware-verified on Linux. XInput mode already works natively on Windows.
 
-### Suggested milestones
-1. **W0 — build & GUI smoke test**: confirm `cargo build --workspace` and the iced
-   GUI run on Windows 11 (mock backend `FLYSTATION_UI_MOCK=1`). No hardware yet.
-2. **W1 — read the pad**: Windows HID session in the daemon for the Flydigi vendor
-   interface; reuse `flydigi-proto` parsing; live input tester shows buttons/sticks.
-3. **W2 — virtual output**: ViGEmBus Xbox 360 pad + SendInput keyboard/mouse behind
-   the PAL traits; remapping works end-to-end in a game.
-4. **W3 — rumble & FF**: ViGEmBus rumble feedback → physical pad; FF passthrough.
+### Milestones (W0–W2 done 2026-12-16, awaiting live verification)
+1. **W0 — build & GUI smoke test — DONE (code)**: the workspace builds for
+   `x86_64-pc-windows-msvc`; headless GUI smoke `--smoke` (mock `FLYSTATION_UI_MOCK=1`);
+   CI runs tests/clippy/smoke on windows-latest. Script: `packaging/windows/smoke-test.ps1`.
+2. **W1 — read the pad — DONE (code)**: the Windows daemon session reads the Flydigi
+   vendor interface via hidapi (`windows-native`, pure Rust); `flydigi-proto` parsing reused;
+   the live tester/monitor work over named-pipe IPC.
+3. **W2 — virtual output — DONE (code)**: ViGEmBus Xbox 360 pad (ViGEmClient.dll,
+   runtime-loaded) + SendInput keyboard/mouse behind the PAL traits; end-to-end remapping.
+   Details: [WINDOWS.en.md](./WINDOWS.en.md).
+4. **W3 — rumble & FF**: the base path already works (ViGEm notifications → mixer → V1 0x0F
+   refreshed every 50 ms); hardware polish/verification remains.
 5. **W4 — hide physical pad**: HidHide integration (native vs virtual modes).
-6. **W5 — hotplug + IPC**: WM_DEVICECHANGE, named-pipe IPC, GUI auto-starts daemon.
+6. **W5 — hotplug + IPC**: named-pipe IPC and daemon auto-launch from the UI are already
+   done (in W1); WM_DEVICECHANGE instead of polling remains.
 7. **W6 — packaging**: installer bundling ViGEmBus/HidHide prerequisites; Windows
    CI runtime tests.
 
@@ -76,9 +81,10 @@ Linux for unverified models).
 
 ## Suggested order
 
-1. Finish the current re-release (v0.1.1-alpha) — done in this cycle.
-2. **Start Windows W0–W2** (build/GUI smoke test → read pad → virtual output) since
-   the owner has a Windows 11 test PC; this is the highest-value next frontier.
+1. Finish the current re-release (v0.1.1-alpha) — done.
+2. **Windows W0–W2 — code ready (2026-12-16)**: build/GUI smoke, pad reading, ViGEmBus+SendInput
+   virtual output. Next — **live verification on Windows 11** by the owner
+   (`packaging/windows/smoke-test.ps1` + the checklist in [WINDOWS.en.md](./WINDOWS.en.md)).
 3. In parallel, close the small Linux polish items (trigger rumble on V2, LED, gyro
    calibration) and live-verify the rumble-pattern UI.
-4. Windows W3–W6 (rumble, HidHide, hotplug/IPC, installer).
+4. Windows W3–W6 (rumble polish, HidHide, WM_DEVICECHANGE, installer).

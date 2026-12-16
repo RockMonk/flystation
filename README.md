@@ -172,6 +172,7 @@ originals); the README itself is English-first with a [Russian version](./README
 - [`docs/UI_CONCEPT.en.md`](./docs/UI_CONCEPT.en.md), [`docs/UI_REDESIGN_MAP.en.md`](./docs/UI_REDESIGN_MAP.en.md) — GUI design
 - [`docs/RUMBLE_PATTERNS_PLAN.en.md`](./docs/RUMBLE_PATTERNS_PLAN.en.md) — rumble patterns design
 - [`docs/NEXT_STEPS.en.md`](./docs/NEXT_STEPS.en.md) — next steps & Windows port feasibility
+- [`docs/WINDOWS.en.md`](./docs/WINDOWS.en.md) — Windows port (W0–W2): setup, run, live-test checklist
 - [`RESEARCH.en.md`](./RESEARCH.en.md), [`PLAN.en.md`](./PLAN.en.md) — research & roadmap
 - [`AUDIT-2026-12-10.en.md`](./AUDIT-2026-12-10.en.md), [`AUDIT-2026-12-13.en.md`](./AUDIT-2026-12-13.en.md) — full audits
 - [`FIXES.txt`](./FIXES.txt) — changelog of every fix (Russian)

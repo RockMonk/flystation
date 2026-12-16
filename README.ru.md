@@ -167,6 +167,8 @@ CI: GitHub Actions, матрица **ubuntu + windows** (fmt/clippy/test) плю
 - [`docs/PROFILES.md`](./docs/PROFILES.md) — справочник TOML-профилей
 - [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md) — двойной ввод, native, права
 - [`docs/DEVICE_SUPPORT_RESEARCH.md`](./docs/DEVICE_SUPPORT_RESEARCH.md) — исследование протоколов
+- [`docs/WINDOWS.md`](./docs/WINDOWS.md) — Windows-порт (W0–W2): установка, запуск, чеклист живой проверки
+- [`docs/NEXT_STEPS.md`](./docs/NEXT_STEPS.md) — план развития и оценка Windows-порта
 - [`RESEARCH.md`](./RESEARCH.md), [`PLAN.md`](./PLAN.md) — исходное исследование и roadmap
 - [`FIXES.txt`](./FIXES.txt) — журнал всех исправлений
 - [`AUDIT-2026-12-13.md`](./AUDIT-2026-12-13.md) — последний полный аудит

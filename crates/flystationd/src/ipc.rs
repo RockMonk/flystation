@@ -1,16 +1,31 @@
-//! Daemon IPC server: Unix socket, one request — one response (NDJSON).
+//! Daemon IPC server: one request — one response (NDJSON). Transport: Unix
+//! socket on Linux, per-user named pipe on Windows (flystation_ipc::pipe).
 //! Daemon state (connection, metrics, device info, pending rumble)
-//! is kept in SharedState and updated from run_session.
+//! is kept in SharedState and updated from the session loop.
 
 use flystation_ipc::{DaemonStatus, DeviceInfo, InputEvent, MotionSettings, Request, Response};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+type IpcListener = UnixListener;
+#[cfg(unix)]
+type IpcStream = UnixStream;
+
+#[cfg(windows)]
+use flystation_ipc::pipe::{PipeListener, PipeStream};
+#[cfg(windows)]
+type IpcListener = PipeListener;
+#[cfg(windows)]
+type IpcStream = PipeStream;
 
 /// Maximum size of a single IPC request: a profile TOML with a recorded
 /// macro (up to ~4000 steps) fits with room to spare; protection against
@@ -110,8 +125,8 @@ fn events_since(s: &SharedState, since_seq: u64) -> Vec<InputEvent> {
 /// read_line with a size cap and an overall deadline: a line longer than cap
 /// or a message taking longer than deadline is an error, not unbounded buffer
 /// growth / connection holding (slow-loris, audit 2026-12-10).
-fn read_line_capped(
-    reader: &mut BufReader<UnixStream>,
+fn read_line_capped<R: BufRead>(
+    reader: &mut R,
     cap: usize,
     deadline: Instant,
 ) -> std::io::Result<Option<String>> {
@@ -184,7 +199,10 @@ pub struct PendingProfile {
 /// on the same hidraw as input, so there are no two owners of the HID.
 /// Reads/writes take seconds, so the IPC response is immediate, and
 /// the result appears in led_summary/device_summary/device_op_error.
+/// On Windows the whole config path is gated off until hardware
+/// verification, so the payload fields are legitimately unread there.
 #[derive(Debug, Clone)]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub enum DeviceConfigOp {
     ReadLed,
     ReadDevice,
@@ -312,20 +330,35 @@ pub fn expire_pending_device_op(s: &mut SharedState, now: Instant) {
 /// Gate for queuing an operation: the connected device must specifically be
 /// a Flydigi V1 (Switch/XInput sessions do not perform operations).
 fn device_op_gate_error(s: &SharedState) -> Option<String> {
-    if !s.device_connected {
-        return Some("устройство не подключено: операция с конфигом недоступна".to_string());
+    // Windows port safety rule: config/LED blob operations stay disabled on
+    // Windows until verified on real hardware there (same policy as unverified
+    // models on Linux). Reads included: the Windows session has no config
+    // operation runner at all.
+    #[cfg(target_os = "windows")]
+    {
+        let _ = s;
+        Some(
+            "операции с конфигом и LED на Windows отключены до проверки на железе (Фаза 9)"
+                .to_string(),
+        )
     }
-    if s.device_kind != "flydigi-v1" {
-        return Some(format!(
-            "операции с конфигом недоступны для {} (только Flydigi V1)",
-            if s.device_kind.is_empty() {
-                "неизвестного типа устройства"
-            } else {
-                s.device_kind.as_str()
-            }
-        ));
+    #[cfg(not(target_os = "windows"))]
+    {
+        if !s.device_connected {
+            return Some("устройство не подключено: операция с конфигом недоступна".to_string());
+        }
+        if s.device_kind != "flydigi-v1" {
+            return Some(format!(
+                "операции с конфигом недоступны для {} (только Flydigi V1)",
+                if s.device_kind.is_empty() {
+                    "неизвестного типа устройства"
+                } else {
+                    s.device_kind.as_str()
+                }
+            ));
+        }
+        None
     }
-    None
 }
 
 /// V1 model from the last device info response. None — no response yet
@@ -381,7 +414,7 @@ impl Drop for ConnectionGuard {
 }
 
 pub struct IpcServer {
-    listener: UnixListener,
+    listener: IpcListener,
     state: Arc<Mutex<SharedState>>,
     started: Instant,
     active_connections: AtomicUsize,
@@ -389,21 +422,37 @@ pub struct IpcServer {
 
 impl IpcServer {
     pub fn bind(state: Arc<Mutex<SharedState>>) -> anyhow::Result<Self> {
-        let path = flystation_ipc::socket_path();
-        if let Some(parent) = path.parent() {
-            // Runtime directory — owner only (0700), audit 2026-12-10:
-            // with the fallback to temp this is the only barrier before peercred.
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)?;
-        }
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path)?;
-        // Explicit socket mode 0600 instead of relying on umask (audit P1).
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        listener.set_nonblocking(true)?;
-        tracing::info!(socket = %path.display(), "IPC-сервер запущен");
+        #[cfg(unix)]
+        let listener = {
+            let path = flystation_ipc::socket_path();
+            if let Some(parent) = path.parent() {
+                // Runtime directory — owner only (0700), audit 2026-12-10:
+                // with the fallback to temp this is the only barrier before peercred.
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)?;
+            }
+            let _ = std::fs::remove_file(&path);
+            let listener = UnixListener::bind(&path)?;
+            // Explicit socket mode 0600 instead of relying on umask (audit P1).
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            listener.set_nonblocking(true)?;
+            tracing::info!(socket = %path.display(), "IPC-сервер запущен");
+            listener
+        };
+        #[cfg(windows)]
+        let listener = {
+            // The pipe DACL grants access to the current user's SID only
+            // (the analogue of the 0700 dir + 0600 socket); the handler also
+            // verifies the client process token (the analogue of peercred).
+            let listener = PipeListener::bind()?;
+            tracing::info!(
+                pipe = %flystation_ipc::pipe::pipe_name(),
+                "IPC-сервер запущен (named pipe)"
+            );
+            listener
+        };
         Ok(Self {
             listener,
             state,
@@ -413,36 +462,54 @@ impl IpcServer {
     }
 
     /// IPC lives in a separate thread: the daemon's main loop is blocked
-    /// in run_session for the whole session, and poll would never be called from there.
+    /// in the session for its whole duration, and poll would never be called
+    /// from there. Unix: nonblocking accept poll; Windows: blocking accept
+    /// (ConnectNamedPipe) in the same dedicated thread.
     pub fn spawn(self) {
         let server = Arc::new(self);
         let s = server.clone();
+        #[cfg(unix)]
         std::thread::spawn(move || loop {
             s.poll();
             std::thread::sleep(Duration::from_millis(10));
+        });
+        #[cfg(windows)]
+        std::thread::spawn(move || loop {
+            match s.listener.accept() {
+                Ok((stream, ())) => s.serve_connection(stream),
+                Err(e) => {
+                    tracing::warn!(error = %e, "IPC accept (named pipe)");
+                    break;
+                }
+            }
         });
     }
 
     /// Each connection gets its own thread: a slow client (read timeout
     /// up to 2 s) does not block other clients' requests (audit P3).
+    fn serve_connection(self: &Arc<Self>, stream: IpcStream) {
+        if self.active_connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            self.active_connections.fetch_sub(1, Ordering::SeqCst);
+            tracing::warn!("IPC: лимит соединений достигнут, соединение отклонено");
+            return;
+        }
+        let server = self.clone();
+        std::thread::spawn(move || {
+            // RAII: the counter is restored even if handle panics.
+            let _guard = ConnectionGuard {
+                server: server.clone(),
+            };
+            server.handle(stream);
+        });
+    }
+
+    /// Each connection gets its own thread: a slow client (read timeout
+    /// up to 2 s) does not block other clients' requests (audit P3).
+    #[cfg(unix)]
     pub fn poll(self: &Arc<Self>) {
         loop {
             match self.listener.accept() {
-                Ok((stream, _)) => {
-                    if self.active_connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-                        self.active_connections.fetch_sub(1, Ordering::SeqCst);
-                        tracing::warn!("IPC: лимит соединений достигнут, соединение отклонено");
-                        continue;
-                    }
-                    let server = self.clone();
-                    std::thread::spawn(move || {
-                        // RAII: the counter is restored even if handle panics.
-                        let _guard = ConnectionGuard {
-                            server: server.clone(),
-                        };
-                        server.handle(stream);
-                    });
-                }
+                Ok((stream, _)) => self.serve_connection(stream),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) => {
                     tracing::warn!(error = %e, "IPC accept");
@@ -452,11 +519,14 @@ impl IpcServer {
         }
     }
 
-    fn handle(&self, mut stream: UnixStream) {
-        // P1: check the socket's peer credentials — a foreign uid is not our client.
-        // `UnixStream::peer_cred` is not available on stable, so we read SO_PEERCRED
-        // directly via libc. The socket already lives in XDG_RUNTIME_DIR (0700),
-        // this is the second barrier.
+    fn handle(&self, mut stream: IpcStream) {
+        // P1: check the peer credentials — a foreign user is not our client.
+        // Linux: SO_PEERCRED via libc (UnixStream::peer_cred is not stable);
+        // the socket already lives in XDG_RUNTIME_DIR (0700), this is the
+        // second barrier. Windows: the pipe DACL is user-only (first barrier)
+        // and the client process token SID must match ours (second barrier).
+        // Both are fail-closed (audit 2026-12-10).
+        #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
             let mut cred = libc::ucred {
@@ -493,17 +563,24 @@ impl IpcServer {
                 return;
             }
         }
+        #[cfg(windows)]
+        if !flystation_ipc::pipe::client_is_same_user(&stream) {
+            tracing::warn!("IPC: отклонено соединение от чужого пользователя (token SID)");
+            return;
+        }
         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-        let mut reader = match stream.try_clone() {
-            Ok(c) => BufReader::new(c),
-            Err(_) => return,
+        // The reader borrows the stream; it is dropped before any response
+        // write (Unix previously used try_clone — same socket, same semantics).
+        let read_result = {
+            let mut reader = BufReader::new(&mut stream);
+            read_line_capped(
+                &mut reader,
+                MAX_REQUEST_BYTES,
+                Instant::now() + REQUEST_READ_DEADLINE,
+            )
         };
-        let line = match read_line_capped(
-            &mut reader,
-            MAX_REQUEST_BYTES,
-            Instant::now() + REQUEST_READ_DEADLINE,
-        ) {
+        let line = match read_result {
             Ok(Some(line)) => line,
             Ok(None) => return,
             Err(e) => {
@@ -511,6 +588,8 @@ impl IpcServer {
                 if let Ok(payload) = flystation_ipc::encode_response(&response) {
                     let _ = stream.write_all(payload.as_bytes());
                 }
+                #[cfg(windows)]
+                stream.drain_until_eof();
                 return;
             }
         };
@@ -532,6 +611,8 @@ impl IpcServer {
         if let Ok(payload) = flystation_ipc::encode_response(&response) {
             let _ = stream.write_all(payload.as_bytes());
         }
+        #[cfg(windows)]
+        stream.drain_until_eof();
     }
 
     /// Lock SharedState with an explicit error on poison instead of silent defaults
@@ -1483,11 +1564,13 @@ mod tests {
 
     #[test]
     fn read_line_capped_limits_size() {
-        let (writer, reader) = UnixStream::pair().unwrap();
-        let mut writer = writer;
-        let mut reader = BufReader::new(reader);
+        // In-memory stream: the cap/deadline logic is transport-independent
+        // (Unix socket and Windows named pipe share this generic reader).
+        let mut data = b"{\"type\":\"ping\"}\n".to_vec();
+        data.extend_from_slice(&vec![b'x'; 2048]);
+        data.extend_from_slice(b"late\n");
+        let mut reader = BufReader::new(std::io::Cursor::new(data));
         let deadline = || Instant::now() + Duration::from_secs(5);
-        writer.write_all(b"{\"type\":\"ping\"}\n").unwrap();
         assert_eq!(
             read_line_capped(&mut reader, 1024, deadline())
                 .unwrap()
@@ -1495,10 +1578,8 @@ mod tests {
             "{\"type\":\"ping\"}"
         );
         // A line without a newline longer than the limit — an error, not buffer growth.
-        writer.write_all(&vec![b'x'; 2048]).unwrap();
         assert!(read_line_capped(&mut reader, 1024, deadline()).is_err());
         // Overall deadline in the past — TimedOut even with data ready.
-        writer.write_all(b"late\n").unwrap();
         let err = read_line_capped(&mut reader, 1024, Instant::now()).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     }
@@ -1582,6 +1663,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "windows"))]
     fn config_write_gate_blocks_new_models_and_unknown_model() {
         // Vader 4 Pro and unknown V1 devices: writes allowed
         // (previous behavior).
@@ -1621,6 +1703,19 @@ mod tests {
         let mut off = state_with_device_type(Some(85));
         off.device_connected = false;
         assert!(device_op_write_gate_error(&off).is_some());
+    }
+
+    /// Windows safety rule: every config/LED operation is blocked until the
+    /// write path is verified on real hardware there — even for models whose
+    /// Linux layout is confirmed.
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn windows_blocks_all_config_operations() {
+        for t in [Some(85u16), Some(22), Some(84), None] {
+            let s = state_with_device_type(t);
+            assert!(device_op_gate_error(&s).is_some());
+            assert!(device_op_write_gate_error(&s).is_some());
+        }
     }
 
     #[test]

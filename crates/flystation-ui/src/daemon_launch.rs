@@ -4,6 +4,9 @@
 //! relaunching is safe. The binary is looked up next to the current
 //! executable (target/release, symlinks in ~/.local/bin resolve
 //! to it) and in PATH.
+//!
+//! Unix: detached via a new process group. Windows (port W1): detached via
+//! DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW.
 
 use flystation_ipc::Request;
 use std::ffi::OsStr;
@@ -11,16 +14,22 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+/// Daemon binary file name on the current OS.
+#[cfg(unix)]
+const DAEMON_BIN: &str = "flystationd";
+#[cfg(windows)]
+const DAEMON_BIN: &str = "flystationd.exe";
+
 /// Daemon binary candidates: first the sibling of the current exe,
 /// then PATH directories. Pure function — testable without env.
 fn candidates_from(exe: Option<&Path>, path_var: Option<&OsStr>) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(dir) = exe.and_then(Path::parent) {
-        candidates.push(dir.join("flystationd"));
+        candidates.push(dir.join(DAEMON_BIN));
     }
     if let Some(path_var) = path_var {
         for dir in std::env::split_paths(path_var) {
-            candidates.push(dir.join("flystationd"));
+            candidates.push(dir.join(DAEMON_BIN));
         }
     }
     candidates
@@ -33,6 +42,7 @@ fn daemon_candidates() -> Vec<PathBuf> {
 }
 
 /// The first existing executable file among the candidates.
+#[cfg(unix)]
 fn pick_binary(candidates: &[PathBuf]) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     candidates
@@ -45,9 +55,24 @@ fn pick_binary(candidates: &[PathBuf]) -> Option<PathBuf> {
         .cloned()
 }
 
-/// Detached launch: stdio goes to null (the daemon writes its log to a file itself),
-/// its own process group — Ctrl+C in the UI terminal does not kill the daemon,
-/// and the daemon survives closing the UI.
+/// Windows has no exec bit: a regular file with the .exe name is enough.
+#[cfg(windows)]
+fn pick_binary(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .find(|path| {
+            std::fs::metadata(path)
+                .map(|m| m.is_file())
+                .unwrap_or(false)
+        })
+        .cloned()
+}
+
+/// Detached launch: stdio goes to null (the daemon writes its log to a file itself).
+/// Unix: its own process group — Ctrl+C in the UI terminal does not kill the daemon.
+/// Windows: DETACHED_PROCESS (no console) + CREATE_NEW_PROCESS_GROUP (Ctrl+C
+/// isolation) + CREATE_NO_WINDOW; the daemon survives closing the UI.
+#[cfg(unix)]
 fn spawn_detached(bin: &Path) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     Command::new(bin)
@@ -55,6 +80,22 @@ fn spawn_detached(bin: &Path) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("не удалось запустить {}: {e}", bin.display()))
+}
+
+#[cfg(windows)]
+fn spawn_detached(bin: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    Command::new(bin)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("не удалось запустить {}: {e}", bin.display()))
@@ -97,15 +138,16 @@ mod tests {
 
     #[test]
     fn candidates_prefer_exe_sibling_then_path() {
-        let exe = Path::new("/opt/flystation/flystation-ui");
+        let exe = Path::new("/opt/flystation").join("flystation-ui");
         let path = OsStr::new("/usr/bin:/home/u/.local/bin");
-        let candidates = candidates_from(Some(exe), Some(path));
-        assert_eq!(candidates[0], PathBuf::from("/opt/flystation/flystationd"));
-        assert!(candidates.contains(&PathBuf::from("/usr/bin/flystationd")));
-        assert!(candidates.contains(&PathBuf::from("/home/u/.local/bin/flystationd")));
+        let candidates = candidates_from(Some(&exe), Some(path));
+        assert_eq!(candidates[0], Path::new("/opt/flystation").join(DAEMON_BIN));
+        assert!(candidates.contains(&Path::new("/usr/bin").join(DAEMON_BIN)));
+        assert!(candidates.contains(&Path::new("/home/u/.local/bin").join(DAEMON_BIN)));
         assert!(candidates_from(None, None).is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn pick_binary_requires_file_and_exec_bit() {
         use std::os::unix::fs::PermissionsExt;
@@ -124,6 +166,23 @@ mod tests {
             Some(exec.clone())
         );
         assert_eq!(pick_binary(&[missing, plain]), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pick_binary_requires_an_existing_file() {
+        let dir =
+            std::env::temp_dir().join(format!("flystation-launch-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("flystationd.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let missing = dir.join("missing.exe");
+        assert_eq!(
+            pick_binary(&[missing.clone(), exe.clone()]),
+            Some(exe.clone())
+        );
+        assert_eq!(pick_binary(&[missing]), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

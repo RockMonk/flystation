@@ -7,18 +7,14 @@
 
 mod adapter;
 mod app;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod daemon_launch;
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 mod daemon_launch {
-    //! Non-unix stub (audit 2026-12-10, stage 6): detached daemon launch
-    //! via process-group/exec-bit are unix primitives; standalone FlyStation
-    //! on Windows is not supported yet (Phase 9).
+    //! Stub for unported OSes (audit 2026-12-10, stage 6): Linux and Windows
+    //! have real detached daemon launch; other OSes are not ported yet.
     pub async fn ensure_daemon() -> Result<bool, String> {
-        Err(
-            "автономно на Windows не поддерживается: демон запускается только на Linux (Фаза 9)"
-                .into(),
-        )
+        Err("автономно на этой ОС не поддерживается: демон портирован на Linux и Windows".into())
     }
 }
 mod draft;
@@ -60,6 +56,16 @@ mod theme;
 mod widgets;
 
 fn main() -> iced::Result {
+    // W0 smoke test (Windows port): construct the app state and render one
+    // view frame without a window/GPU context. Verifies the UI wiring on a
+    // new OS headlessly (CI); run with FLYSTATION_UI_MOCK=1 for the mock backend.
+    if std::env::args().nth(1).as_deref() == Some("--smoke") {
+        let state = app::FlyStation::default();
+        let _ = app::view(&state);
+        let _ = app::theme(&state);
+        println!("flystation-ui smoke OK (state + view constructed)");
+        return Ok(());
+    }
     // Render on the same GPU as the compositor. iced_wgpu without antialiasing
     // requests LowPower: on dual-GPU (RX 6800 + integrated 610M, monitor
     // on the discrete card) this picks the integrated GPU — every frame is copied between

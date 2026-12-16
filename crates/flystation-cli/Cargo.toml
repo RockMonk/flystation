@@ -19,5 +19,8 @@ vdev.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 evdev.workspace = true
 
+[target.'cfg(target_os = "windows")'.dependencies]
+hidapi = { workspace = true, features = ["windows-native"] }
+
 [lints]
 workspace = true

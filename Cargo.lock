@@ -1296,6 +1296,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2963,11 +2964,13 @@ dependencies = [
  "evdev",
  "flydigi-proto",
  "libc",
+ "libloading 0.8.9",
  "nix 0.29.0",
  "thiserror 2.0.21",
  "tracing",
  "udev",
  "vdev",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
