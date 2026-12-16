@@ -489,10 +489,12 @@ while_held/toggle, стоп по отпусканию, цикл), глобаль
    вибрация активна (`rumble_refresh_due`, по образцу Switch); CLI direct-путь тоже.
    Лимиты моторов max→255 дают полный диапазон силы. Владелец подтвердил: сильная
    непрерывная вибрация, сила и длительность регулируются. 420 тестов.
-2. **Фронтир — ре-релиз.** Тег v0.1.0-alpha = `74684d8`; коммиты после него
-   (CI loopback-фиксы + V2 rumble-refresh/config_writable/restore-validation) в
-   опубликованный AppImage не вошли. Пересобрать AppImage, поднять тег
-   (v0.1.1-alpha), обновить Release. Вибро проверено — блокировка пересборки снята.
+2. **Ре-релиз — ВЫПОЛНЕН (2026-12-16).** Тег **v0.1.1-alpha** опубликован:
+   AppImage `FlyStation-0.1.1-alpha-x86_64.AppImage` (GUI+демон+CLI),
+   воспроизводимая сборка `packaging/build-appimage.sh`. Вошли: паттерны
+   вибрации, фикс вибро Vader 2, фикс назначения библиотечного паттерна,
+   EN-документация (.en.md) и EN-комментарии кода. Release-notes EN+RU.
+   Следующий фронтир — Windows-порт (см. docs/NEXT_STEPS.md).
 3. **Фаза 7, остаток.** PKGBUILD/AUR — **разблокирован** (апстрим теперь есть:
    RockMonk/flystation); systemd user service и udev/environment.d уже в
    `contrib/` + установка из UI. Живые тесты hotplug/сна на железе.

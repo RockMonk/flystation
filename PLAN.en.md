@@ -491,10 +491,12 @@ Remaining (stage 6): live verification of the full UI cycle by the owner.
    rumble is active (`rumble_refresh_due`, following the Switch pattern); the CLI direct path too.
    Motor limits max→255 give the full strength range. The owner confirmed: strong
    continuous rumble, strength and duration are adjustable. 420 tests.
-2. **Frontier — re-release.** Tag v0.1.0-alpha = `74684d8`; the commits after it
-   (CI loopback fixes + V2 rumble-refresh/config_writable/restore-validation) did not
-   make it into the published AppImage. Rebuild the AppImage, bump the tag
-   (v0.1.1-alpha), update the Release. Rumble is verified — the rebuild blocker is lifted.
+2. **Re-release — DONE (2026-12-16).** Tag **v0.1.1-alpha** published:
+   AppImage `FlyStation-0.1.1-alpha-x86_64.AppImage` (GUI+daemon+CLI),
+   reproducible build `packaging/build-appimage.sh`. Includes: rumble patterns,
+   Vader 2 rumble fix, library-pattern assignment fix, English documentation
+   (.en.md) and English code comments. Release notes EN+RU.
+   Next frontier — the Windows port (see docs/NEXT_STEPS.en.md).
 3. **Phase 7, remainder.** PKGBUILD/AUR — **unblocked** (upstream now exists:
    RockMonk/flystation); the systemd user service and udev/environment.d are already in
    `contrib/` + installation from the UI. Live hotplug/sleep tests on hardware.
