@@ -7,7 +7,7 @@ pub(crate) fn apply_motion(state: &mut FlyStation, settings: MotionSettings) {
     state.motion_error = None;
 }
 
-/// Синхронизировать отображаемые motion-настройки с черновиком.
+/// Synchronize the displayed motion settings with the draft.
 pub(crate) fn sync_motion_from_draft(state: &mut FlyStation) {
     if let Some(draft) = &state.draft {
         let settings = MotionSettings::from(draft.current());
@@ -58,7 +58,7 @@ pub fn nav_sections(state: &FlyStation) -> Vec<NavSection> {
     v
 }
 
-/// Активна ли секция сейчас (подсветка сайдбара).
+/// Whether the section is currently active (sidebar highlighting).
 pub fn section_is_active(state: &FlyStation, section: NavSection) -> bool {
     match section {
         NavSection::Device => state.page == Page::Overview,
@@ -96,10 +96,10 @@ pub fn section_is_active(state: &FlyStation, section: NavSection) -> bool {
     }
 }
 
-/// Переход в секцию: страница + панель маппинга одним пакетом задач.
+/// Navigate to a section: page + mapping panel in one batch of tasks.
 pub fn activate_nav_section(state: &mut FlyStation, section: NavSection) -> Task<Message> {
-    // Фокус-кольцо следует за выбранной секцией и при клике мышью:
-    // иначе подсвеченная вкладка отстаёт от фактической страницы.
+    // The focus ring follows the selected section on mouse click too:
+    // otherwise the highlighted tab lags behind the actual page.
     if let Some(pos) = nav_sections(state).iter().position(|s| *s == section) {
         state.nav_focus = pos;
     }
@@ -131,7 +131,7 @@ pub fn activate_nav_section(state: &mut FlyStation, section: NavSection) -> Task
     }
 }
 
-/// Действие командной палитры → существующие сообщения update.
+/// Command palette action → existing update messages.
 pub(crate) fn run_palette_action(state: &mut FlyStation, action: PaletteAction) -> Task<Message> {
     match action {
         PaletteAction::GoDevice => activate_nav_section(state, NavSection::Device),
@@ -156,10 +156,10 @@ pub(crate) fn run_palette_action(state: &mut FlyStation, action: PaletteAction) 
     }
 }
 
-/// Навигация геймпадом по UI (редизайн): фронты DPAD_UP/DOWN двигают
-/// фокус-кольцо по секциям, A — выбрать, B — назад (в «Кнопки»).
-/// Отключено во время записи макроса/тестера/захвата и при открытом
-/// radial-меню: там кнопки принадлежат пользовательскому вводу.
+/// Gamepad navigation of the UI (redesign): DPAD_UP/DOWN edges move
+/// the focus ring across sections, A — select, B — back (to "Buttons").
+/// Disabled during macro/tester recording/capture and while a
+/// radial menu is open: there the buttons belong to user input.
 pub(crate) fn gamepad_nav_edges(state: &mut FlyStation, live: &LiveState) -> Task<Message> {
     let capturing = state.layout_key_capture
         || state.combo_key_capture.is_some()
@@ -199,7 +199,7 @@ pub(crate) fn gamepad_nav_edges(state: &mut FlyStation, live: &LiveState) -> Tas
     Task::none()
 }
 
-/// Строка CSV тестера из кадра LiveState (кнопки — через «;»).
+/// Tester CSV row from a LiveState frame (buttons joined with ";").
 pub(crate) fn tester_sample_row(live: &LiveState) -> String {
     format!(
         "{},{},{},{},{},{},{},{},{},{:.3},{:.3},{:.3},{},{}",
@@ -220,7 +220,7 @@ pub(crate) fn tester_sample_row(live: &LiveState) -> String {
     )
 }
 
-/// Открыть ручной ввод числа и сфокусировать поле.
+/// Open manual number entry and focus the field.
 pub(crate) fn start_number_edit(state: &mut FlyStation, target: NumberTarget) -> Task<Message> {
     state.number_edit = Some(NumberEdit {
         target: target.clone(),
@@ -235,7 +235,7 @@ pub(crate) fn change_number_text(state: &mut FlyStation, text: String) {
     }
 }
 
-/// Правка координаты стика в шаге макроса (x или y).
+/// Edit a stick coordinate in a macro step (x or y).
 pub(crate) fn edit_combo_stick(state: &mut FlyStation, idx: usize, j: usize, val: i16, is_x: bool) {
     use input_engine::combos::ComboStep;
     if let Some(draft) = &mut state.draft {
@@ -253,8 +253,8 @@ pub(crate) fn edit_combo_stick(state: &mut FlyStation, idx: usize, j: usize, val
     }
 }
 
-/// Enter в поле числа: разбор (запятая тоже допускается), кламп по
-/// лимитам движка и маршрутизация в обработчик своей страницы.
+/// Enter in a number field: parsing (comma is also accepted), clamping to
+/// the engine's limits and routing to the owning page's handler.
 pub(crate) fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
     let Some(edit) = state.number_edit.take() else {
         return Task::none();
@@ -580,7 +580,7 @@ pub(crate) fn is_switch_pro(state: &FlyStation) -> bool {
         .is_some_and(|s| s.device_kind == "switch-pro")
 }
 
-/// Подключён ли Sony-контроллер (DS4/DualSense/DualSense Edge).
+/// Whether a Sony controller is connected (DS4/DualSense/DualSense Edge).
 pub(crate) fn is_sony(state: &FlyStation) -> bool {
     matches!(
         connected_kind(state),
@@ -588,12 +588,12 @@ pub(crate) fn is_sony(state: &FlyStation) -> bool {
     )
 }
 
-/// Подключён ли именно DualSense Edge (лепестки M1–M4).
+/// Whether specifically a DualSense Edge is connected (paddles M1–M4).
 pub(crate) fn is_sony_edge(state: &FlyStation) -> bool {
     connected_kind(state) == "dualsense-edge"
 }
 
-/// Тип подключённого геймпада из статуса сервиса ("" — нет устройства).
+/// Connected gamepad kind from the service status ("" — no device).
 pub(crate) fn connected_kind(state: &FlyStation) -> &str {
     state
         .status
@@ -602,19 +602,19 @@ pub(crate) fn connected_kind(state: &FlyStation) -> &str {
         .unwrap_or("")
 }
 
-/// DeviceType из ответа 0xEC (None — ещё не ответил/не V1).
+/// DeviceType from the 0xEC response (None — no response yet/not V1).
 pub(crate) fn connected_device_type(state: &FlyStation) -> Option<u16> {
     state.device_info.as_ref().map(|i| i.device_type)
 }
 
-/// Возможности подключённого устройства с учётом модели V1.
+/// Capabilities of the connected device accounting for the V1 model.
 pub(crate) fn capabilities(state: &FlyStation) -> adapter::Capabilities {
     state
         .backend
         .capabilities(connected_kind(state), connected_device_type(state))
 }
 
-/// Модель V1 по device info. None — это не flydigi-v1 или ответа ещё нет.
+/// V1 model from device info. None — this is not flydigi-v1 or there is no response yet.
 pub(crate) fn connected_v1_model(state: &FlyStation) -> Option<input_engine::V1Model> {
     if connected_kind(state) != "flydigi-v1" {
         return None;
@@ -622,7 +622,7 @@ pub(crate) fn connected_v1_model(state: &FlyStation) -> Option<input_engine::V1M
     connected_device_type(state).map(|t| input_engine::V1Model::from_device_type(t as u8))
 }
 
-/// Человекочитаемая модель подключённого геймпада для подписей.
+/// Human-readable model of the connected gamepad for captions.
 pub(crate) fn connected_model_label(state: &FlyStation) -> &'static str {
     match connected_v1_model(state) {
         Some(model) => model.name(),
@@ -630,11 +630,11 @@ pub(crate) fn connected_model_label(state: &FlyStation) -> &'static str {
     }
 }
 
-/// Копия профиля с разрешёнными ссылками `Layer.rumble` на глобальную
-/// библиотеку паттернов (`state.rumble_lib`). Черновик хранит ссылки по
-/// имени; перед валидацией и сериализацией (применение/сохранение/создание)
-/// внедряем недостающие определения из библиотеки, чтобы ссылка не
-/// считалась «паттерн не найден». Встроенные в профиль перекрывают библиотеку.
+/// A copy of the profile with `Layer.rumble` references resolved against the global
+/// pattern library (`state.rumble_lib`). The draft stores references by
+/// name; before validation and serialization (apply/save/create)
+/// we inject missing definitions from the library so a reference is not
+/// considered "pattern not found". Definitions embedded in the profile override the library.
 pub(crate) fn resolved_profile(
     state: &FlyStation,
     profile: &input_engine::profile::Profile,

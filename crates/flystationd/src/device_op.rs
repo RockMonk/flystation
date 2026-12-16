@@ -1,13 +1,13 @@
-//! Пошаговые операции с конфигом устройства (аудит 2026-12-04, P3).
+//! Step-by-step device config operations (audit 2026-12-04, P3).
 //!
-//! Раньше чтение/запись блоба блокировали цикл сессии на секунды — ввод
-//! в игре замерзал. Теперь операция — машина состояний: каждый кадр сессии
-//! вызывает `tick` (отправка пакета/проверка дедлайна) и `feed` (разбор
-//! пришедших репортов), а входные репорты продолжают идти в виртуальный
-//! пад между пакетами конфига. Safety-модель фазы 5 сохранена полностью:
-//! бэкап → запись → read-back → проверяемый откат.
+//! Previously, reading/writing the blob blocked the session loop for
+//! seconds — in-game input froze. Now an operation is a state machine:
+//! each session frame calls `tick` (send a packet / check deadlines) and
+//! `feed` (parse incoming reports), while input reports keep flowing to
+//! the virtual pad between config packets. The phase 5 safety model is
+//! fully preserved: backup → write → read-back → verified rollback.
 //!
-//! Чистая логика поверх trait ConfigIo: тестируется на mock без железа.
+//! Pure logic on top of the ConfigIo trait: testable with a mock, no hardware.
 
 use crate::ipc::DeviceConfigOp;
 use flydigi_proto::config::{
@@ -18,25 +18,25 @@ use flydigi_proto::config::{
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// Сколько ждать пакеты конфига в одном запросе.
+/// How long to wait for config packets within a single request.
 pub const READ_TIMEOUT: Duration = Duration::from_millis(1200);
-/// Сколько ждать ACK на один пакет записи (потеря ACK — штатная ситуация).
+/// How long to wait for an ACK for one write packet (a lost ACK is a normal situation).
 pub const ACK_TIMEOUT: Duration = Duration::from_millis(800);
-/// Пауза перед повторным запросом чтения.
+/// Pause before re-requesting a read.
 pub const SETTLE: Duration = Duration::from_millis(300);
-/// Осушение очереди hidraw перед запросом/после потерянного ACK.
+/// Draining the hidraw queue before a request / after a lost ACK.
 pub const DRAIN: Duration = Duration::from_millis(30);
-/// Попыток чтения подряд БЕЗ прогресса (ни одного нового пакета) до
-/// отказа. Живой Vader 2 теряет ~15% пакетов передачи в каждой попытке,
-/// а отдельные пакеты приходят редко (в живом слиянии блоб собрался
-/// только с 11-й передачи) — поэтому failures сбрасывается при любом
-/// прогрессе, а не считается суммарно.
+/// Consecutive read attempts WITHOUT progress (not a single new packet)
+/// before giving up. A real Vader 2 loses ~15% of transfer packets on
+/// every attempt, and individual packets arrive rarely (in a live merge
+/// the blob only assembled on the 11th transfer) — so failures is reset
+/// on any progress rather than counted cumulatively.
 const MAX_READ_ATTEMPTS: u8 = 3;
-/// Общий потолок попыток чтения одного блоба: страховка от вечного
-/// «по одному новому пакету за попытку».
+/// Overall ceiling on read attempts for one blob: a safeguard against
+/// endlessly getting "one new packet per attempt".
 const MAX_TOTAL_READ_ATTEMPTS: u8 = 20;
 
-/// Транспорт записи: реализован HidRaw, в тестах — mock.
+/// Write transport: implemented by HidRaw, mocked in tests.
 pub trait ConfigIo {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize>;
 }
@@ -47,20 +47,20 @@ impl ConfigIo for platform::linux::HidRaw {
     }
 }
 
-/// Что делаем в текущей фазе операции.
+/// What we do in the current phase of the operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
-    /// ReadLed/ReadDevice: просто чтение и сводка.
+    /// ReadLed/ReadDevice: just read and summarize.
     ReadInfo,
-    /// SetLed*: чтение текущего блоба (бэкап).
+    /// SetLed*: read the current blob (backup).
     ReadBackup,
-    /// SetLed*: запись нового блоба.
+    /// SetLed*: write the new blob.
     WriteNew,
-    /// SetLed*: read-back записанного.
+    /// SetLed*: read back what was written.
     ReadBack,
-    /// Откат: запись бэкапа.
+    /// Rollback: write the backup.
     RollbackWrite,
-    /// Откат: read-back бэкапа.
+    /// Rollback: read back the backup.
     RollbackRead,
 }
 
@@ -80,23 +80,23 @@ enum Stage {
 
 pub struct DeviceOpRunner {
     op: DeviceConfigOp,
-    /// Маршрут результата: LED-слот (true) или конфиг (false).
+    /// Result routing: LED slot (true) or config (false).
     led: bool,
-    /// Транспорт блоба: LED-блоб (229/231) vs основной конфиг (235/234).
-    /// У V1-операций записи LED (V2/V2P) транспорт — основной конфиг
-    /// (патч Basic LED), маршрут результата — LED-слот.
+    /// Blob transport: LED blob (229/231) vs main config (235/234).
+    /// For V1 LED write operations (V2/V2P) the transport is the main
+    /// config (Basic LED patch), while the result routes to the LED slot.
     blob_led: bool,
     phase: Phase,
     stage: Stage,
     deadline: Instant,
-    /// Попыток чтения подряд без нового пакета (сброс при прогрессе).
+    /// Consecutive read attempts without a new packet (reset on progress).
     failures: u8,
-    /// Всего попыток текущего чтения.
+    /// Total attempts of the current read.
     total_attempts: u8,
-    /// Аккумулятор ридера начат для текущего чтения: между попытками
-    /// НЕ сбрасывается (пакеты дособираются с разных передач).
+    /// The reader's accumulator has been started for the current read:
+    /// it is NOT reset between attempts (packets keep accumulating across transfers).
     primed: bool,
-    /// Уникальных пакетов было на момент начала текущей попытки.
+    /// Number of unique packets at the start of the current attempt.
     progress_mark: usize,
     reader: ConfigReader,
     session: Option<ConfigWriteSession>,
@@ -106,15 +106,15 @@ pub struct DeviceOpRunner {
     write_blob: Vec<u8>,
     backup_dir: PathBuf,
     result: Option<Result<String, String>>,
-    /// Журнал намерения записан (backup на диске до первой записи в
-    /// устройство): падение посреди записи восстанавливается следующей
-    /// сессией откатом из журнала (аудит 2026-12-10, этап 2).
+    /// The intent journal has been written (backup on disk before the first
+    /// write to the device): a crash mid-write is recovered by the next
+    /// session rolling back from the journal (audit 2026-12-10, stage 2).
     journal_written: bool,
     backup_path_str: Option<String>,
-    /// Модель V1, под которую выполняется запись: пишется в журнал,
-    /// чтобы recovery-откат не достался другой модели (аудит P3-2).
+    /// The V1 model the write targets: recorded in the journal so a
+    /// recovery rollback does not land on a different model (audit P3-2).
     device_model: Option<String>,
-    /// Последний прочитанный блоб (кэш для GetDeviceBlob).
+    /// Last blob read (cache for GetDeviceBlob).
     last_blob: Vec<u8>,
 }
 
@@ -126,7 +126,7 @@ impl DeviceOpRunner {
                 op,
                 DeviceConfigOp::SetLedV1Steady { .. } | DeviceConfigOp::SetLedV1Streamlined { .. }
             );
-        // Аварийный откат (Rollback*): бэкап уже на руках — сразу запись.
+        // Emergency rollback (Rollback*): the backup is already in hand — write immediately.
         let (phase, backup, journal_written) = match &op {
             DeviceConfigOp::RollbackLed { backup }
             | DeviceConfigOp::RollbackDeviceConfig { backup } => {
@@ -172,12 +172,12 @@ impl DeviceOpRunner {
         }
     }
 
-    /// Модель устройства, под которую пишется блоб (журнал намерения).
+    /// The device model the blob is written for (intent journal).
     pub fn set_device_model(&mut self, model: &str) {
         self.device_model = Some(model.to_string());
     }
 
-    /// Последний прочитанный блоб (для кэша GetDeviceBlob в демоне).
+    /// Last blob read (for the daemon's GetDeviceBlob cache).
     pub fn read_blob(&self) -> Option<&[u8]> {
         if self.last_blob.is_empty() {
             None
@@ -186,7 +186,7 @@ impl DeviceOpRunner {
         }
     }
 
-    /// Каталог бэкапов (в тестах — временный).
+    /// Backup directory (a temporary one in tests).
     #[cfg(test)]
     pub fn with_backup_dir(mut self, dir: PathBuf) -> Self {
         self.backup_dir = dir;
@@ -197,9 +197,9 @@ impl DeviceOpRunner {
         self.led
     }
 
-    /// Скормить очередной репорт с hidraw. Во время Drain/Settle пакеты
-    /// игнорируются (осушаем очередь); входные репорты сессия продолжает
-    /// пересылать в виртуальный пад независимо от операции.
+    /// Feed the next report from hidraw. During Drain/Settle packets are
+    /// ignored (draining the queue); the session keeps forwarding input
+    /// reports to the virtual pad regardless of the operation.
     pub fn feed(&mut self, report: &[u8]) {
         match self.stage {
             Stage::Read => {
@@ -218,10 +218,10 @@ impl DeviceOpRunner {
         }
     }
 
-    /// Шаг операции: отправить пакет/запрос, проверить дедлайны.
-    /// Some(result) — операция завершена (успех-сводка или ошибка).
-    /// На терминале с подтверждённым итогом журнал намерения очищается;
-    /// при неподтверждённом откате журнал остаётся для следующей сессии.
+    /// Operation step: send a packet/request, check deadlines.
+    /// Some(result) — the operation is finished (success summary or error).
+    /// On a terminal result with a confirmed outcome the intent journal is cleared;
+    /// on an unconfirmed rollback the journal remains for the next session.
     pub fn tick(&mut self, io: &mut impl ConfigIo, now: Instant) -> Option<Result<String, String>> {
         let result = self.tick_inner(io, now);
         if let Some(res) = &result {
@@ -262,9 +262,9 @@ impl DeviceOpRunner {
                         None => self.fail("ридер конфига завершён без данных".to_string()),
                     }
                 } else if now >= self.deadline {
-                    // Прогресс = хотя бы один новый пакет за эту попытку:
-                    // тогда серия failures сбрасывается (живой Vader 2
-                    // дособирает блоб с многих передач по частям).
+                    // Progress = at least one new packet during this attempt:
+                    // then the failures streak is reset (a real Vader 2
+                    // assembles the blob piece by piece across many transfers).
                     if self.reader.received() > self.progress_mark {
                         self.failures = 0;
                     } else {
@@ -278,10 +278,10 @@ impl DeviceOpRunner {
                             self.failures, self.total_attempts
                         );
                         match self.phase {
-                            // Аудит 2026-12-10: несобранный read-back после
-                            // записи раньше завершался ошибкой без отката —
-                            // в устройстве оставался новый/частичный блоб.
-                            // Теперь read-back-таймаут — тоже повод для отката.
+                            // Audit 2026-12-10: an incomplete read-back after
+                            // a write used to end in an error without rollback —
+                            // the device kept the new/partial blob.
+                            // Now a read-back timeout is also grounds for rollback.
                             Phase::ReadBack => {
                                 tracing::warn!(
                                     "read-back после записи не собрался (попытки исчерпаны), откат к бэкапу"
@@ -329,8 +329,8 @@ impl DeviceOpRunner {
                         self.fail("сессия записи конфига потеряна".to_string());
                         return self.result.take();
                     };
-                    // Последний пакет устройство штатно не подтверждает —
-                    // решение принимает read-back.
+                    // The device normally does not acknowledge the last packet —
+                    // read-back makes the decision.
                     if session.index() + 1 >= session.parcel_count() {
                         tracing::info!(
                             "последний пакет не подтверждён (штатно), проверяю read-back"
@@ -341,8 +341,8 @@ impl DeviceOpRunner {
                     if session.on_timeout() {
                         self.send_current_packet(io, now);
                     } else {
-                        // ACK потерян после повторов: пропускаем пакет,
-                        // продолжаем запись; совпадение проверит read-back.
+                        // ACK lost after retries: skip the packet and
+                        // continue writing; read-back will verify the match.
                         tracing::warn!(
                             packet = session.index() + 1,
                             total = session.parcel_count(),
@@ -358,7 +358,7 @@ impl DeviceOpRunner {
         self.result.take()
     }
 
-    /// Сброс состояния чтения: следующее чтение начнётся с чистого ридера.
+    /// Reset read state: the next read starts with a clean reader.
     fn reset_read_state(&mut self) {
         self.failures = 0;
         self.total_attempts = 0;
@@ -371,9 +371,9 @@ impl DeviceOpRunner {
             self.fail(format!("не удалось отправить запрос чтения конфига: {e}"));
             return;
         }
-        // Повторные попытки НЕ сбрасывают аккумулятор: пакеты с разных
-        // передач дособирают один блоб (живой Vader 2 теряет пакеты
-        // в каждой передаче). Сброс — только в начале нового чтения.
+        // Retries do NOT reset the accumulator: packets from different
+        // transfers keep assembling one blob (a real Vader 2 loses packets
+        // on every transfer). Reset only at the start of a new read.
         if !self.primed {
             self.reader.reset();
             self.primed = true;
@@ -408,8 +408,8 @@ impl DeviceOpRunner {
         };
         if let Err(e) = io.write(&packet) {
             tracing::warn!(error = %e, "запись пакета конфига не удалась, проверяю read-back");
-            // Как и при потерянных ACK: фактическое состояние решает
-            // read-back; при несовпадении будет откат.
+            // Same as with lost ACKs: read-back decides the actual state;
+            // on a mismatch there will be a rollback.
             match self.phase {
                 Phase::WriteNew => {
                     self.phase = Phase::ReadBack;
@@ -449,8 +449,8 @@ impl DeviceOpRunner {
                     match &self.op {
                         DeviceConfigOp::SetLedBlob { blob } => return Ok(blob.clone()),
                         DeviceConfigOp::SetDeviceConfig { blob } => return Ok(blob.clone()),
-                        // V1 (Vader 2/2 Pro): патчим только Basic LED в
-                        // прочитанном основном конфиге, остальное — байт-в-байт.
+                        // V1 (Vader 2/2 Pro): patch only Basic LED in the
+                        // main config we read; everything else stays byte-for-byte.
                         DeviceConfigOp::SetLedV1Steady { rgb, brightness } => {
                             let mut cfg = parse_config_v1(&self.backup)?;
                             cfg.led.color0 = *rgb;
@@ -458,8 +458,8 @@ impl DeviceOpRunner {
                             if let Some(b) = brightness {
                                 cfg.led.light = basic_led_light(*b);
                             }
-                            // mode не трогаем: прошивка рендерит цвет и при
-                            // сохранённом mode (живой V2: mode=0, period=30).
+                            // Leave mode untouched: the firmware renders the color
+                            // even with the stored mode (real V2: mode=0, period=30).
                             return Ok(serialize_config_v1(&cfg));
                         }
                         DeviceConfigOp::SetLedV1Streamlined { speed, brightness } => {
@@ -498,9 +498,9 @@ impl DeviceOpRunner {
                             return;
                         }
                         tracing::info!(path = %path.display(), bytes = self.backup.len(), "бэкап перед записью");
-                        // Журнал намерения ДО первой записи в устройство:
-                        // падение/отключение посреди записи восстановит
-                        // откат из этого бэкапа в следующей сессии.
+                        // Intent journal BEFORE the first write to the device:
+                        // a crash/disconnect mid-write is recovered by rolling
+                        // back from this backup in the next session.
                         if let Err(e) = self.write_journal(&path) {
                             self.fail(format!(
                                 "не удалось записать журнал операции {}: {e}; запись отменена",
@@ -620,12 +620,12 @@ impl DeviceOpRunner {
     }
 }
 
-/// Файл журнала намерения записи в каталоге бэкапов.
+/// Write-intent journal file in the backup directory.
 pub const JOURNAL_FILE_NAME: &str = "pending-device-write.txt";
 
-/// Операция аварийного отката из журнала намерения в дальнейшей сессии.
-/// None — журнала нет или он битый (битый журнал удаляется с предупреждением,
-/// чтобы не зацикливаться на старте каждой сессии).
+/// Emergency rollback operation from the intent journal in a later session.
+/// None — no journal or it is corrupt (a corrupt journal is deleted with a
+/// warning so it doesn't loop at the start of every session).
 pub fn recovery_op_from_journal(backup_dir: &std::path::Path) -> Option<DeviceConfigOp> {
     let journal = backup_dir.join(JOURNAL_FILE_NAME);
     let text = std::fs::read_to_string(&journal).ok()?;
@@ -668,14 +668,14 @@ pub fn recovery_op_from_journal(backup_dir: &std::path::Path) -> Option<DeviceCo
     }
 }
 
-/// Восстановление незавершённой записи из штатного каталога бэкапов.
+/// Recover an interrupted write from the default backup directory.
 pub fn recovery_op() -> Option<DeviceConfigOp> {
     recovery_op_from_journal(&default_backup_dir())
 }
 
-/// Модель устройства из журнала намерения (строка `model=`). None —
-/// журнала нет или строки нет: журналы до 2026-12-13 модель не записывали,
-/// их откат выполняется как раньше (аудит 2026-12-13, P3-2).
+/// Device model from the intent journal (the `model=` line). None —
+/// no journal or no such line: journals before 2026-12-13 did not record
+/// the model, their rollback proceeds as before (audit 2026-12-13, P3-2).
 pub fn recovery_journal_model() -> Option<String> {
     let text = std::fs::read_to_string(default_backup_dir().join(JOURNAL_FILE_NAME)).ok()?;
     text.lines()
@@ -683,10 +683,11 @@ pub fn recovery_journal_model() -> Option<String> {
         .map(|m| m.trim().to_string())
 }
 
-/// Журнал незавершённой записи от другой модели устройства: откат
-/// пропускается, журнал архивируется с warn. Блоб LED/конфига поколения V1
-/// не переносим между моделями — чужой откат давал вечный «откат не
-/// подтверждён» и журнал, переживающий все сессии (аудит 2026-12-13, P3-2).
+/// An interrupted-write journal from a different device model: the rollback
+/// is skipped and the journal is archived with a warn. V1-generation LED/config
+/// blobs are not portable between models — a foreign rollback produced an
+/// endless "rollback not confirmed" and a journal surviving every session
+/// (audit 2026-12-13, P3-2).
 pub fn archive_mismatched_journal(
     backup_dir: &std::path::Path,
     journal_model: &str,
@@ -721,12 +722,12 @@ pub fn default_backup_dir() -> PathBuf {
         .join("device-backups")
 }
 
-/// Сколько бэкапов конфигов хранить (аудит 2026-12-13, P2-4).
+/// How many config backups to keep (audit 2026-12-13, P2-4).
 pub const BACKUPS_KEEP: usize = 10;
 
-/// Retention бэкапов: оставить keep новейших led-*.bin/config-*.bin.
-/// Бэкап, на который ссылается журнал незавершённой записи, защищён от
-/// удаления (аварийный откат обязан его найти). Чужие файлы не трогаются.
+/// Backup retention: keep the `keep` newest led-*.bin/config-*.bin.
+/// The backup referenced by an interrupted-write journal is protected from
+/// deletion (the emergency rollback must find it). Foreign files are untouched.
 pub fn prune_backups(dir: &std::path::Path, keep: usize) {
     let protected: Option<PathBuf> = std::fs::read_to_string(dir.join(JOURNAL_FILE_NAME))
         .ok()
@@ -739,7 +740,7 @@ pub fn prune_backups(dir: &std::path::Path, keep: usize) {
         return;
     };
     let paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-    // Имя несёт millis-штамп; сортируем по нему (численно, не лексически).
+    // The name carries a millis timestamp; sort by it (numerically, not lexically).
     let mut files: Vec<(u64, PathBuf)> = paths
         .iter()
         .filter_map(|p| {
@@ -759,7 +760,7 @@ pub fn prune_backups(dir: &std::path::Path, keep: usize) {
         }
         let _ = std::fs::remove_file(&path);
     }
-    // Архивы журналов чужой модели (P3-2) — тоже с лимитом.
+    // Archives of foreign-model journals (P3-2) are capped too.
     let mut archived: Vec<(u64, PathBuf)> = paths
         .iter()
         .filter_map(|p| {
@@ -779,14 +780,14 @@ pub fn prune_backups(dir: &std::path::Path, keep: usize) {
     }
 }
 
-/// Retention в штатном каталоге бэкапов (вызов при старте демона и после
-/// завершения операции с конфигом).
+/// Retention in the default backup directory (called at daemon startup and
+/// after a config operation finishes).
 pub fn prune_default_backups() {
     prune_backups(&default_backup_dir(), BACKUPS_KEEP);
 }
 
-/// Сравнение записанного блоба с read-back: общий префикс обязан
-/// совпасть, хвосты за его пределами — быть нулевыми.
+/// Compare the written blob with the read-back: the common prefix must
+/// match, and the tails beyond it must be zero.
 pub fn config_blobs_match(written: &[u8], readback: &[u8]) -> bool {
     let n = written.len().min(readback.len());
     written[..n] == readback[..n]
@@ -794,15 +795,15 @@ pub fn config_blobs_match(written: &[u8], readback: &[u8]) -> bool {
         && readback[n..].iter().all(|b| *b == 0)
 }
 
-/// Яркость Basic LED из UI-процентов (0..100) в байт устройства:
-/// шкала Light у V1 — полный диапазон байта (дефолт SDK 150).
+/// Basic LED brightness from UI percent (0..100) to the device byte:
+/// the V1 Light scale spans the full byte range (SDK default 150).
 fn basic_led_light(brightness_pct: u8) -> u8 {
     ((brightness_pct as u16 * 255) / 100) as u8
 }
 
-/// Скорость streamlined (UI 0..100) → период Basic LED. Та же
-/// логарифмическая шкала, что `speed_to_loop_time` на странице
-/// подсветки UI: 0 — медленно (50), 100 — предельно быстро (0).
+/// Streamlined speed (UI 0..100) → Basic LED period. The same
+/// logarithmic scale as `speed_to_loop_time` on the UI lighting
+/// page: 0 — slow (50), 100 — as fast as possible (0).
 fn led_speed_to_period(speed: u8) -> u8 {
     let v = speed as f32;
     if v >= 100.0 {
@@ -839,9 +840,9 @@ pub fn led_summary(cfg: &flydigi_proto::config::LedConfig, bytes: usize) -> Stri
     )
 }
 
-/// Сводка основного конфига любого поколения: V2 — `parse_config`,
-/// V1 (Vader 2 / 2 Pro, версия 0.1) — `parse_config_v1`. Отдельного
-/// LED-блоба у V1 нет: подсветка показывается из Basic LED секции.
+/// Summary of the main config for any generation: V2 — `parse_config`,
+/// V1 (Vader 2 / 2 Pro, version 0.1) — `parse_config_v1`. V1 has no
+/// separate LED blob: the lighting is shown from the Basic LED section.
 pub fn device_summary_any(blob: &[u8]) -> Result<String, String> {
     if is_v1_config(blob) {
         parse_config_v1(blob).map(|cfg| device_summary_v1(&cfg, blob.len()))
@@ -978,14 +979,14 @@ mod tests {
         d
     }
 
-    /// Прокрутить Drain/Settle до отправки запроса/пакета.
+    /// Advance Drain/Settle until the request/packet is sent.
     fn advance(io: &mut MockIo, r: &mut DeviceOpRunner, now: &mut Instant) {
         *now += DRAIN + Duration::from_millis(1);
         assert!(r.tick(io, *now).is_none());
     }
 
-    /// Аудит 2026-12-13 (P2-4): retention бэкапов хранит keep новейших,
-    /// не трогает чужие файлы и защищает бэкап активного журнала.
+    /// Audit 2026-12-13 (P2-4): backup retention keeps the `keep` newest,
+    /// leaves foreign files alone and protects the active journal's backup.
     #[test]
     fn prune_backups_keeps_newest_and_protects_journal_backup() {
         let dir = tmp_dir("prune");
@@ -996,7 +997,7 @@ mod tests {
             std::fs::write(dir.join(format!("led-{}.bin", 2000 + i)), b"x").unwrap();
         }
         std::fs::write(dir.join("notes.txt"), b"x").unwrap();
-        // Архивы журналов чужой модели (P3-2) — тоже с лимитом keep.
+        // Archives of foreign-model journals (P3-2) are capped at keep too.
         for i in 0..12u64 {
             std::fs::write(
                 dir.join(format!("pending-device-write.archived-{}.txt", 3000 + i)),
@@ -1004,7 +1005,7 @@ mod tests {
             )
             .unwrap();
         }
-        // Журнал ссылается на самый старый бэкап — он защищён.
+        // The journal references the oldest backup — it is protected.
         let protected = dir.join("config-1000.bin");
         std::fs::write(
             dir.join(JOURNAL_FILE_NAME),
@@ -1020,8 +1021,8 @@ mod tests {
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        // 16 бэкапов − 6 лишних = 10, но защищённый старый остаётся сверх
-        // лимита: 11 бэкапов + журнал + notes.txt.
+        // 16 backups − 6 excess = 10, but the protected old one stays beyond
+        // the limit: 11 backups + journal + notes.txt.
         assert!(left.contains(&"config-1000.bin".to_string()));
         assert!(left.contains(&"led-2003.bin".to_string()));
         assert!(left.contains(&"notes.txt".to_string()));
@@ -1029,7 +1030,7 @@ mod tests {
         assert!(!left.contains(&"config-1001.bin".to_string()));
         let bins = left.iter().filter(|n| n.ends_with(".bin")).count();
         assert_eq!(bins, 11);
-        // 12 архивов − 2 лишних = 10 новейших.
+        // 12 archives − 2 excess = the 10 newest.
         assert!(!left.contains(&"pending-device-write.archived-3000.txt".to_string()));
         assert!(!left.contains(&"pending-device-write.archived-3001.txt".to_string()));
         assert!(left.contains(&"pending-device-write.archived-3011.txt".to_string()));
@@ -1061,12 +1062,12 @@ mod tests {
         let mut t = now;
         for attempt in 0..MAX_READ_ATTEMPTS {
             advance(&mut io, &mut r, &mut t);
-            // Пакеты не приходят — таймаут чтения.
+            // No packets arrive — read timeout.
             t += READ_TIMEOUT + Duration::from_millis(1);
             let res = r.tick(&mut io, t);
             if attempt + 1 < MAX_READ_ATTEMPTS {
                 assert!(res.is_none());
-                t += SETTLE; // Settle выдерживаем в advance
+                t += SETTLE; // Settle is waited out in advance
             } else {
                 assert!(res.unwrap().unwrap_err().contains("попытки исчерпаны"));
             }
@@ -1076,15 +1077,15 @@ mod tests {
 
     #[test]
     fn read_merges_packets_across_retries() {
-        // Живой Vader 2 теряет пакеты передачи 235 в каждой попытке:
-        // попытка 1 приносит половину, попытка 2 досылает остальное —
-        // ридер между попытками НЕ сбрасывается и блоб собирается.
+        // A live Vader 2 loses transfer-235 packets on every attempt:
+        // attempt 1 brings half, attempt 2 delivers the rest —
+        // the reader is NOT reset between attempts and the blob assembles.
         let now = Instant::now();
         let mut r = DeviceOpRunner::new(DeviceConfigOp::ReadDevice, now);
         let mut io = MockIo::default();
         let mut t = now;
         let mut raw = vec![0u8; CONFIG_BLOB_LEN];
-        raw[0] = 1; // версия 1.x принимается parse_config (0.0 — нет)
+        raw[0] = 1; // version 1.x is accepted by parse_config (0.0 is not)
         let blob = serialize_config(&parse_config(&raw).unwrap());
         let packets = read_packets(&blob, false);
         advance(&mut io, &mut r, &mut t);
@@ -1118,8 +1119,8 @@ mod tests {
 
     #[test]
     fn read_fails_after_stalled_retries_despite_early_progress() {
-        // Прогресс был, но потом устройство перестало присылать новое:
-        // отказ после MAX_READ_ATTEMPTS попыток подряд без прогресса.
+        // There was progress, but then the device stopped sending anything new:
+        // failure after MAX_READ_ATTEMPTS consecutive attempts without progress.
         let now = Instant::now();
         let mut r = DeviceOpRunner::new(DeviceConfigOp::ReadDevice, now);
         let mut io = MockIo::default();
@@ -1132,7 +1133,7 @@ mod tests {
         for p in packets.iter().take(10) {
             r.feed(p);
         }
-        // Попытка 1 с прогрессом → не отказ, а повтор.
+        // Attempt 1 with progress → not a failure, but a retry.
         t += READ_TIMEOUT + Duration::from_millis(1);
         assert!(r.tick(&mut io, t).is_none());
         let mut result = None;
@@ -1151,7 +1152,7 @@ mod tests {
 
     #[test]
     fn device_summary_any_dispatches_v1_blob() {
-        // Живой Vader 2: версия 0.1, LED в основном блобе (команды 229 нет).
+        // Live Vader 2: version 0.1, LED in the main blob (no command 229).
         let mut blob = vec![0xFFu8; CONFIG_BLOB_LEN];
         blob[0] = 0;
         blob[1] = 1;
@@ -1162,7 +1163,7 @@ mod tests {
         assert!(s.contains("поколение V1"), "{s}");
         assert!(s.contains("период 30"), "{s}");
         assert!(s.contains("[00, 74, FF]"), "{s}");
-        // V2-блоб по-прежнему идёт через parse_config.
+        // A V2 blob still goes through parse_config.
         let mut raw = vec![0u8; CONFIG_BLOB_LEN];
         raw[0] = 1;
         let s2 = device_summary_any(&raw).unwrap();
@@ -1170,9 +1171,9 @@ mod tests {
         assert!(!s2.contains("поколение V1"), "{s2}");
     }
 
-    /// Синтетический V1-блоб на 520 байт (52 пакета чтения) по земельным
-    /// меткам живого Vader 2: имя GBK, LED (32, mode 0, period 30,
-    /// цвета 00 74 FF), дефолтные стики.
+    /// Synthetic 520-byte V1 blob (52 read packets) based on ground-truth
+    /// captures from a live Vader 2: GBK name, LED (32, mode 0, period 30,
+    /// colors 00 74 FF), default sticks.
     fn v1_blob() -> Vec<u8> {
         let cfg = DeviceConfigV1 {
             version: [0, 1],
@@ -1200,8 +1201,8 @@ mod tests {
 
     #[test]
     fn set_led_v1_steady_patches_basic_led_in_main_config() {
-        // V1-модель: чтение/запись идут основным конфигом (235/234),
-        // патчится только Basic LED, остальное — байт-в-байт из бэкапа.
+        // V1 model: read/write go through the main config (235/234),
+        // only Basic LED is patched, the rest is byte-for-byte from the backup.
         let dir = tmp_dir("v1led");
         let now = Instant::now();
         let backup_blob = v1_blob();
@@ -1209,7 +1210,7 @@ mod tests {
         let mut expected_cfg = parse_config_v1(&backup_blob).unwrap();
         expected_cfg.led.color0 = [255, 0, 0];
         expected_cfg.led.color1 = [255, 0, 0];
-        expected_cfg.led.light = 255; // brightness 100% → байт 255
+        expected_cfg.led.light = 255; // brightness 100% → byte 255
         let expected_blob = serialize_config_v1(&expected_cfg);
         let mut r = DeviceOpRunner::new(
             DeviceConfigOp::SetLedV1Steady {
@@ -1250,21 +1251,21 @@ mod tests {
         assert_eq!(basic_led_light(100), 255);
     }
 
-    /// Прокрутить запись блоба с ACK на каждый пакет.
+    /// Drive the blob write with an ACK for every packet.
     fn drive_write(io: &mut MockIo, r: &mut DeviceOpRunner, t: &mut Instant) {
         drive_write_for(io, r, t, true)
     }
 
     fn drive_write_for(io: &mut MockIo, r: &mut DeviceOpRunner, t: &mut Instant, led: bool) {
-        advance(io, r, t); // заголовок
-        let mut idx: u8 = 255; // ACK заголовка
+        advance(io, r, t); // header
+        let mut idx: u8 = 255; // header ACK
         loop {
             r.feed(&ack_packet_for(idx, led));
             *t += Duration::from_millis(1);
             if r.tick(io, *t).is_some() {
                 panic!("запись не должна завершиться ошибкой");
             }
-            // Если сессия завершилась, tick перевёл в Drain read-back.
+            // If the session finished, tick moved to the read-back Drain.
             if r.stage != Stage::Write {
                 break;
             }
@@ -1286,7 +1287,7 @@ mod tests {
         .with_backup_dir(dir.clone());
         let mut io = MockIo::default();
         let mut t = now;
-        // Чтение бэкапа.
+        // Reading the backup.
         advance(&mut io, &mut r, &mut t);
         let backup_blob = steady_blob([0, 0, 255]);
         for p in read_packets(&backup_blob, true) {
@@ -1295,10 +1296,10 @@ mod tests {
         assert!(r.tick(&mut io, t).is_none());
         assert_eq!(r.phase, Phase::WriteNew);
         assert!(std::fs::read_dir(&dir).unwrap().count() >= 1);
-        // Запись нового блоба.
+        // Writing the new blob.
         drive_write(&mut io, &mut r, &mut t);
         assert_eq!(r.phase, Phase::ReadBack);
-        // Read-back совпадает.
+        // Read-back matches.
         advance(&mut io, &mut r, &mut t);
         let expected = steady_blob([255, 0, 0]);
         for p in read_packets(&expected, true) {
@@ -1330,14 +1331,14 @@ mod tests {
         }
         r.tick(&mut io, t);
         drive_write(&mut io, &mut r, &mut t);
-        // Read-back НЕ совпал (устройство применило не всё).
+        // Read-back did NOT match (the device did not apply everything).
         advance(&mut io, &mut r, &mut t);
         for p in read_packets(&steady_blob([0, 255, 0]), true) {
             r.feed(&p);
         }
         assert!(r.tick(&mut io, t).is_none());
         assert_eq!(r.phase, Phase::RollbackWrite);
-        // Откат записью бэкапа.
+        // Rollback by writing the backup.
         drive_write(&mut io, &mut r, &mut t);
         assert_eq!(r.phase, Phase::RollbackRead);
         advance(&mut io, &mut r, &mut t);
@@ -1368,33 +1369,33 @@ mod tests {
             r.feed(&p);
         }
         r.tick(&mut io, t);
-        // Заголовок + первые пакеты с ACK.
+        // Header + first packets with ACK.
         advance(&mut io, &mut r, &mut t);
         r.feed(&ack_packet(255));
         t += Duration::from_millis(1);
         r.tick(&mut io, t);
-        // Один пакет ACK не получает: 3 таймаута → пропуск → продолжение.
+        // One packet gets no ACK: 3 timeouts → skip → continue.
         for _ in 0..3 {
             t += ACK_TIMEOUT + Duration::from_millis(1);
             assert!(r.tick(&mut io, t).is_none());
         }
         assert_eq!(r.stage, Stage::Drain);
-        // Остальные пакеты подтверждаем.
+        // Acknowledge the remaining packets.
         drive_write(&mut io, &mut r, &mut t);
         assert_eq!(r.phase, Phase::ReadBack);
         advance(&mut io, &mut r, &mut t);
         for p in read_packets(&steady_blob([255, 0, 0]), true) {
             r.feed(&p);
         }
-        // Read-back совпал — потерянный ACK не считается провалом.
+        // Read-back matched — a lost ACK is not treated as a failure.
         assert!(r.tick(&mut io, t).unwrap().is_ok());
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn readback_timeout_rolls_back_to_backup() {
-        // Аудит 2026-12-10: несобранный read-back раньше завершался
-        // ошибкой без отката — в устройстве оставался новый блоб.
+        // Audit 2026-12-10: an incomplete read-back used to end in an
+        // error without rollback — the device kept the new blob.
         let dir = tmp_dir("rbtimeout");
         let now = Instant::now();
         let mut r = DeviceOpRunner::new(
@@ -1415,7 +1416,7 @@ mod tests {
         r.tick(&mut io, t);
         drive_write(&mut io, &mut r, &mut t);
         assert_eq!(r.phase, Phase::ReadBack);
-        // Read-back не приходит: MAX_READ_ATTEMPTS попыток с таймаутом.
+        // Read-back never arrives: MAX_READ_ATTEMPTS attempts with timeouts.
         advance(&mut io, &mut r, &mut t);
         for attempt in 0..MAX_READ_ATTEMPTS {
             t += READ_TIMEOUT + Duration::from_millis(1);
@@ -1429,7 +1430,7 @@ mod tests {
             }
         }
         assert_eq!(r.phase, Phase::RollbackWrite);
-        // Откат записью бэкапа + подтверждение.
+        // Rollback by writing the backup + verification.
         drive_write(&mut io, &mut r, &mut t);
         assert_eq!(r.phase, Phase::RollbackRead);
         advance(&mut io, &mut r, &mut t);
@@ -1443,8 +1444,8 @@ mod tests {
 
     #[test]
     fn journal_recovers_interrupted_write() {
-        // Аудит 2026-12-10: падение посреди записи раньше теряло бэкап.
-        // Журнал пишется до первой записи; следующая сессия откатывает.
+        // Audit 2026-12-10: a crash mid-write used to lose the backup.
+        // The journal is written before the first write; the next session rolls back.
         let dir = tmp_dir("journal");
         let now = Instant::now();
         let backup_blob = steady_blob([0, 0, 255]);
@@ -1468,14 +1469,14 @@ mod tests {
             let journal = std::fs::read_to_string(dir.join(JOURNAL_FILE_NAME)).unwrap();
             assert!(journal.contains("kind=led"), "{journal}");
             assert!(journal.contains("backup_path="), "{journal}");
-            // "Падение" — раннер просто бросаем здесь.
+            // The "crash" — we simply drop the runner here.
         }
         let op = recovery_op_from_journal(&dir).expect("операция отката из журнала");
         let DeviceConfigOp::RollbackLed { backup } = op else {
             panic!("ожидался RollbackLed, получено {op:?}");
         };
         assert!(config_blobs_match(&backup, &backup_blob));
-        // Recovery выполняет откат и чистит журнал по подтверждении.
+        // Recovery performs the rollback and clears the journal once confirmed.
         let mut r = DeviceOpRunner::new(DeviceConfigOp::RollbackLed { backup }, Instant::now())
             .with_backup_dir(dir.clone());
         let mut io = MockIo::default();
@@ -1491,8 +1492,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Аудит 2026-12-13 (P3-2): журнал несёт модель устройства; журнал
-    /// чужой модели архивируется с warn вместо вечного «откат не подтверждён».
+    /// Audit 2026-12-13 (P3-2): the journal carries the device model; a
+    /// foreign-model journal is archived with a warn instead of an endless "rollback not confirmed".
     #[test]
     fn journal_model_mismatch_archives_instead_of_rollback() {
         let dir = tmp_dir("journal-model");
@@ -1513,9 +1514,9 @@ mod tests {
         let text = std::fs::read_to_string(dir.join(JOURNAL_FILE_NAME)).unwrap();
         assert!(text.contains("device=flydigi-v1"), "{text}");
         assert!(text.contains("model=Vader 4 Pro"), "{text}");
-        // Та же модель — откат доступен.
+        // Same model — rollback is available.
         assert!(recovery_op_from_journal(&dir).is_some());
-        // Другая модель — архив; журнал больше не триггерит откат.
+        // Different model — archive; the journal no longer triggers a rollback.
         archive_mismatched_journal(&dir, "Vader 4 Pro", "Vader 2");
         assert!(!dir.join(JOURNAL_FILE_NAME).exists());
         assert!(recovery_op_from_journal(&dir).is_none());
@@ -1536,12 +1537,12 @@ mod tests {
 
     #[test]
     fn set_device_config_full_cycle() {
-        // Сырая запись основного конфига через демона (этап 2): тот же
-        // safety-цикл, что у LED, но blob и сводка — device-сторона.
+        // Raw main-config write through the daemon (stage 2): the same
+        // safety cycle as for LED, but the blob and summary are the device side.
         let dir = tmp_dir("devcycle");
         let now = Instant::now();
         let mut raw = vec![0u8; CONFIG_BLOB_LEN];
-        raw[0] = 1; // версия 1.x принимается parse_config (0.0 — нет)
+        raw[0] = 1; // version 1.x is accepted by parse_config (0.0 is not)
         let base_cfg = parse_config(&raw).unwrap();
         let backup_blob = serialize_config(&base_cfg);
         let mut new_cfg = base_cfg.clone();

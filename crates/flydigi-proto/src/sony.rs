@@ -1,30 +1,30 @@
-//! Sony DualShock 4 / DualSense / DualSense Edge через evdev.
+//! Sony DualShock 4 / DualSense / DualSense Edge via evdev.
 //!
-//! Raw HID этих контроллеров разбирает ядро (`hid-playstation`, mainline
-//! с Linux 5.12): оно создаёт evdev-узлы gamepad, Motion Sensors и
-//! Touchpad, отдаёт калиброванную вибрацию FF_RUMBLE и нормальные
-//! диапазоны осей. Демон читает те же evdev-события, что и XInput-пад,
-//! но с другим маппингом и нормализацией — этот модуль чистая логика
-//! без I/O, как [`crate::xinput`].
+//! The raw HID of these controllers is parsed by the kernel (`hid-playstation`,
+//! mainline since Linux 5.12): it creates the gamepad, Motion Sensors, and
+//! Touchpad evdev nodes, provides calibrated FF_RUMBLE vibration and normal
+//! axis ranges. The daemon reads the same evdev events as for an XInput pad,
+//! but with different mapping and normalization — this module is pure logic
+//! with no I/O, like [`crate::xinput`].
 //!
-//! Gamepad-узел (стандартная evdev-раскладка, НЕ квирк xpad):
+//! Gamepad node (standard evdev layout, NOT the xpad quirk):
 //! - BTN_SOUTH=Cross→A, BTN_EAST=Circle→B, BTN_WEST=Square→X,
 //!   BTN_NORTH=Triangle→Y; BTN_TL/TL2→LB/LT, BTN_TR/TR2→RB/RT;
 //!   BTN_SELECT=Create/Share→BACK, BTN_START=Options→START,
 //!   BTN_MODE=PS→GUIDE, BTN_THUMBL/THUMBR→LS/RS;
-//! - BTN_TRIGGER_HAPPY1..4 (только DualSense Edge) → M1..M4;
-//! - оси ABS_X/Y, ABS_RX/RY — стики (обычно 0..255, центр 128),
-//!   ABS_Z/RZ — триггеры (0..255), ABS_HAT0X/Y — крестовина (-1..1).
-//!   Диапазоны берутся из AbsInfo устройства, а не хардкодятся.
+//! - BTN_TRIGGER_HAPPY1..4 (DualSense Edge only) → M1..M4;
+//! - axes ABS_X/Y, ABS_RX/RY — sticks (usually 0..255, center 128),
+//!   ABS_Z/RZ — triggers (0..255), ABS_HAT0X/Y — D-pad (-1..1).
+//!   Ranges are taken from the device's AbsInfo, not hardcoded.
 //!
-//! Узел Motion Sensors: gyro на ABS_RX/RY/RZ в единицах 1/1024 °/с,
-//! accel на ABS_X/Y/Z в единицах 1/8192 g. Порядок осей DeviceState
-//! [pitch, yaw, roll]: pitch=RX (наклон вперёд/назад), yaw=RZ (поворот),
-//! roll=RY. Знаки и порядок осей на железе не сверялись — experimental.
+//! Motion Sensors node: gyro on ABS_RX/RY/RZ in units of 1/1024 °/s,
+//! accel on ABS_X/Y/Z in units of 1/8192 g. DeviceState axis order
+//! [pitch, yaw, roll]: pitch=RX (tilt forward/back), yaw=RZ (turn),
+//! roll=RY. Signs and axis order were not cross-checked on hardware — experimental.
 //!
-//! Не поддерживается на этом этапе: тачпад (узел Touchpad, клик и
-//! координаты), lightbar/LED, батарея, адаптивные триггеры DualSense
-//! (ядро их в mainline не экспортирует), микрофон и кнопка mute.
+//! Not supported at this stage: touchpad (Touchpad node, click and
+//! coordinates), lightbar/LED, battery, DualSense adaptive triggers
+//! (the kernel does not export them in mainline), microphone and mute button.
 
 use crate::state::{Buttons, DeviceState, Hat};
 use crate::xinput::{EV_ABS, EV_KEY};
@@ -36,7 +36,7 @@ pub const DS4_DONGLE_PID: u16 = 0x0ba0;
 pub const DUALSENSE_PID: u16 = 0x0ce6;
 pub const DUALSENSE_EDGE_PID: u16 = 0x0df2;
 
-/// Вид подключённого Sony-контроллера по VID/PID (одинаковы на USB и BT).
+/// Kind of connected Sony controller by VID/PID (identical on USB and BT).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SonyKind {
     DualShock4,
@@ -57,7 +57,7 @@ impl SonyKind {
         }
     }
 
-    /// Канонический `device_kind` демона и значение `device` профиля.
+    /// Canonical daemon `device_kind` and profile `device` value.
     pub fn connected_kind(self) -> &'static str {
         match self {
             Self::DualShock4 => "dualshock4",
@@ -74,19 +74,19 @@ impl SonyKind {
         }
     }
 
-    /// Лепестки под ручками есть только у DualSense Edge
+    /// Back paddles exist only on the DualSense Edge
     /// (BTN_TRIGGER_HAPPY1..4 → M1..M4).
     pub fn has_back_paddles(self) -> bool {
         matches!(self, Self::DualSenseEdge)
     }
 }
 
-/// Известный Sony-контроллер по VID/PID.
+/// Known Sony controller by VID/PID.
 pub fn sony_kind(vid: u16, pid: u16) -> Option<SonyKind> {
     SonyKind::from_vid_pid(vid, pid)
 }
 
-// Коды evdev (совпадают с xinput.rs; здесь своя карта раскладки Sony).
+// evdev codes (same as xinput.rs; the Sony layout has its own map here).
 pub const BTN_SOUTH: u16 = 304;
 pub const BTN_EAST: u16 = 305;
 pub const BTN_NORTH: u16 = 307;
@@ -112,7 +112,7 @@ pub const ABS_RZ: u16 = 5;
 pub const ABS_HAT0X: u16 = 16;
 pub const ABS_HAT0Y: u16 = 17;
 
-/// Диапазон оси из AbsInfo устройства (стики Sony обычно 0..255).
+/// Axis range from the device's AbsInfo (Sony sticks are usually 0..255).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AxisRange {
     pub min: i32,
@@ -137,7 +137,7 @@ impl Default for AxisRange {
     }
 }
 
-/// Диапазоны осей gamepad-узла из AbsInfo устройства.
+/// Gamepad-node axis ranges from the device's AbsInfo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SonyRanges {
     pub lx: AxisRange,
@@ -148,21 +148,21 @@ pub struct SonyRanges {
     pub rt: AxisRange,
 }
 
-/// Нормализация стика по диапазону устройства в i16 (-32768..32767):
-/// центр диапазона — ноль, края — полные отклонения.
+/// Stick normalization by the device range to i16 (-32768..32767):
+/// the range center is zero, the edges are full deflection.
 pub fn normalize_stick(value: i32, range: AxisRange) -> i16 {
     let (center, half) = range.center_span();
     (((value as f32 - center) / half) * 32767.0).clamp(-32768.0, 32767.0) as i16
 }
 
-/// Нормализация триггера по диапазону устройства в 0..255.
+/// Trigger normalization by the device range to 0..255.
 pub fn normalize_trigger(value: i32, range: AxisRange) -> u8 {
     let span = (range.max - range.min).max(1);
     (((value - range.min) * 255) / span).clamp(0, 255) as u8
 }
 
-/// Накопительное состояние Sony-пада: события gamepad-узла и узла
-/// Motion Sensors складываются в один [`DeviceState`].
+/// Accumulated Sony pad state: events from the gamepad node and the
+/// Motion Sensors node are folded into a single [`DeviceState`].
 #[derive(Debug, Clone)]
 pub struct SonyState {
     state: DeviceState,
@@ -199,8 +199,8 @@ impl SonyState {
     }
 
     fn set_button(&mut self, flag: Buttons, pressed: bool) -> bool {
-        // Повторное событие той же кнопки не будит движок лишним кадром
-        // (аудит 2026-12-13, P3-6).
+        // A repeated event for the same button does not wake the engine with an extra frame
+        // (audit 2026-12-13, P3-6).
         if self.state.buttons.contains(flag) == pressed {
             return false;
         }
@@ -208,8 +208,8 @@ impl SonyState {
         true
     }
 
-    /// Применить событие gamepad-узла. True — состояние изменилось
-    /// (SYN, цифровые BTN_TL2/TR2/BTN_TL2-дубли и неизвестное — false).
+    /// Apply a gamepad-node event. True means the state changed
+    /// (SYN, digital BTN_TL2/TR2/BTN_TL2 duplicates, and unknown codes return false).
     pub fn apply(&mut self, ev_type: u16, code: u16, value: i32) -> bool {
         match ev_type {
             EV_KEY => {
@@ -230,8 +230,8 @@ impl SonyState {
                     BTN_TRIGGER_HAPPY2 => self.set_button(Buttons::M2, pressed),
                     BTN_TRIGGER_HAPPY3 => self.set_button(Buttons::M3, pressed),
                     BTN_TRIGGER_HAPPY4 => self.set_button(Buttons::M4, pressed),
-                    // BTN_TL2/BTN_TR2 (312/313) не используем: цифровой
-                    // триггер синтезируется из аналогового порога ниже.
+                    // BTN_TL2/BTN_TR2 (312/313) are not used: the digital
+                    // trigger is synthesized from the analog threshold below.
                     _ => false,
                 }
             }
@@ -278,8 +278,8 @@ impl SonyState {
         }
     }
 
-    /// Применить событие узла Motion Sensors (gyro/accel). True —
-    /// событие разобрано; остальные узлы/коды игнорируются.
+    /// Apply a Motion Sensors node event (gyro/accel). True means
+    /// the event was handled; other nodes/codes are ignored.
     pub fn apply_motion(&mut self, ev_type: u16, code: u16, value: i32) -> bool {
         if ev_type != EV_ABS {
             return false;
@@ -330,7 +330,7 @@ mod tests {
         assert_eq!(sony_kind(0x054c, 0x0ba0), Some(SonyKind::DualShock4));
         assert_eq!(sony_kind(0x054c, 0x0ce6), Some(SonyKind::DualSense));
         assert_eq!(sony_kind(0x054c, 0x0df2), Some(SonyKind::DualSenseEdge));
-        assert_eq!(sony_kind(0x054c, 0x0268), None); // DualShock 3 не поддерживаем
+        assert_eq!(sony_kind(0x054c, 0x0268), None); // DualShock 3 is not supported
         assert_eq!(sony_kind(0x04b4, 0x2412), None);
         assert!(SonyKind::DualSenseEdge.has_back_paddles());
         assert!(!SonyKind::DualSense.has_back_paddles());
@@ -342,8 +342,8 @@ mod tests {
     #[test]
     fn sony_buttons_use_standard_evdev_layout() {
         let mut s = SonyState::new();
-        // Стандартная раскладка ядра: NORTH=Triangle, WEST=Square —
-        // наоборот относительно квирка xpad в xinput.rs.
+        // Standard kernel layout: NORTH=Triangle, WEST=Square —
+        // the opposite of the xpad quirk in xinput.rs.
         assert!(s.apply(EV_KEY, BTN_NORTH, 1));
         assert!(s.state().buttons.contains(Buttons::Y));
         assert!(s.apply(EV_KEY, BTN_WEST, 1));
@@ -360,7 +360,7 @@ mod tests {
         assert!(s.state().buttons.contains(Buttons::M3));
         assert!(s.apply(EV_KEY, BTN_SOUTH, 0));
         assert!(!s.state().buttons.contains(Buttons::A));
-        // Цифровые TL2/TR2 игнорируются (аналоговый порог синтезирует LT/RT).
+        // Digital TL2/TR2 are ignored (the analog threshold synthesizes LT/RT).
         assert!(!s.apply(EV_KEY, 312, 1));
         assert!(!s.apply(EV_KEY, 313, 1));
         assert!(!s.apply(EV_SYN, 0, 0));
@@ -368,8 +368,8 @@ mod tests {
 
     #[test]
     fn repeated_button_event_is_not_a_change() {
-        // Аудит 2026-12-13 (P3-6): повтор того же состояния кнопки не
-        // должен давать кадр движку.
+        // Audit 2026-12-13 (P3-6): a repeat of the same button state
+        // must not produce a frame for the engine.
         let mut s = SonyState::new();
         assert!(s.apply(EV_KEY, BTN_SOUTH, 1));
         assert!(!s.apply(EV_KEY, BTN_SOUTH, 1));
@@ -381,7 +381,7 @@ mod tests {
 
     #[test]
     fn sony_axes_normalize_by_range() {
-        // Диапазон 0..255 по умолчанию: центр 128 ≈ 0, края — экстремумы.
+        // Default range 0..255: center 128 ≈ 0, edges are the extremes.
         let mut s = SonyState::new();
         assert!(s.apply(EV_ABS, ABS_X, 128));
         assert!(s.state().lx.abs() <= 129);
@@ -389,13 +389,13 @@ mod tests {
         assert_eq!(s.state().lx, 32767);
         assert!(s.apply(EV_ABS, ABS_X, 0));
         assert_eq!(s.state().lx, -32767);
-        // Триггер: аналоговый ход и цифровой флаг с порога 128.
+        // Trigger: analog travel plus a digital flag from the 128 threshold.
         assert!(s.apply(EV_ABS, ABS_Z, 100));
         assert!(!s.state().buttons.contains(Buttons::LT_DIGITAL));
         assert!(s.apply(EV_ABS, ABS_Z, 200));
         assert_eq!(s.state().lt, 200);
         assert!(s.state().buttons.contains(Buttons::LT_DIGITAL));
-        // Нестандартный диапазон из AbsInfo (напр. 0..1023) масштабируется.
+        // A non-standard range from AbsInfo (e.g. 0..1023) is scaled.
         let s2 = SonyState::with_ranges(SonyRanges {
             lx: AxisRange::new(0, 1023),
             ..SonyRanges::default()
@@ -417,7 +417,7 @@ mod tests {
             .state()
             .buttons
             .contains(Buttons::DPAD_UP | Buttons::DPAD_RIGHT));
-        // Motion Sensors: gyro 1/1024 °/с, accel 1/8192 g.
+        // Motion Sensors: gyro 1/1024 °/s, accel 1/8192 g.
         assert!(s.apply_motion(EV_ABS, ABS_RX, 1024));
         assert!((s.state().gyro[0] - 1.0).abs() < 1e-6);
         assert!(s.apply_motion(EV_ABS, ABS_RZ, -2048));

@@ -1,33 +1,33 @@
-//! Паттерны вибрации (Rumble Patterns): именованные последовательности
-//! шагов «вибрация (сила + длительность) / пауза», optionally зацикленные.
-//! Назначаются ПОВЕРХ любого маппинга кнопки (`Layer.rumble`), не заменяя
-//! действие: например, триггер → ЛКМ + паттерн отдачи. Исполнение — через
-//! существующий [`ComboPlayer`](crate::combos::ComboPlayer): паттерн
-//! понижается до [`Combo`] с шагами Rumble/Pause и `repeat` (0 — цикл).
+//! Rumble Patterns: named sequences of "rumble (strength + duration) / pause"
+//! steps, optionally looped. They are assigned ON TOP of any button mapping
+//! (`Layer.rumble`) without replacing the action: e.g. trigger → LMB + a recoil
+//! pattern. Execution goes through the existing
+//! [`ComboPlayer`](crate::combos::ComboPlayer): the pattern is lowered to a
+//! [`Combo`] with Rumble/Pause steps and `repeat` (0 — loop).
 //!
-//! Модель хранит per-motor силы (как `ComboStep::Rumble`); UI-ползунок
-//! «сила» пишет `left = right`, расширенный режим редактирует все четыре
-//! мотора. Моторы триггеров доступны только у V4P (демон зануляет LT/RT
-//! для остальных моделей).
+//! The model stores per-motor strengths (like `ComboStep::Rumble`); the UI
+//! "strength" slider writes `left = right`, the advanced mode edits all four
+//! motors. Trigger motors are available only on the V4P (the daemon zeroes
+//! LT/RT for other models).
 
 use serde::{Deserialize, Serialize};
 
 use crate::combos::{Combo, ComboStep};
 
-/// Максимум шагов в одном паттерне.
+/// Maximum number of steps in a single pattern.
 pub const MAX_RUMBLE_PATTERN_STEPS: usize = 64;
-/// Максимум паттернов в профиле/библиотеке.
+/// Maximum number of patterns in a profile/library.
 pub const MAX_RUMBLE_PATTERNS: usize = 64;
-/// Длительность шага вибрации, мс (как у комбо).
+/// Rumble step duration, in ms (same as combos).
 pub const MAX_RUMBLE_STEP_MS: u64 = 10_000;
-/// Длительность паузы, мс (как у комбо).
+/// Pause duration, in ms (same as combos).
 pub const MAX_RUMBLE_PAUSE_MS: u64 = 60_000;
 
-/// Шаг паттерна: только вибрация и пауза (без кнопок/клавиш/стиков).
+/// Pattern step: rumble and pause only (no buttons/keys/sticks).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RumbleStep {
-    /// Импульс вибрации: per-motor силы 0..=255 + длительность.
+    /// Rumble pulse: per-motor strengths 0..=255 + duration.
     Rumble {
         left: u8,
         right: u8,
@@ -37,13 +37,13 @@ pub enum RumbleStep {
         right_trigger: u8,
         duration_ms: u64,
     },
-    /// Тишина между импульсами.
+    /// Silence between pulses.
     Pause { ms: u64 },
 }
 
-/// Именованный паттерн вибрации. `looped` — зациклить (бесконечно, пока
-/// активен источник: кнопка зажата в `while_held` или до повторного нажатия
-/// в `toggle`).
+/// Named rumble pattern. `looped` — loop it (infinitely while the source is
+/// active: the button is held in `while_held`, or until the next press
+/// in `toggle`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RumblePattern {
@@ -98,8 +98,8 @@ impl RumblePattern {
         Ok(())
     }
 
-    /// Понижение до комбо для исполнения существующим `ComboPlayer`:
-    /// Rumble/Pause → одноимённые шаги комбо, `repeat` = 0 (цикл) или 1.
+    /// Lowering to a combo for execution by the existing `ComboPlayer`:
+    /// Rumble/Pause → the corresponding combo steps, `repeat` = 0 (loop) or 1.
     pub fn to_combo(&self) -> Combo {
         let steps = self
             .steps
@@ -129,31 +129,31 @@ impl RumblePattern {
     }
 }
 
-/// Режим привязки паттерна к кнопке.
+/// Mode for binding a pattern to a button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RumbleMode {
-    /// Играть/циклить пока кнопка зажата; стоп по отпусканию.
+    /// Play/loop while the button is held; stop on release.
     #[default]
     WhileHeld,
-    /// Нажал — старт, нажал ещё раз — стоп (не зависит от удержания).
+    /// Press — start, press again — stop (independent of holding).
     Toggle,
 }
 
-/// Привязка паттерна поверх маппинга кнопки (в слое, как активаторы).
-/// Кнопка может не иметь действия в `map` — тогда паттерн единственный
-/// её эффект; обычно же вибрация добавляется к существующему действию.
+/// Binding of a pattern on top of a button mapping (in a layer, like activators).
+/// The button may have no action in `map` — then the pattern is its only
+/// effect; usually, though, rumble is added to an existing action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RumbleBinding {
-    /// Имя паттерна из `Profile.rumble_patterns` (или глобальной библиотеки).
+    /// Pattern name from `Profile.rumble_patterns` (or the global library).
     pub pattern: String,
     #[serde(default)]
     pub mode: RumbleMode,
 }
 
-/// Глобальная библиотека паттернов (персистентность демона, обмен с UI).
-/// TOML-файл `~/.config/flystation/rumble-patterns.toml`.
+/// Global pattern library (daemon persistence, exchange with the UI).
+/// TOML file `~/.config/flystation/rumble-patterns.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RumblePatternLibrary {
@@ -176,7 +176,7 @@ impl RumblePatternLibrary {
         Ok(())
     }
 
-    /// Upsert по имени: заменяет существующий или добавляет новый.
+    /// Upsert by name: replaces an existing pattern or adds a new one.
     pub fn upsert(&mut self, pattern: RumblePattern) {
         if let Some(slot) = self.patterns.iter_mut().find(|p| p.name == pattern.name) {
             *slot = pattern;
@@ -185,7 +185,7 @@ impl RumblePatternLibrary {
         }
     }
 
-    /// Удаляет паттерн по имени; возвращает true, если он был.
+    /// Removes a pattern by name; returns true if it existed.
     pub fn remove(&mut self, name: &str) -> bool {
         let before = self.patterns.len();
         self.patterns.retain(|p| p.name != name);
@@ -224,7 +224,7 @@ mod tests {
         let toml = toml::to_string(&p).unwrap();
         let back: RumblePattern = toml::from_str(&toml).unwrap();
         assert_eq!(p, back);
-        // looped и trigger-моторы optional (обратная совместимость).
+        // looped and trigger motors are optional (backward compatibility).
         let minimal: RumblePattern = toml::from_str(
             "name = 'x'\n[[steps]]\ntype = 'rumble'\nleft = 100\nright = 100\nduration_ms = 50\n",
         )
@@ -305,7 +305,7 @@ mod tests {
         lib.upsert(recoil());
         assert_eq!(lib.patterns.len(), 1);
         assert!(lib.get("recoil").is_some());
-        // upsert по имени заменяет, не дублирует.
+        // upsert by name replaces, does not duplicate.
         let mut edited = recoil();
         edited.looped = false;
         lib.upsert(edited);
@@ -314,7 +314,7 @@ mod tests {
         assert!(lib.remove("recoil"));
         assert!(!lib.remove("recoil"));
         assert!(lib.get("recoil").is_none());
-        // дубли имён запрещены.
+        // duplicate names are forbidden.
         lib.upsert(recoil());
         lib.patterns.push(recoil());
         assert!(lib.validate().is_err());

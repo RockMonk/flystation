@@ -1,8 +1,8 @@
-//! Редактор radial-меню (Фаза 4b) и колесо-оверлей.
-//! Меню открывается удержанием кнопки с Action::Radial, сектор
-//! выбирается правым стиком, действие сектора срабатывает
-//! импульсом при отпускании кнопки (движок input-engine).
-//! Правки применяет app.rs через черновик профиля.
+//! Radial menu editor (Phase 4b) and the wheel overlay.
+//! The menu opens while a button with Action::Radial is held, the sector
+//! is selected with the right stick, and the sector's action fires
+//! as a pulse when the button is released (the input-engine crate).
+//! Edits are applied by app.rs through the profile draft.
 
 use crate::pages::layout::{
     button_names_for_kind, mouse_choices, options_with_current, short_button_name,
@@ -18,8 +18,8 @@ use input_engine::profile::{
 };
 use std::f32::consts::TAU;
 
-/// Вид цели сектора: цель хранится строкой с префиксом
-/// `key:` / `button:` / `mouse:` / `combo:` (как маппинги зон).
+/// Sector target kind: the target is stored as a string with a
+/// `key:` / `button:` / `mouse:` / `combo:` prefix (like zone mappings).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SectorTargetKind {
     Key,
@@ -60,7 +60,7 @@ pub enum RadialMessage {
     SectorTargetValueChanged(usize, usize, String),
 }
 
-/// Вид цели сектора по её строке.
+/// Sector target kind derived from its string.
 pub fn sector_target_kind(target: &str) -> SectorTargetKind {
     if target.starts_with("combo:") {
         return SectorTargetKind::Combo;
@@ -72,8 +72,8 @@ pub fn sector_target_kind(target: &str) -> SectorTargetKind {
     }
 }
 
-/// Значение цели сектора без префикса (код клавиши/кнопки/мыши
-/// или имя макроса).
+/// Sector target value without the prefix (key/button/mouse code
+/// or macro name).
 pub fn sector_target_value(target: &str) -> &str {
     if let Some(name) = target.strip_prefix("combo:") {
         return name;
@@ -81,7 +81,7 @@ pub fn sector_target_value(target: &str) -> &str {
     parse_target(target).map(|(_, code)| code).unwrap_or(target)
 }
 
-/// Цель по умолчанию при смене вида сектора.
+/// Default target when the sector kind changes.
 pub fn default_sector_target(kind: SectorTargetKind, profile: &Profile) -> String {
     match kind {
         SectorTargetKind::Key => "key:KEY_A".into(),
@@ -98,7 +98,7 @@ pub fn default_sector_target(kind: SectorTargetKind, profile: &Profile) -> Strin
     }
 }
 
-/// Сектор по умолчанию для кнопки «Добавить сектор».
+/// Default sector for the "Add sector" button.
 pub fn default_sector(n: usize) -> RadialSector {
     RadialSector {
         label: format!("Сектор {n}"),
@@ -106,8 +106,8 @@ pub fn default_sector(n: usize) -> RadialSector {
     }
 }
 
-/// Подпись позиции сектора: сектор 0 — вверх, далее по часовой
-/// стрелке (как sector_from_stick в движке).
+/// Sector position label: sector 0 is up, then clockwise
+/// (like sector_from_stick in the engine).
 pub fn sector_position_label(idx: usize, count: usize) -> String {
     let names8 = [
         "вверх",
@@ -128,10 +128,10 @@ pub fn sector_position_label(idx: usize, count: usize) -> String {
     }
 }
 
-/// Колесо radial-меню на canvas: сектора-клинья, выбранный —
-/// акцентом, в центре — имя меню или подпись выбранного сектора.
-/// Используется и как предпросмотр в редакторе, и как оверлей
-/// по живому состоянию из демона.
+/// Radial menu wheel on canvas: wedge sectors, the selected one
+/// in the accent color, the menu name or the selected sector's label
+/// in the center. Used both as a preview in the editor and as an overlay
+/// driven by live state from the daemon.
 #[derive(Debug, Clone)]
 pub struct RadialWheel {
     pub name: String,
@@ -289,7 +289,7 @@ impl canvas::Program<RadialMessage> for RadialWheel {
     }
 }
 
-/// Оверлей открытого меню по живому состоянию демона.
+/// Overlay of an open menu driven by the daemon's live state.
 pub fn overlay_view(live: &RadialLive) -> Element<'_, RadialMessage> {
     column![
         text(format!("Radial: {}", live.name)).size(14),

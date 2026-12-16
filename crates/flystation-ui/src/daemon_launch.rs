@@ -1,9 +1,9 @@
-//! Запуск демона из UI: кнопка в сайдбаре и автозапуск при первом
-//! старте приложения. Демон — единственный владелец HID и профилей;
-//! второй экземпляр сам завершается через SingleInstance, поэтому
-//! повторный запуск безопасен. Бинарник ищется рядом с текущим
-//! исполняемым файлом (target/release, симлинки ~/.local/bin его
-//! разрешают) и в PATH.
+//! Launching the daemon from the UI: a button in the sidebar and auto-launch
+//! on the first application start. The daemon is the sole owner of HID and profiles;
+//! a second instance exits on its own via SingleInstance, so
+//! relaunching is safe. The binary is looked up next to the current
+//! executable (target/release, symlinks in ~/.local/bin resolve
+//! to it) and in PATH.
 
 use flystation_ipc::Request;
 use std::ffi::OsStr;
@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-/// Кандидаты на бинарник демона: сначала сосед текущего exe,
-/// затем каталоги PATH. Чистая функция — тестируется без env.
+/// Daemon binary candidates: first the sibling of the current exe,
+/// then PATH directories. Pure function — testable without env.
 fn candidates_from(exe: Option<&Path>, path_var: Option<&OsStr>) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(dir) = exe.and_then(Path::parent) {
@@ -32,7 +32,7 @@ fn daemon_candidates() -> Vec<PathBuf> {
     candidates_from(exe.as_deref(), path_var.as_deref())
 }
 
-/// Первый существующий исполняемый файл из кандидатов.
+/// The first existing executable file among the candidates.
 fn pick_binary(candidates: &[PathBuf]) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     candidates
@@ -45,9 +45,9 @@ fn pick_binary(candidates: &[PathBuf]) -> Option<PathBuf> {
         .cloned()
 }
 
-/// Detached-запуск: stdio в null (демон пишет лог в файл сам),
-/// своя process group — Ctrl+C в терминале UI не убивает демон,
-/// и демон переживает закрытие UI.
+/// Detached launch: stdio goes to null (the daemon writes its log to a file itself),
+/// its own process group — Ctrl+C in the UI terminal does not kill the daemon,
+/// and the daemon survives closing the UI.
 fn spawn_detached(bin: &Path) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     Command::new(bin)
@@ -69,9 +69,9 @@ async fn status_ok() -> bool {
     .unwrap_or(false)
 }
 
-/// Запустить демон, если он не отвечает. Ok(true) — процесс запущен
-/// нами и ответил на IPC; Ok(false) — демон уже работал; Err —
-/// бинарник не найден, запуск не удался или IPC не поднялся за 6 с.
+/// Launch the daemon if it is not responding. Ok(true) — the process was started
+/// by us and answered over IPC; Ok(false) — the daemon was already running; Err —
+/// the binary was not found, the launch failed, or IPC did not come up within 6 s.
 pub async fn ensure_daemon() -> Result<bool, String> {
     if status_ok().await {
         return Ok(false);

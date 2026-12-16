@@ -1,15 +1,15 @@
-//! Каркас приложения FlyStation (UI 2.0, этапы 6c.2–6c.3):
-//! сайдбар с 4 разделами (Профили / Маппинг / Подсветка / Настройки),
-//! шапка с профилем и явным «Применить», статус-строка.
-//! Landing — Маппинг: векторный пад + контекстный инспектор.
-//! Все IPC-вызовы — через Task, update/view не выполняют
-//! блокирующего I/O.
+//! FlyStation application shell (UI 2.0, stages 6c.2–6c.3):
+//! sidebar with 4 sections (Profiles / Mapping / Lighting / Settings),
+//! header with the profile and an explicit "Apply", status bar.
+//! Landing — Mapping: vector pad + contextual inspector.
+//! All IPC calls go through Task, update/view perform no
+//! blocking I/O.
 //!
-//! Черновик профиля (`ProfileDraft`) — единственный источник правок:
-//! «Применить» шлёт ApplyProfile в демон, «Сохранить» пишет TOML
-//! без применения, Revert/Undo/Redo управляют черновиком. Тосты —
-//! неблокирующие уведомления о результате: крестик справа и
-//! автопропадание через 10 секунд.
+//! The profile draft (`ProfileDraft`) is the single source of edits:
+//! "Apply" sends ApplyProfile to the daemon, "Save" writes TOML
+//! without applying, Revert/Undo/Redo manage the draft. Toasts are
+//! non-blocking result notifications: a close button on the right and
+//! auto-dismiss after 10 seconds.
 
 use crate::adapter::{self, DeviceBackend};
 use crate::daemon_launch;
@@ -44,7 +44,7 @@ use input_engine::analog::Curve;
 use input_engine::profile::{Action, Profile};
 use std::time::Duration;
 
-/// Вид тоста (цветная точка + акцентная граница слева).
+/// Toast kind (colored dot + accent border on the left).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
     Info,
@@ -53,15 +53,15 @@ pub enum ToastKind {
     Error,
 }
 
-/// Действие тоста (кнопка «Отменить»/«Повторить»): восстановление
-/// удалённого профиля из сохранённого TOML или снятие mute.
+/// Toast action ("Undo"/"Redo" button): restoring
+/// a deleted profile from the saved TOML or lifting the mute.
 #[derive(Debug, Clone)]
 pub enum ToastAction {
     RestoreProfile(String),
     UnmuteOutput,
 }
 
-/// Тост-уведомление: текст + момент появления для автопропадания.
+/// Toast notification: text + appearance time for auto-dismiss.
 #[derive(Debug, Clone)]
 pub struct Toast {
     pub text: String,
@@ -71,24 +71,24 @@ pub struct Toast {
     pub action: Option<ToastAction>,
 }
 
-/// TTL тоста с действием «Отменить» (удаление профиля): 10 с,
-/// чтобы успеть отменить. Обычные тосты живут 5 с (макет: 4–6 с).
+/// TTL of a toast with an "Undo" action (profile deletion): 10 s,
+/// so there is time to undo. Regular toasts live 5 s (mockup: 4–6 s).
 const TOAST_TTL_MS: u64 = 10_000;
 const TOAST_TTL_DEFAULT_MS: u64 = 5_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Page {
-    /// Экран «Устройство»: hero + живой рендер геймпада (без профиля/слоёв).
+    /// "Device" screen: hero + live gamepad render (no profile/layers).
     Overview,
     #[default]
     Mapping,
     Device,
     Settings,
-    /// Экран «Профили»: библиотека + предпросмотр профиля со слоями.
+    /// "Profiles" screen: library + profile preview with layers.
     Profiles,
 }
 
-/// Панель настроек в маппинге: что показано в нижней панели.
+/// Settings panel in mapping: what is shown in the bottom panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MappingPanel {
     #[default]
@@ -98,10 +98,10 @@ pub enum MappingPanel {
     Combos,
     Radial,
     Rumble,
-    /// Паттерны вибрации: глобальная библиотека + конструктор шагов.
+    /// Rumble patterns: global library + step builder.
     RumblePatterns,
     Bindings,
-    /// Тестер ввода: raw-значения из LiveState + запись CSV.
+    /// Input tester: raw values from LiveState + CSV recording.
     Tester,
 }
 
@@ -122,8 +122,8 @@ pub struct FlyStation {
     toasts: Vec<Toast>,
     profiles: Vec<flystation_ipc::ProfileSummary>,
     profiles_error: Option<String>,
-    /// Просмотр чужого профиля в «Профилях»: профиль и stem файла.
-    /// Черновик и применённый профиль при этом не меняются.
+    /// Viewing someone else's profile in "Profiles": the profile and the file stem.
+    /// The draft and the applied profile are not changed by this.
     preview_profile: Option<Profile>,
     preview_stem: Option<String>,
     new_profile_name: String,
@@ -160,19 +160,19 @@ pub struct FlyStation {
     daemon_autostart_done: bool,
     macro_recording: Option<MacroRecording>,
     combo_key_capture: Option<(usize, usize)>,
-    /// Захват кнопки геймпада в шаг макроса: (комбо, шаг), последний
-    /// seq буфера событий и признак «пропустили старые события».
+    /// Capturing a gamepad button into a macro step: (combo, step), the last
+    /// seq of the event buffer and the "skipped old events" flag.
     combo_button_capture: Option<(usize, usize)>,
     combo_button_seq: u64,
     combo_button_armed: bool,
-    /// Панель «Виброотклик»: сила моторов 0..=255 и длительность теста.
+    /// "Rumble response" panel: motor strength 0..=255 and test duration.
     rumble_left: f32,
     rumble_right: f32,
     rumble_left_trigger: f32,
     rumble_right_trigger: f32,
     rumble_duration_ms: f32,
-    /// Панель «Паттерны вибрации»: глобальная библиотека (из демона),
-    /// выбранный индекс и локальная редактируемая копия паттерна.
+    /// "Rumble patterns" panel: global library (from the daemon),
+    /// selected index and a local editable copy of the pattern.
     rumble_lib: Vec<input_engine::rumble::RumblePattern>,
     rumble_lib_error: Option<String>,
     rumble_lib_in_flight: bool,
@@ -183,10 +183,10 @@ pub struct FlyStation {
     service_installed: bool,
     service_busy: bool,
     app_log_open: bool,
-    // --- Поллинг (аудит этап 4): in-flight guard + seq ответов ---
-    // Tick/LiveTick больше не плодят параллельных задач одного типа:
-    // пока запрос в полёте, новые не стартуют; ответ со старым seq
-    // (устаревший после force-перезапуска) игнорируется целиком.
+    // --- Polling (audit stage 4): in-flight guard + response seq ---
+    // Tick/LiveTick no longer spawn parallel tasks of the same type:
+    // while a request is in flight, new ones do not start; a response with an old seq
+    // (stale after a force restart) is ignored entirely.
     snapshot_seq: u64,
     snapshot_in_flight: bool,
     live_seq: u64,
@@ -205,24 +205,24 @@ pub struct FlyStation {
     macro_poll_in_flight: bool,
     button_poll_seq: u64,
     button_poll_in_flight: bool,
-    /// Подтверждённое демоном состояние mute вывода (индикатор).
+    /// Output mute state confirmed by the daemon (indicator).
     output_muted: bool,
-    /// Ошибки частей снапшота при живом демоне (различимые состояния).
+    /// Errors of snapshot parts while the daemon is alive (distinguishable states).
     snapshot_profile_error: Option<String>,
     snapshot_device_info_error: Option<String>,
-    // --- Редизайн 2026-12-11: адаптер, адаптивность, палитра, тестер ---
-    /// Единый доступ к бэкенду (DaemonBackend или MockBackend).
+    // --- Redesign 2026-12-11: adapter, responsiveness, palette, tester ---
+    /// Unified access to the backend (DaemonBackend or MockBackend).
     backend: std::sync::Arc<dyn DeviceBackend>,
-    /// Ширина окна (responsive: <1200 инспектор вниз, <900 rail 64px).
+    /// Window width (responsive: <1200 inspector moves down, <900 rail 64px).
     window_width: f32,
-    /// Фокус навигации с геймпада: индекс в списке секций сайдбара.
+    /// Gamepad navigation focus: index in the sidebar section list.
     nav_focus: usize,
-    /// Кнопки прошлого LiveState-кадра (детект фронтов D-pad/A/B).
+    /// Buttons of the previous LiveState frame (edge detection for D-pad/A/B).
     prev_nav_buttons: Vec<String>,
-    /// Открыта ли командная палитра (Ctrl+K).
+    /// Whether the command palette is open (Ctrl+K).
     palette_open: bool,
     palette_query: String,
-    /// Запись тестера в CSV (LiveState-строки).
+    /// Tester CSV recording (LiveState rows).
     tester_recording: bool,
     tester_samples: Vec<String>,
     tester_started_wall_ms: u64,
@@ -375,11 +375,11 @@ pub enum Message {
     },
     ProfileDeleted {
         stem: String,
-        /// TOML перед удалением (для undo-тоста); None — не удалось прочитать.
+        /// TOML before deletion (for the undo toast); None — failed to read.
         toml: Option<String>,
         result: Result<(), String>,
     },
-    /// Профиль прочитан перед удалением: дальше — само удаление с TOML.
+    /// Profile read before deletion: next — the deletion itself with the TOML.
     ProfileForDelete {
         stem: String,
         result: Result<(String, String), String>,
@@ -416,27 +416,27 @@ pub enum Message {
     ComboButtonTick,
     ComboButtonEventsLoaded(u64, Result<Vec<InputEvent>, String>),
     ServiceOpDone(Result<String, String>),
-    // --- Редизайн 2026-12-11 ---
-    /// Ресайз окна (адаптивные брейкпоинты 1200/900).
+    // --- Redesign 2026-12-11 ---
+    /// Window resize (responsive breakpoints 1200/900).
     WindowResized(f32),
-    /// Ctrl+K: открыть/закрыть командную палитру.
+    /// Ctrl+K: open/close the command palette.
     TogglePalette,
     PaletteQuery(String),
     PaletteRun(PaletteAction),
-    /// Кнопка действия тоста («Отменить»/«Повторить» по индексу).
+    /// Toast action button ("Undo"/"Redo" by index).
     ToastActionPressed(usize),
-    /// Глобальная пауза вывода (mute демона; защитное снятие за 10 с).
+    /// Global output pause (daemon mute; protective lift after 10 s).
     ToggleOutputPause,
-    /// Тестер: старт/стоп записи CSV и результат экспорта.
+    /// Tester: start/stop CSV recording and export result.
     TesterToggleRecord,
     TesterExportDone(Result<String, String>),
-    /// Активация секции сайдбара (мышь или геймпад-навигация).
+    /// Sidebar section activation (mouse or gamepad navigation).
     ActivateSection(NavSection),
-    /// Результат установки частоты хост-опроса.
+    /// Result of setting the host polling rate.
     PollingRateDone(Result<(), String>),
 }
 
-/// Действие командной палитры (Ctrl+K): поиск по действиям оболочки.
+/// Command palette action (Ctrl+K): search across shell actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaletteAction {
     GoDevice,
@@ -464,8 +464,8 @@ pub fn theme(state: &FlyStation) -> iced::Theme {
     theme::app_theme(state.app_settings.dark_theme)
 }
 
-// Разбиение монолита (аудит 2026-12-13, этап C): обработчики разделов,
-// задачи и представления вынесены в app/*; здесь — типы и каркас.
+// Splitting the monolith (audit 2026-12-13, stage C): section handlers,
+// tasks and views moved into app/*; types and the shell live here.
 mod helpers;
 mod subscription;
 mod tasks;
@@ -506,8 +506,8 @@ pub(crate) use view_nav::*;
 pub(crate) use view_overview::*;
 pub(crate) use view_profiles::*;
 
-/// Секция сайдбара (редизайн): порядок совпадает с макетом;
-/// недоступные устройству секции отсутствуют (capability-driven).
+/// Sidebar section (redesign): order matches the mockup;
+/// sections unavailable to the device are absent (capability-driven).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavSection {
     Device,
@@ -594,9 +594,9 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
         )
         .map(Message::Settings),
     };
-    // Маппинг и «Профили» занимают весь viewport: скроллится только
-    // инспектор/список профилей, страница не скроллится в пустоту.
-    // Остальные разделы — скролл.
+    // Mapping and "Profiles" take the whole viewport: only the
+    // inspector/profile list scrolls, the page does not scroll into emptiness.
+    // Other sections — scrollable.
     let content: Element<'_, Message> =
         if matches!(state.page, Page::Mapping | Page::Overview | Page::Profiles) {
             container(page_content)
@@ -610,10 +610,10 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
                 .height(Length::Fill)
                 .into()
         };
-    // Radial-оверлей (4b): пока меню открыто, показываем колесо с
-    // выбранным сектором в карточке под шапкой, чтобы выбор правым
-    // стиком был виден без перехода в редактор. Выбор и срабатывание
-    // идут через движок/демон, ввод в игре оверлей не перехватывает.
+    // Radial overlay (4b): while the menu is open, we show the wheel with
+    // the selected sector in a card under the header, so selection with the right
+    // stick is visible without going into the editor. Selection and triggering
+    // go through the engine/daemon, the overlay does not intercept in-game input.
     let mut main_col = column![section_header(state), header(state)].spacing(10);
     if let Some(live) = state
         .live_state
@@ -629,7 +629,7 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
         main_col = main_col.push(overlay);
     }
     main_col = main_col.push(content);
-    // Apply-bar выезжает только при несохранённых изменениях.
+    // The apply bar slides out only when there are unsaved changes.
     main_col = main_col.push(apply_bar(state));
     if !state.toasts.is_empty() {
         main_col = main_col.push(toasts_view(state));

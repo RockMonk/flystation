@@ -1,8 +1,8 @@
-//! Панель «Gyro и мышь» в маппинге (UI 2.0): essentials движения —
-//! gyro и mouse→stick. Stick→мышь живёт в редакторе стика
-//! (панель «Аналог»), для каждого стика отдельно. Логика прежняя;
-//! применение идёт через глобальную кнопку «Применить» (черновик).
-//! Числа у слайдеров можно вбить вручную (клик по числу → Enter).
+//! "Gyro and mouse" panel in mapping (UI 2.0): motion essentials —
+//! gyro and mouse→stick. Stick→mouse lives in the stick editor
+//! (the "Analog" panel), per stick. The logic is unchanged;
+//! applying goes through the global "Apply" button (draft).
+//! Numbers next to sliders can be typed manually (click the number → Enter).
 
 use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::theme;
@@ -15,9 +15,9 @@ use input_engine::gyro::GyroTarget;
 #[derive(Debug, Clone)]
 pub enum MotionMessage {
     GyroEnabled(bool),
-    /// Цель gyro: мышь (gyro→mouse) или виртуальный стик. Раньше
-    /// жила только в advanced-блоке профиля — в essentials её не было
-    /// видно, и gyro→mouse было не найти.
+    /// Gyro target: mouse (gyro→mouse) or virtual stick. It used to
+    /// live only in the profile's advanced block — it was not visible
+    /// in essentials, so gyro→mouse was hard to find.
     GyroTarget(GyroTarget),
     GyroInvertX(bool),
     GyroInvertY(bool),
@@ -32,16 +32,16 @@ pub enum MotionMessage {
     MouseStickSensitivity(String),
     MouseStickDecay(String),
     ResetVader4Pro,
-    /// Отпускание слайдера: коммит transient-серии одним шагом undo.
+    /// Slider release: commit the transient series as one undo step.
     SliderReleased,
-    /// Ручной ввод числа (слайдеры): клик по числу открывает поле,
-    /// Enter применяет.
+    /// Manual number entry (sliders): clicking the number opens a field,
+    /// Enter applies.
     NumberEditStarted(NumberTarget),
     NumberTextChanged(String),
     NumberSubmitted,
 }
 
-/// Число-кнопка ручного ввода для сообщений этой страницы.
+/// Manual-entry number button for this page's messages.
 fn nf<'a>(
     target: NumberTarget,
     display: String,
@@ -57,7 +57,7 @@ fn nf<'a>(
     )
 }
 
-/// Чип выбора цели gyro (мышь/стик) в essentials.
+/// Gyro target selection chip (mouse/stick) in essentials.
 fn target_chip<'a>(
     label: &'static str,
     active: bool,

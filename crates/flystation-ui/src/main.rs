@@ -1,9 +1,9 @@
-//! FlyStation UI на iced.
+//! FlyStation UI built on iced.
 //!
-//! Elm-архитектура (Model–Message–Update–View). Точка входа только
-//! собирает приложение; состояние, страницы и IPC живут в модулях
-//! app, pages и ipc_client. Демон — единственный владелец устройства
-//! и профилей, UI — тонкий IPC-клиент.
+//! Elm architecture (Model–Message–Update–View). The entry point only
+//! assembles the application; state, pages and IPC live in the
+//! app, pages and ipc_client modules. The daemon is the sole owner of the device
+//! and profiles, the UI is a thin IPC client.
 
 mod adapter;
 mod app;
@@ -11,9 +11,9 @@ mod app;
 mod daemon_launch;
 #[cfg(not(unix))]
 mod daemon_launch {
-    //! Заглушка не-unix (аудит 2026-12-10, этап 6): detached-запуск демона
-    //! через process-group/exec-bit — unix-примитивы; автономно на Windows
-    //! FlyStation пока не поддерживается (Фаза 9).
+    //! Non-unix stub (audit 2026-12-10, stage 6): detached daemon launch
+    //! via process-group/exec-bit are unix primitives; standalone FlyStation
+    //! on Windows is not supported yet (Phase 9).
     pub async fn ensure_daemon() -> Result<bool, String> {
         Err(
             "автономно на Windows не поддерживается: демон запускается только на Linux (Фаза 9)"
@@ -32,8 +32,8 @@ mod pages;
 mod service;
 #[cfg(not(target_os = "linux"))]
 mod service {
-    //! Заглушка не-Linux (аудит 2026-12-10, этап 6): управление сервисом —
-    //! systemd user unit, на Windows его нет (Фаза 9: Windows service/Run key).
+    //! Non-Linux stub (audit 2026-12-10, stage 6): service management is a
+    //! systemd user unit, which does not exist on Windows (Phase 9: Windows service/Run key).
     const MSG: &str = "управление сервисом доступно только на Linux (systemd); на Windows — Фаза 9";
 
     pub fn is_installed() -> bool {
@@ -60,22 +60,22 @@ mod theme;
 mod widgets;
 
 fn main() -> iced::Result {
-    // Рендер на той же GPU, что и композитор. iced_wgpu без antialiasing
-    // запрашивает LowPower: на dual-GPU (RX 6800 + встройка 610M, монитор
-    // на дискретной) это выбирает встройку — каждый кадр копируется между
-    // GPU, ресайз окна на Wayland тормозит. Mailbox вместо Fifo: кадры не
-    // блокируются на vblank при синхронном Wayland-ресайзе. Env читается
-    // wgpu/iced_wgpu при создании композитора; пользовательские значения
-    // не перезаписываем. Выставлять до запуска рантайма (потоки ещё не
-    // созданы).
+    // Render on the same GPU as the compositor. iced_wgpu without antialiasing
+    // requests LowPower: on dual-GPU (RX 6800 + integrated 610M, monitor
+    // on the discrete card) this picks the integrated GPU — every frame is copied between
+    // GPUs, and window resize on Wayland becomes sluggish. Mailbox instead of Fifo: frames are not
+    // blocked on vblank during synchronous Wayland resize. The env is read
+    // by wgpu/iced_wgpu when the compositor is created; we do not overwrite
+    // user-provided values. Set before starting the runtime (threads are not
+    // created yet).
     if std::env::var_os("WGPU_POWER_PREF").is_none() {
         std::env::set_var("WGPU_POWER_PREF", "high");
     }
     if std::env::var_os("ICED_PRESENT_MODE").is_none() {
         std::env::set_var("ICED_PRESENT_MODE", "mailbox");
     }
-    // Окно по макету редизайна: старт 1440×900, минимум 1024×720.
-    // Шрифты Inter/JetBrains Mono встроены в бинарь (assets/fonts, OFL).
+    // Window per the redesign mockup: starts at 1440×900, minimum 1024×720.
+    // Inter/JetBrains Mono fonts are embedded in the binary (assets/fonts, OFL).
     iced::application("FlyStation", app::update, app::view)
         .subscription(app::subscription)
         .theme(app::theme)

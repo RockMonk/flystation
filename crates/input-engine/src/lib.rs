@@ -1,17 +1,17 @@
-//! Движок маппинга — чистая логика, без ОС и I/O.
+//! Mapping engine — pure logic, no OS or I/O.
 //!
-//! Тестируется детерминированно: время через [`clock::Clock`], вход — mock.
+//! Tested deterministically: time via [`clock::Clock`], input is mocked.
 
 pub mod clock;
 pub mod engine;
 pub mod profile;
 pub mod radial;
 
-/// Модели V1-геймпадов (Apex 4, Vader 3 Pro, Vader 4 Pro): единый тип для
-/// демона, UI и профилей, чтобы не дублировать разбор DeviceType.
+/// V1 gamepad models (Apex 4, Vader 3 Pro, Vader 4 Pro): a single type for
+/// the daemon, UI, and profiles so DeviceType parsing is not duplicated.
 pub use flydigi_proto::v1::V1Model;
 
-// Реализуются в Фазах 3–4:
+// Implemented in Phases 3–4:
 pub mod activators;
 pub mod analog;
 pub mod combos;

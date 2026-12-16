@@ -1,8 +1,8 @@
-//! Протокольный слой Flydigi (кроссплатформенный).
+//! Flydigi protocol layer (cross-platform).
 //!
-//! Не содержит ОС-зависимостей: HID-доступ через `hidapi` (Linux/macOS/Windows).
-//! Поддерживаемые протоколы — отдельные модули ([`v1`], [`switch`], [`xinput`]);
-//! новый пад добавляется модулем протокола и сессией демона, без общего реестра.
+//! No OS-specific dependencies: HID access via `hidapi` (Linux/macOS/Windows).
+//! Each supported protocol is a separate module ([`v1`], [`switch`], [`xinput`]);
+//! a new pad is added as a protocol module plus a daemon session, with no shared registry.
 
 pub mod config;
 pub mod discovery;

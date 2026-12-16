@@ -1,4 +1,4 @@
-//! Модель профиля (serde/TOML). Черновой формат, расширяется в Фазах 3–4.
+//! Profile model (serde/TOML). Draft format, extended in Phases 3–4.
 
 use crate::activators::{ActivatorConfig, ActivatorKind};
 use crate::analog::{
@@ -25,27 +25,27 @@ pub struct AnalogSettings {
     pub right_trigger: TriggerSettings,
 }
 
-/// Значения поля `device` профиля и соответствующие им типы
-/// подключённого устройства (`DaemonStatus.device_kind`).
+/// Values of the profile's `device` field and the corresponding connected
+/// device types (`DaemonStatus.device_kind`).
 pub const DEVICE_VADER4PRO: &str = "vader4pro";
-/// Apex 4 и Vader 3 Pro — тот же V1-протокол, но другие кнопки/сенсоры.
-/// `connected_kind_of` относит их к "flydigi-v1", поэтому профили
-/// взаимозаменяемы; поле `device` нужно для подписи и будущей проверки
-/// модели.
+/// Apex 4 and Vader 3 Pro use the same V1 protocol but different buttons/sensors.
+/// `connected_kind_of` maps them to "flydigi-v1", so profiles are
+/// interchangeable; the `device` field is needed for the label and future
+/// model checks.
 pub const DEVICE_APEX4: &str = "apex4";
 pub const DEVICE_VADER3PRO: &str = "vader3pro";
 pub const DEVICE_VADER2PRO: &str = "vader2pro";
 pub const DEVICE_VADER2: &str = "vader2";
 pub const DEVICE_XINPUT: &str = "xinput";
 pub const DEVICE_SWITCH_PRO: &str = "switch-pro";
-/// Sony-контроллеры через evdev/hid-playstation: `device_kind` демона
-/// совпадает со значением профиля (как у xinput/switch-pro).
+/// Sony controllers via evdev/hid-playstation: the daemon's `device_kind`
+/// matches the profile value (as with xinput/switch-pro).
 pub const DEVICE_DUALSHOCK4: &str = "dualshock4";
 pub const DEVICE_DUALSENSE: &str = "dualsense";
 pub const DEVICE_DUALSENSE_EDGE: &str = "dualsense-edge";
 
-/// Значение `device` профиля для модели V1. Неизвестную модель относим
-/// к `vader4pro` (поведение до появления модели).
+/// Profile `device` value for a V1 model. An unknown model is mapped
+/// to `vader4pro` (the behavior before the model existed).
 pub fn device_for_v1_model(model: flydigi_proto::v1::V1Model) -> &'static str {
     match model {
         flydigi_proto::v1::V1Model::Apex4 => DEVICE_APEX4,
@@ -56,9 +56,9 @@ pub fn device_for_v1_model(model: flydigi_proto::v1::V1Model) -> &'static str {
     }
 }
 
-/// Тип подключённого устройства, для которого создан профиль:
-/// `vader4pro`/`apex4`/`vader3pro` (и legacy `flydigi-v1`) — «flydigi-v1»,
-/// `xinput` — «xinput». Неизвестное значение — None.
+/// The connected device type the profile was created for:
+/// `vader4pro`/`apex4`/`vader3pro` (and legacy `flydigi-v1`) — "flydigi-v1",
+/// `xinput` — "xinput". An unknown value yields None.
 pub fn connected_kind_of(device: &str) -> Option<&'static str> {
     match device {
         "vader4pro" | "apex4" | "vader3pro" | "vader2pro" | "vader2" | "flydigi-v1" => {
@@ -73,10 +73,10 @@ pub fn connected_kind_of(device: &str) -> Option<&'static str> {
     }
 }
 
-/// Совместим ли профиль с подключённым геймпадом этого типа.
-/// Пустой connected_kind (геймпад не подключён) — конфликта нет:
-/// профиль можно просматривать и редактировать. Применять к железу
-/// можно только при подключённом устройстве — см. `can_apply_to_connected`.
+/// Whether the profile is compatible with a connected gamepad of this type.
+/// An empty connected_kind (no gamepad connected) means no conflict:
+/// the profile can be viewed and edited. Applying it to hardware is only
+/// possible with a connected device — see `can_apply_to_connected`.
 pub fn profile_matches_connected(device: &str, connected_kind: &str) -> bool {
     if connected_kind.is_empty() {
         return true;
@@ -87,13 +87,13 @@ pub fn profile_matches_connected(device: &str, connected_kind: &str) -> bool {
     }
 }
 
-/// Можно ли прямо сейчас применить профиль к подключённому железу:
-/// устройство должно быть подключено и совпадать по типу.
+/// Whether the profile can be applied to the connected hardware right now:
+/// a device must be connected and match by type.
 pub fn can_apply_to_connected(device: &str, connected_kind: &str) -> bool {
     !connected_kind.is_empty() && profile_matches_connected(device, connected_kind)
 }
 
-/// Значение `device` для нового профиля под подключённый тип.
+/// The `device` value for a new profile targeting the connected type.
 pub fn default_device_for_connected_kind(connected_kind: &str) -> &'static str {
     match connected_kind {
         "xinput" => DEVICE_XINPUT,
@@ -105,14 +105,14 @@ pub fn default_device_for_connected_kind(connected_kind: &str) -> &'static str {
     }
 }
 
-/// Значения поля `output_device` профиля: стандарт виртуального пада.
+/// Values of the profile's `output_device` field: the virtual pad standard.
 pub const OUTPUT_XINPUT: &str = "xinput";
 pub const OUTPUT_SWITCH_PRO: &str = "switch-pro";
-/// Родной режим: виртуального пада нет, физический геймпад остаётся
-/// в своём исходном стандарте, профиль добавляет клавиатуру/мышь.
+/// Native mode: no virtual pad, the physical gamepad stays
+/// in its original standard, the profile adds keyboard/mouse.
 pub const OUTPUT_NATIVE: &str = "native";
 
-/// Человекочитаемая подпись стандарта выхода для UI.
+/// Human-readable label of the output standard for the UI.
 pub fn output_device_label(output: &str) -> &'static str {
     match output {
         OUTPUT_SWITCH_PRO => "Switch Pro Controller",
@@ -121,7 +121,7 @@ pub fn output_device_label(output: &str) -> &'static str {
     }
 }
 
-/// Модель виртуального пада для значения output_device.
+/// Virtual pad model for an output_device value.
 pub fn output_pad_model(output: &str) -> vdev::PadModel {
     match output {
         OUTPUT_SWITCH_PRO => vdev::PadModel::SwitchPro,
@@ -129,15 +129,15 @@ pub fn output_pad_model(output: &str) -> vdev::PadModel {
     }
 }
 
-/// Родной режим вывода: виртуального пада нет, физический геймпад
-/// остаётся виден играм в своём исходном стандарте (для Vader 4 Pro —
-/// DirectInput), а профиль добавляет только клавиатуру/мышь поверх.
-/// output_pad_model для native не вызывается.
+/// Native output mode: no virtual pad, the physical gamepad
+/// remains visible to games in its original standard (for the Vader 4 Pro —
+/// DirectInput), and the profile only adds keyboard/mouse on top.
+/// output_pad_model is not called for native.
 pub fn is_native_output(output: &str) -> bool {
     output == OUTPUT_NATIVE
 }
 
-/// Человекочитаемая подпись типа геймпада профиля для UI.
+/// Human-readable label of the profile's gamepad type for the UI.
 pub fn device_label(device: &str) -> &'static str {
     match device {
         DEVICE_VADER4PRO => "Vader 4 Pro",
@@ -162,44 +162,44 @@ pub fn device_label(device: &str) -> &'static str {
 pub struct Profile {
     pub name: String,
     pub device: String,
-    /// Стандарт виртуального пада, который видят игры: "xinput",
-    /// "switch-pro" или "native" (родной режим без виртуального пада).
-    /// Не зависит от device входа — любой вход может работать как
-    /// любой выход. Старые профили без поля — xinput.
+    /// The virtual pad standard that games see: "xinput",
+    /// "switch-pro", or "native" (native mode without a virtual pad).
+    /// Independent of the input device — any input can work as
+    /// any output. Old profiles without the field default to xinput.
     #[serde(default = "default_output_device")]
     pub output_device: String,
     #[serde(default)]
     pub layers: Vec<Layer>,
     #[serde(default)]
     pub analog: AnalogSettings,
-    /// Шорткаты 2–4 кнопки (Фаза 4), например `slot:2`.
+    /// Shortcuts of 2–4 buttons (Phase 4), e.g. `slot:2`.
     #[serde(default)]
     pub shortcuts: Vec<Shortcut>,
-    /// Хоткеи слотов профилей 1..=4 (Фаза 4).
+    /// Profile slot hotkeys 1..=4 (Phase 4).
     #[serde(default)]
     pub slot_hotkeys: Vec<SlotHotkey>,
-    /// Комбо/макросы по имени (Фаза 4); Action::Combo ссылается на них.
+    /// Combos/macros by name (Phase 4); Action::Combo references them.
     #[serde(default)]
     pub combos: Vec<Combo>,
-    /// Radial-меню по имени (Фаза 4b); Action::Radial ссылается на них.
+    /// Radial menus by name (Phase 4b); Action::Radial references them.
     #[serde(default)]
     pub radial_menus: Vec<RadialMenu>,
-    /// Паттерны вибрации по имени; назначаются поверх маппингов кнопок
-    /// (`Layer.rumble`). Встроенные определения перекрывают глобальную
-    /// библиотеку по имени (переносимость профиля).
+    /// Rumble patterns by name; assigned on top of button mappings
+    /// (`Layer.rumble`). Built-in definitions override the global
+    /// library by name (profile portability).
     #[serde(default)]
     pub rumble_patterns: Vec<RumblePattern>,
-    /// Gyro→mouse/stick, flick stick и виртуальный gyro (Фаза 4).
+    /// Gyro→mouse/stick, flick stick, and virtual gyro (Phase 4).
     #[serde(default)]
     pub gyro: GyroSettings,
-    /// Stick→mouse: отклонение стика двигает курсор (Фаза 4).
+    /// Stick→mouse: stick deflection moves the cursor (Phase 4).
     #[serde(default)]
     pub stick_to_mouse: StickToMouseSettings,
-    /// Mouse→stick: дельты физической мыши двигают виртуальный стик (Фаза 4).
+    /// Mouse→stick: physical mouse deltas move the virtual stick (Phase 4).
     #[serde(default)]
     pub mouse_to_stick: MouseToStickSettings,
-    /// Общий уровень вибрации, 0..=100 %: масштабирует игровую FF
-    /// и rumble комбо в микшере демона.
+    /// Overall rumble level, 0..=100 %: scales game FF
+    /// and combo rumble in the daemon's mixer.
     #[serde(default = "default_rumble_level")]
     pub rumble_level: u8,
 }
@@ -212,13 +212,13 @@ fn default_output_device() -> String {
     OUTPUT_XINPUT.to_string()
 }
 
-/// Минимум и максимум секторов radial-меню.
+/// Minimum and maximum number of radial menu sectors.
 pub const MIN_RADIAL_SECTORS: usize = 2;
 pub const MAX_RADIAL_SECTORS: usize = 8;
 
-/// Один сектор radial-меню: подпись для оверлея и цель в формате
-/// маппингов зон — `key:KEY_…`, `button:A`, `mouse:BTN_…`,
-/// плюс `combo:<имя макроса>`.
+/// One radial menu sector: a label for the overlay and a target in the
+/// zone mapping format — `key:KEY_…`, `button:A`, `mouse:BTN_…`,
+/// plus `combo:<macro name>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RadialSector {
@@ -226,9 +226,9 @@ pub struct RadialSector {
     pub target: String,
 }
 
-/// Radial-меню (Фаза 4b): открывается удержанием кнопки с
-/// Action::Radial, сектор выбирается правым стиком, действие
-/// срабатывает импульсом при отпускании кнопки.
+/// Radial menu (Phase 4b): opens while a button with
+/// Action::Radial is held, the sector is selected with the right stick,
+/// the action fires as a pulse when the button is released.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RadialMenu {
@@ -276,26 +276,26 @@ pub struct Layer {
     pub name: String,
     #[serde(default)]
     pub map: BTreeMap<String, Action>,
-    /// Активаторы по имени кнопки-источника (Фаза 4). Отсутствующая
-    /// запись = обычный Start (действие пока кнопка зажата).
+    /// Activators by source button name (Phase 4). A missing
+    /// entry = regular Start (action while the button is held).
     #[serde(default)]
     pub activators: BTreeMap<String, ActivatorConfig>,
-    /// Дополнительные действия по активаторам: несколько привязок на
-    /// одну кнопку (двойное, длинное, отпускание...), каждая со своим
-    /// действием. Основное действие кнопки остаётся в `map` (с
-    /// legacy-активатором из `activators` или без него).
+    /// Additional actions via activators: several bindings per
+    /// button (double, long, release...), each with its own
+    /// action. The button's main action stays in `map` (with
+    /// the legacy activator from `activators` or without it).
     #[serde(default)]
     pub activator_bindings: Vec<ActivatorBinding>,
-    /// Вибрация поверх маппинга кнопки: кнопка → привязка паттерна.
-    /// Не требует действия в `map` (паттерн может быть единственным
-    /// эффектом кнопки); обычно добавляется к существующему действию.
+    /// Rumble on top of a button mapping: button → pattern binding.
+    /// Does not require an action in `map` (the pattern can be the button's
+    /// only effect); usually added to an existing action.
     #[serde(default)]
     pub rumble: BTreeMap<String, RumbleBinding>,
 }
 
-/// Привязка «активатор → действие» для кнопки: срабатывание
-/// активатора запускает `action` импульсом, как действие с
-/// legacy-активатором в `map`.
+/// An "activator → action" binding for a button: the activator
+/// firing launches `action` as a pulse, like an action with
+/// a legacy activator in `map`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActivatorBinding {
@@ -331,16 +331,16 @@ pub enum Action {
     Combo {
         name: String,
     },
-    /// Radial-меню: пока кнопка зажата — меню открыто, сектор —
-    /// правым стиком; при отпускании действие сектора — импульсом.
+    /// Radial menu: while the button is held the menu is open, the sector
+    /// is chosen with the right stick; on release the sector's action fires as a pulse.
     Radial {
         menu: String,
     },
-    /// Гироскоп: переключить главный выключатель gyro (по фронту нажатия).
+    /// Gyroscope: toggle the gyro master switch (on the press edge).
     GyroToggle,
-    /// Гироскоп: включить главный выключатель gyro.
+    /// Gyroscope: turn the gyro master switch on.
     GyroOn,
-    /// Гироскоп: выключить главный выключатель gyro.
+    /// Gyroscope: turn the gyro master switch off.
     GyroOff,
     Turbo {
         code: String,
@@ -352,19 +352,19 @@ pub enum Action {
     MouseButton {
         button: String,
     },
-    /// Комбо: одновременное нажатие 2–4 целей (клавиши/кнопки пада/мыши),
-    /// пока зажата кнопка-источник. Цели — строки с префиксом
-    /// `key:KEY_…`, `button:A`, `mouse:BTN_…` (как маппинги зон).
+    /// Chord: simultaneous press of 2–4 targets (keys/pad buttons/mouse),
+    /// while the source button is held. Targets are strings with the
+    /// `key:KEY_…`, `button:A`, `mouse:BTN_…` prefix (like zone mappings).
     Chord {
         targets: Vec<String>,
     },
 }
 
-/// Максимум целей в комбо (одновременное нажатие).
+/// Maximum targets in a chord (simultaneous press).
 pub const MAX_CHORD_TARGETS: usize = 4;
 
-/// Разбор цели комбо/зоны: префикс `key:`/`button:`/`mouse:` → код.
-/// Возвращает (вид, код); незнакомый префикс — None.
+/// Parse a chord/zone target: prefix `key:`/`button:`/`mouse:` → code.
+/// Returns (kind, code); an unknown prefix yields None.
 pub fn parse_target(mapping: &str) -> Option<(&str, &str)> {
     if let Some(code) = mapping.strip_prefix("key:") {
         Some(("key", code))
@@ -377,7 +377,7 @@ pub fn parse_target(mapping: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// Валидность одной цели комбо (префикс + известный код).
+/// Validity of a single chord target (prefix + known code).
 pub fn chord_target_valid(mapping: &str) -> bool {
     match parse_target(mapping) {
         Some(("key", code)) => vdev::is_supported_key(code),
@@ -398,9 +398,9 @@ pub enum ProfileError {
 }
 
 impl Profile {
-    /// Passthrough-профиль по умолчанию для подключённого типа
-    /// геймпада: device соответствует типу, чтобы черновик в UI
-    /// можно было применить к этому геймпаду.
+    /// Default passthrough profile for the connected gamepad type:
+    /// device matches the type so a draft in the UI
+    /// can be applied to this gamepad.
     pub fn default_for_connected_kind(connected_kind: &str) -> Self {
         Self {
             device: default_device_for_connected_kind(connected_kind).to_string(),
@@ -408,40 +408,40 @@ impl Profile {
         }
     }
 
-    /// Загрузка профиля из TOML: разбор с `deny_unknown_fields`,
-    /// нормализация алиасов источников в канонические имена и полная
-    /// валидация. Аудит 2026-12-10: раньше опечатка в поле молча
-    /// откатывалась к default и при перезаписи исчезала из файла, а
-    /// алиасы источников (`BTN_SOUTH`) проходили валидацию, но движок
-    /// их не видел (искал только канонические имена).
+    /// Load a profile from TOML: parsing with `deny_unknown_fields`,
+    /// normalization of source aliases to canonical names, and full
+    /// validation. Audit 2026-12-10: a typo in a field used to silently
+    /// fall back to the default and disappear from the file on rewrite, and
+    /// source aliases (`BTN_SOUTH`) passed validation but the engine
+    /// did not see them (it only looked for canonical names).
     pub fn from_toml(s: &str) -> Result<Self, ProfileError> {
         let profile = Self::parse_toml(s)?;
         profile.validate().map_err(ProfileError::Validation)?;
         Ok(profile)
     }
 
-    /// Разбор TOML без валидации: десериализация + канонизация имён кнопок +
-    /// миграция legacy stick_to_mouse. Нужен, чтобы разрешить ссылки
-    /// `Layer.rumble` на глобальную библиотеку паттернов ДО валидации
-    /// (иначе validate отклоняет ссылку как «паттерн не найден»). После
-    /// разрешения вызывающий обязан вызвать `validate`.
+    /// Parse TOML without validation: deserialization + button name canonicalization +
+    /// legacy stick_to_mouse migration. Needed to allow `Layer.rumble` references
+    /// to the global pattern library BEFORE validation
+    /// (otherwise validate rejects the reference as "pattern not found"). After
+    /// resolution the caller must call `validate`.
     pub fn parse_toml(s: &str) -> Result<Self, ProfileError> {
         let mut profile: Profile = toml::from_str(s)?;
         profile
             .canonicalize_button_names()
             .map_err(ProfileError::Validation)?;
-        // Legacy stick_to_mouse (плоский источник) → независимые
-        // настройки стиков до валидации.
+        // Legacy stick_to_mouse (flat single source) → independent
+        // stick settings before validation.
         profile.stick_to_mouse.migrate_legacy();
         Ok(profile)
     }
 
-    /// Разрешает ссылки `Layer.rumble` на паттерны из глобальной библиотеки:
-    /// недостающие определения внедряются в `rumble_patterns`, встроенные в
-    /// профиль перекрывают библиотечные по имени. Вызывается до `validate`
-    /// (демон при применении/сохранении/загрузке слота, UI перед валидацией
-    /// и сериализацией черновика). Ссылка, не найденная ни в профиле, ни в
-    /// библиотеке, остаётся неразрешённой — её отклонит `validate`.
+    /// Resolves `Layer.rumble` references to patterns from the global library:
+    /// missing definitions are injected into `rumble_patterns`, definitions built
+    /// into the profile override library ones by name. Called before `validate`
+    /// (the daemon on apply/save/slot load, the UI before validating
+    /// and serializing a draft). A reference found neither in the profile nor in
+    /// the library remains unresolved — `validate` will reject it.
     pub fn resolve_rumble_library(&mut self, library: &[RumblePattern]) {
         let needed: std::collections::BTreeSet<String> = self
             .layers
@@ -456,11 +456,11 @@ impl Profile {
         }
     }
 
-    /// Нормализовать имена кнопок-источников к каноническим из
-    /// `ALL_BUTTONS` (`BTN_SOUTH` → `A`, `L` → `LB`): движок смотрит
-    /// источники только по каноническим именам. Конфликт двух aliased
-    /// записей на одну кнопку — ошибка. Неизвестные имена оставляем
-    /// как есть — их отклонит `validate`.
+    /// Normalize source button names to the canonical ones from
+    /// `ALL_BUTTONS` (`BTN_SOUTH` → `A`, `L` → `LB`): the engine looks up
+    /// sources only by canonical names. A conflict of two aliased
+    /// entries for one button is an error. Unknown names are left
+    /// as is — `validate` will reject them.
     pub fn canonicalize_button_names(&mut self) -> Result<(), String> {
         fn canon(src: &str) -> String {
             crate::engine::parse_button(src)
@@ -469,8 +469,8 @@ impl Profile {
                 .unwrap_or_else(|| src.to_string())
         }
         for layer in &mut self.layers {
-            // Предварительная проверка дублей — до изъятия карты, чтобы
-            // ошибка не оставила слой с пустым map.
+            // Preliminary duplicate check — before taking the map, so an
+            // error does not leave the layer with an empty map.
             {
                 let mut seen = std::collections::HashSet::new();
                 for src in layer.map.keys() {
@@ -557,11 +557,11 @@ impl Profile {
         Ok(toml::to_string(self)?)
     }
 
-    /// Валидация одного действия (основного или из привязки активатора).
+    /// Validate a single action (the main one or from an activator binding).
     fn validate_action(&self, action: &Action) -> Result<(), String> {
         match action {
             Action::Button { code } => {
-                // none/mute/пусто — глушение источника (как в движке).
+                // none/mute/empty — muting the source (as in the engine).
                 if !code.eq_ignore_ascii_case("none")
                     && !code.eq_ignore_ascii_case("mute")
                     && !code.is_empty()
@@ -666,8 +666,8 @@ impl Profile {
             hotkey.validate()?;
         }
         {
-            // Аудит 2026-12-10: дубли номеров слотов раньше проходили
-            // валидацию, а движок молча отключал ВСЕ хоткеи слотов.
+            // Audit 2026-12-10: duplicate slot numbers used to pass
+            // validation, and the engine silently disabled ALL slot hotkeys.
             let mut slots = std::collections::HashSet::new();
             for hotkey in &self.slot_hotkeys {
                 if !slots.insert(hotkey.slot) {
@@ -734,9 +734,9 @@ impl Profile {
             }
             validate_zones(&t.zones, true)?;
         }
-        // Ссылки зон на именованные сущности: синтаксис проверен выше в
-        // validate_zones, здесь — существование слоя/комбо/radial-меню,
-        // как у действий кнопок (иначе зона молча молчала бы в движке).
+        // Zone references to named entities: syntax was checked above in
+        // validate_zones, here we check the existence of the layer/combo/radial menu,
+        // like for button actions (otherwise the zone would silently do nothing in the engine).
         for zones in [
             &self.analog.left_stick.zones,
             &self.analog.right_stick.zones,
@@ -777,8 +777,8 @@ impl Profile {
         }
         for layer in &self.layers {
             {
-                // Две записи-источника на одну физическую кнопку (алиасы
-                // до нормализации) — ошибка, а не молчаливый второй ключ.
+                // Two source entries for one physical button (aliases
+                // before normalization) are an error, not a silent second key.
                 let mut seen_src: Vec<flydigi_proto::Buttons> = Vec::new();
                 for src in layer.map.keys() {
                     if let Some(flag) = crate::engine::parse_button(src) {
@@ -807,9 +807,9 @@ impl Profile {
                 if action.is_none() {
                     return Err(format!("активатор без действия: {src}"));
                 }
-                // Аудит 2026-12-10: Shift действует удержанием, импульсная
-                // семантика активаторов к нему неприменима — запрещаем,
-                // вместо того чтобы молча игнорировать на этом действии.
+                // Audit 2026-12-10: Shift works by holding, the pulse
+                // semantics of activators do not apply to it — forbid it
+                // instead of silently ignoring it on this action.
                 if matches!(action, Some(Action::Shift { .. })) {
                     return Err(format!("активатор не поддерживается для Shift-слоя: {src}"));
                 }
@@ -825,9 +825,9 @@ impl Profile {
                 }
                 self.validate_action(action)?;
             }
-            // Привязки вибрации: кнопка известна, паттерн существует.
-            // Действие в map не требуется (вибро может быть единственным
-            // эффектом кнопки).
+            // Rumble bindings: the button is known, the pattern exists.
+            // An action in map is not required (rumble can be the button's
+            // only effect).
             for (src, binding) in &layer.rumble {
                 if crate::engine::parse_button(src).is_none() {
                     return Err(format!("вибрация на неизвестной кнопке: {src}"));
@@ -844,9 +844,9 @@ impl Profile {
                 }
             }
         }
-        // Дополнительные привязки активаторов: кнопка с действием в
-        // map, вид не Start и не повторяет legacy-активатор или другую
-        // привязку той же кнопки; действие валидно как у кнопки.
+        // Additional activator bindings: a button with an action in
+        // map, a kind other than Start that does not repeat the legacy activator
+        // or another binding of the same button; the action is valid like a button's.
         for layer in &self.layers {
             let mut kinds: std::collections::BTreeMap<String, Vec<ActivatorKind>> =
                 std::collections::BTreeMap::new();
@@ -968,14 +968,14 @@ mod tests {
 
     #[test]
     fn output_device_defaults_and_validates() {
-        // Старый профиль без output_device — xinput, поведение прежнее.
+        // An old profile without output_device — xinput, the behavior is unchanged.
         let p = Profile::from_toml(
             "name = \"old\"\ndevice = \"xinput\"\n[[layers]]\nname = \"base\"\n",
         )
         .unwrap();
         assert_eq!(p.output_device, OUTPUT_XINPUT);
         p.validate().unwrap();
-        // Кросс-стандарт: вход XInput, выход Switch Pro.
+        // Cross-standard: XInput input, Switch Pro output.
         let mut p = p;
         p.output_device = OUTPUT_SWITCH_PRO.to_string();
         p.validate().unwrap();
@@ -985,13 +985,13 @@ mod tests {
         );
         let p2 = Profile::from_toml(&p.to_toml().unwrap()).unwrap();
         assert_eq!(p2.output_device, OUTPUT_SWITCH_PRO);
-        // Родной режим: валиден, виртуального пада нет.
+        // Native mode: valid, no virtual pad.
         p.output_device = OUTPUT_NATIVE.to_string();
         p.validate().unwrap();
         assert!(is_native_output(&p.output_device));
         let p3 = Profile::from_toml(&p.to_toml().unwrap()).unwrap();
         assert_eq!(p3.output_device, OUTPUT_NATIVE);
-        // Неизвестный стандарт выхода отклоняется валидацией.
+        // An unknown output standard is rejected by validation.
         p.output_device = "dualshock4".to_string();
         assert!(p.validate().is_err());
     }
@@ -1021,7 +1021,7 @@ mod tests {
         p.validate().unwrap();
         let p2 = Profile::from_toml(&p.to_toml().unwrap()).unwrap();
         assert_eq!(p, p2);
-        // Одна цель — мало, пять — много, неизвестный код — ошибка.
+        // One target is too few, five is too many, an unknown code is an error.
         for bad in [
             vec!["key:KEY_A".to_string()],
             vec![
@@ -1053,7 +1053,7 @@ mod tests {
             }
         }
         let mut p = Profile::default();
-        // Shift на несуществующий слой, комбо и radial — ошибки.
+        // Shift to a nonexistent layer, combo, and radial are errors.
         p.analog.left_stick.zones = vec![zone("shift:aim")];
         assert!(p.validate().is_err());
         p.analog.left_stick.zones = vec![zone("combo:reload")];
@@ -1061,7 +1061,7 @@ mod tests {
         p.analog.right_trigger.zones = vec![zone("radial:menu1")];
         p.analog.left_stick.zones = vec![];
         assert!(p.validate().is_err());
-        // Создаём упомянутые сущности — те же маппинги становятся валидны.
+        // Create the referenced entities — the same mappings become valid.
         p.layers.push(Layer {
             name: "aim".into(),
             map: Default::default(),
@@ -1092,7 +1092,7 @@ mod tests {
         p.analog.left_stick.zones = vec![zone("shift:aim"), zone("combo:reload")];
         p.analog.left_stick.zones[1].name = "z2".into();
         p.validate().unwrap();
-        // TOML-roundtrip новых форматов зон не теряет.
+        // The TOML roundtrip does not lose the new zone formats.
         let p2 = Profile::from_toml(&p.to_toml().unwrap()).unwrap();
         assert_eq!(p, p2);
     }
@@ -1122,7 +1122,7 @@ mod tests {
         let key_r = || Action::Key {
             code: "KEY_R".into(),
         };
-        // Несколько разных активаторов на одну кнопку — валидно.
+        // Several different activators on one button are valid.
         let mut p = base();
         p.layers[0].activator_bindings = vec![
             binding("M1", ActivatorKind::Double, key_r()),
@@ -1137,7 +1137,7 @@ mod tests {
         p.validate().unwrap();
         let p2 = Profile::from_toml(&p.to_toml().unwrap()).unwrap();
         assert_eq!(p, p2);
-        // Повтор вида на той же кнопке — ошибка.
+        // Repeating a kind on the same button is an error.
         let mut p = base();
         p.layers[0].activator_bindings = vec![
             binding("M1", ActivatorKind::Double, key_r()),
@@ -1150,7 +1150,7 @@ mod tests {
             ),
         ];
         assert!(p.validate().is_err());
-        // Вид равен legacy-активатору основного действия — ошибка.
+        // A kind equal to the main action's legacy activator is an error.
         let mut p = base();
         p.layers[0].activators.insert(
             "M1".into(),
@@ -1162,7 +1162,7 @@ mod tests {
         );
         p.layers[0].activator_bindings = vec![binding("M1", ActivatorKind::Double, key_r())];
         assert!(p.validate().is_err());
-        // Привязка без основного действия, Start и Shift — ошибки.
+        // A binding without a main action, Start, and Shift are errors.
         let mut p = base();
         p.layers[0].activator_bindings = vec![binding("M2", ActivatorKind::Double, key_r())];
         assert!(p.validate().is_err());
@@ -1178,7 +1178,7 @@ mod tests {
             },
         )];
         assert!(p.validate().is_err());
-        // Параметры и цель действия проверяются как у основного.
+        // Parameters and the action target are checked like the main one's.
         let mut p = base();
         let mut bad = binding("M1", ActivatorKind::Double, key_r());
         bad.window_ms = 0;
@@ -1193,7 +1193,7 @@ mod tests {
             },
         )];
         assert!(p.validate().is_err());
-        // Неизвестная кнопка-источник — ошибка.
+        // An unknown source button is an error.
         let mut p = base();
         p.layers[0].activator_bindings = vec![binding("NOPE", ActivatorKind::Double, key_r())];
         assert!(p.validate().is_err());
@@ -1201,7 +1201,7 @@ mod tests {
 
     #[test]
     fn legacy_stick_to_mouse_migrates_to_source_side() {
-        // Старый плоский формат одного источника.
+        // The old flat single-source format.
         let legacy = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[stick_to_mouse]\nenabled = true\nsource = \"left\"\nsensitivity_x = 2000.0\ndeadzone = 0.2\n";
         let p = Profile::from_toml(legacy).unwrap();
         assert!(p.stick_to_mouse.left.enabled);
@@ -1209,27 +1209,27 @@ mod tests {
         assert_eq!(p.stick_to_mouse.left.deadzone, 0.2);
         assert_eq!(p.stick_to_mouse.right, Default::default());
         assert!(!p.stick_to_mouse.enabled);
-        // Сериализация пишет только вложенные стороны, roundtrip стабилен.
+        // Serialization writes only the nested sides, the roundtrip is stable.
         let s = p.to_toml().unwrap();
         assert!(s.contains("[stick_to_mouse.left]"), "{s}");
         assert!(s.contains("[stick_to_mouse.right]"), "{s}");
         let p2 = Profile::from_toml(&s).unwrap();
         assert_eq!(p, p2);
-        // Новый вложенный формат.
+        // The new nested format.
         let current = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[stick_to_mouse.right]\nenabled = true\nsensitivity_y = 800.0\n";
         let p = Profile::from_toml(current).unwrap();
         assert!(p.stick_to_mouse.right.enabled);
         assert_eq!(p.stick_to_mouse.right.sensitivity_y, 800.0);
         assert!(!p.stick_to_mouse.left.enabled);
-        // Опечатка в legacy-полях отклоняется (deny_unknown_fields).
+        // A typo in the legacy fields is rejected (deny_unknown_fields).
         let typo = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[stick_to_mouse]\nsensitvity_x = 2.0\n";
         assert!(Profile::from_toml(typo).is_err());
     }
 
     #[test]
     fn from_toml_rejects_unknown_fields() {
-        // Аудит 2026-12-10: опечатка в поле тихо откатывалась к default
-        // и терялась при перезаписи. Теперь deny_unknown_fields.
+        // Audit 2026-12-10: a typo in a field silently fell back to the default
+        // and was lost on rewrite. Now deny_unknown_fields.
         let base = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n";
         assert!(Profile::from_toml(base).is_ok());
         let typo_top = format!("{base}unknown_top_field = true\n");
@@ -1244,7 +1244,7 @@ mod tests {
 
     #[test]
     fn from_toml_rejects_invalid_profiles() {
-        // Валидация выполняется самой загрузкой, а не «где-нибудь потом».
+        // Validation is performed by the load itself, not "somewhere later".
         let bad_deadzone = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[analog.left_stick]\ndeadzone = 2.0\n";
         assert!(Profile::from_toml(bad_deadzone).is_err());
         let empty_layer_name = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"\"\n";
@@ -1253,12 +1253,12 @@ mod tests {
 
     #[test]
     fn rumble_library_ref_resolves_before_validate() {
-        // Регрессия: ссылка на библиотечный паттерн отклонялась как «паттерн
-        // не найден», т.к. from_toml валидировал ДО разрешения ссылок.
+        // Regression: a reference to a library pattern was rejected as "pattern
+        // not found" because from_toml validated BEFORE resolving references.
         let toml = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[layers.rumble.RT]\npattern = \"recoil\"\nmode = \"while_held\"\n";
-        // Без разрешения загрузка отклоняет ссылку.
+        // Without resolution the load rejects the reference.
         assert!(Profile::from_toml(toml).is_err());
-        // parse без валидации проходит; разрешение внедряет паттерн.
+        // parse without validation passes; resolution injects the pattern.
         let mut p = Profile::parse_toml(toml).unwrap();
         assert!(p.rumble_patterns.is_empty());
         let lib = vec![RumblePattern {
@@ -1275,14 +1275,14 @@ mod tests {
         p.resolve_rumble_library(&lib);
         assert_eq!(p.rumble_patterns.len(), 1);
         p.validate().unwrap();
-        // Повторное разрешение не дублирует (встроенный перекрывает).
+        // Repeated resolution does not duplicate (the built-in one overrides).
         p.resolve_rumble_library(&lib);
         assert_eq!(p.rumble_patterns.len(), 1);
     }
 
     #[test]
     fn rumble_binding_key_canonicalized() {
-        // Алиас источника в привязке вибрации нормализуется как в map.
+        // A source alias in a rumble binding is normalized like in map.
         let toml = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[layers.rumble.BTN_SOUTH]\npattern = \"x\"\nmode = \"while_held\"\n";
         let p = Profile::parse_toml(toml).unwrap();
         assert!(p.layers[0].rumble.contains_key("A"));
@@ -1291,7 +1291,7 @@ mod tests {
 
     #[test]
     fn duplicate_slot_hotkeys_rejected() {
-        // Аудит: дубли слотов проходили валидацию, движок молча отключал все.
+        // Audit: duplicate slots passed validation, the engine silently disabled all of them.
         let p = Profile {
             slot_hotkeys: vec![
                 SlotHotkey {
@@ -1310,7 +1310,7 @@ mod tests {
 
     #[test]
     fn activator_on_shift_rejected() {
-        // Аудит: активатор на Shift молча игнорировался движком.
+        // Audit: an activator on Shift was silently ignored by the engine.
         let mut p = Profile::default();
         p.layers.push(Layer {
             name: "aim".into(),

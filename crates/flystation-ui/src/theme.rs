@@ -1,17 +1,17 @@
-//! Дизайн-система FlyStation (редизайн 2026-12-11): все токены живут
-//! здесь; страницы и виджеты используют только эти хелперы — дефолтные
-//! серые стили iced нигде не просвечивают.
+//! FlyStation design system (redesign 2026-12-11): all tokens live
+//! here; pages and widgets use only these helpers — iced's default
+//! gray styles never show through anywhere.
 //!
-//! Тёмная «аппаратная» тема по умолчанию (bg #0B0E14, циан-сигнал
-//! #22D3EE, фиолет #7C5CFF); светлая — производная AA-контрастная
-//! палитра с тем же акцентом. Шрифты Inter/JetBrains Mono встроены
-//! в бинарь (см. `main`: `Application::font`), моноширинный — для
-//! значений (мс, Hz, %, hex, коды клавиш).
+//! Dark "hardware" theme by default (bg #0B0E14, cyan signal
+//! #22D3EE, purple #7C5CFF); light is a derived AA-contrast
+//! palette with the same accent. Inter/JetBrains Mono fonts are embedded
+//! in the binary (see `main`: `Application::font`), monospace is for
+//! values (ms, Hz, %, hex, key codes).
 
 use iced::widget::{button, container, scrollable, slider, text, text_input};
 use iced::{Background, Border, Color, Font, Theme};
 
-/// Тёмная тема — точные токены палитры.
+/// Dark theme — exact palette tokens.
 pub const BG: Color = hex(0x0B, 0x0E, 0x14);
 pub const SURFACE: Color = hex(0x12, 0x16, 0x1F);
 pub const SURFACE2: Color = hex(0x1A, 0x20, 0x29);
@@ -28,20 +28,20 @@ pub const TEXT: Color = hex(0xE8, 0xED, 0xF5);
 pub const TEXT_DIM: Color = hex(0x9A, 0xA7, 0xB8);
 pub const TEXT_MUTED: Color = hex(0x5C, 0x6B, 0x7F);
 
-/// Светлая тема: тот же циан глубже (AA на белом), семантика темнее.
+/// Light theme: the same cyan but deeper (AA on white), darker semantics.
 pub const ACCENT_LIGHT: Color = hex(0x0E, 0x74, 0x90);
 pub const SUCCESS_LIGHT: Color = hex(0x04, 0x78, 0x57);
 pub const WARNING_LIGHT: Color = hex(0xB4, 0x53, 0x09);
 pub const DANGER_LIGHT: Color = hex(0xDC, 0x26, 0x26);
 pub const INFO_LIGHT: Color = hex(0x25, 0x63, 0xEB);
 
-/// Совместимые имена (some виджеты берут их напрямую).
-#[allow(dead_code)] // совместимый алиас для виджетов
+/// Compatibility names (some widgets take them directly).
+#[allow(dead_code)] // compatibility alias for widgets
 pub const ACCENT_DARK: Color = ACCENT;
 pub const ON_ACCENT_DARK: Color = hex(0x04, 0x24, 0x2E);
 pub const ON_ACCENT_LIGHT: Color = Color::WHITE;
 
-/// Shift-слои 1–4 (индекс 0 — Base, циан).
+/// Shift layers 1–4 (index 0 — Base, cyan).
 pub const SHIFT_COLORS: [Color; 4] = [
     hex(0xF4, 0x72, 0xB6),
     hex(0xA7, 0x8B, 0xFA),
@@ -49,7 +49,7 @@ pub const SHIFT_COLORS: [Color; 4] = [
     hex(0x34, 0xD3, 0x99),
 ];
 
-/// Цвет слоя по индексу: 0 = Base (accent), 1..=4 — SHIFT_COLORS.
+/// Layer color by index: 0 = Base (accent), 1..=4 — SHIFT_COLORS.
 pub fn layer_color(index: usize) -> Color {
     if index == 0 {
         ACCENT
@@ -67,12 +67,12 @@ const fn hex(r: u8, g: u8, b: u8) -> Color {
     }
 }
 
-/// Интерфейсный шрифт (встроен в бинарь).
+/// UI font (embedded in the binary).
 pub const UI_FONT: Font = Font::with_name("Inter");
-/// Моноширинный шрифт для значений: мс, Hz, %, hex, коды клавиш.
+/// Monospace font for values: ms, Hz, %, hex, key codes.
 pub const MONO: Font = Font::with_name("JetBrains Mono");
 
-/// Шкала типографики: 11/12/13/15/18/22/28.
+/// Typography scale: 11/12/13/15/18/22/28.
 pub const T_HINT: f32 = 11.0;
 pub const T_SMALL: f32 = 12.0;
 pub const T_BODY: f32 = 13.0;
@@ -81,7 +81,7 @@ pub const T_TITLE: f32 = 18.0;
 pub const T_HEADING: f32 = 22.0;
 pub const T_HERO: f32 = 28.0;
 
-/// Сетка/каркас: sidebar 232, topbar 56, statusbar 28, rail 64.
+/// Grid/frame: sidebar 232, topbar 56, statusbar 28, rail 64.
 pub const SIDEBAR_W: f32 = 232.0;
 pub const RAIL_W: f32 = 64.0;
 pub const TOPBAR_H: f32 = 56.0;
@@ -111,8 +111,8 @@ pub fn app_theme(dark: bool) -> Theme {
     Theme::custom("FlyStation".to_string(), palette)
 }
 
-/// Тёмная ли палитра: в iced 0.13.0 у Palette нет is_dark,
-/// определяем по яркости фона.
+/// Whether the palette is dark: in iced 0.13.0 Palette has no is_dark,
+/// so we determine it by background luminance.
 pub fn palette_is_dark(p: &iced::theme::Palette) -> bool {
     let bg = p.background;
     0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b < 0.5
@@ -122,8 +122,8 @@ fn dark_flag(theme: &Theme) -> bool {
     palette_is_dark(&theme.palette())
 }
 
-/// Поверхность карточки: в тёмной — SURFACE (#12161F ≈ mix 0.032),
-/// граница BORDER (mix 0.14); радиус 12.
+/// Card surface: in dark — SURFACE (#12161F ≈ mix 0.032),
+/// border BORDER (mix 0.14); radius 12.
 pub fn card_style(theme: &Theme) -> container::Style {
     let p = theme.palette();
     let dark = palette_is_dark(&p);
@@ -149,7 +149,7 @@ pub fn card_style(theme: &Theme) -> container::Style {
     }
 }
 
-/// Вложенная панель (SURFACE2): инспекторы, вторичные карточки.
+/// Nested panel (SURFACE2): inspectors, secondary cards.
 pub fn surface2_style(theme: &Theme) -> container::Style {
     let p = theme.palette();
     let dark = palette_is_dark(&p);
@@ -175,7 +175,7 @@ pub fn surface2_style(theme: &Theme) -> container::Style {
     }
 }
 
-/// Поповер/модалка/палитра команд (OVERLAY #202836, радиус 16).
+/// Popover/modal/command palette (OVERLAY #202836, radius 16).
 pub fn overlay_style(theme: &Theme) -> container::Style {
     let p = theme.palette();
     let dark = palette_is_dark(&p);
@@ -205,7 +205,7 @@ pub fn overlay_style(theme: &Theme) -> container::Style {
     }
 }
 
-/// Приглушённый текст (подписи, пояснения): TEXT_DIM в тёмной.
+/// Muted text (captions, explanations): TEXT_DIM in dark.
 pub fn muted_style(theme: &Theme) -> text::Style {
     let p = theme.palette();
     text::Style {
@@ -217,7 +217,7 @@ pub fn muted_style(theme: &Theme) -> text::Style {
     }
 }
 
-/// Совсем приглушённый текст (TEXT_MUTED): подсказки статуса.
+/// Very muted text (TEXT_MUTED): status hints.
 pub fn faint_style(theme: &Theme) -> text::Style {
     let p = theme.palette();
     text::Style {
@@ -229,7 +229,7 @@ pub fn faint_style(theme: &Theme) -> text::Style {
     }
 }
 
-/// Акцентный текст (заголовки, активные значения).
+/// Accent text (headings, active values).
 pub fn accent_style(theme: &Theme) -> text::Style {
     text::Style {
         color: Some(theme.palette().primary),
@@ -258,8 +258,8 @@ pub fn warning_style(theme: &Theme) -> text::Style {
     }
 }
 
-/// Основная кнопка: циан (градиент циан→синий в iced недостижим одним
-/// Background — hover сдвигается к INFO, что даёт то же ощущение).
+/// Primary button: cyan (a cyan→blue gradient is not achievable with a single
+/// Background in iced — hover shifts toward INFO, which gives the same feel).
 pub fn primary_style(theme: &Theme, status: button::Status) -> button::Style {
     let p = theme.palette();
     let dark = palette_is_dark(&p);
@@ -292,7 +292,7 @@ pub fn primary_style(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// Прозрачная кнопка (ghost): hover — SURFACE2 + граница BORDER_HOVER.
+/// Transparent button (ghost): hover — SURFACE2 + BORDER_HOVER border.
 pub fn ghost_style(theme: &Theme, status: button::Status) -> button::Style {
     let p = theme.palette();
     let dark = palette_is_dark(&p);
@@ -321,9 +321,9 @@ pub fn ghost_style(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// Кнопка навигации: активная — акцентная полоса-заливка + кольцо
-/// фокуса 2px accent для gamepad-фокуса.
-#[allow(dead_code)] // совместимый алиас nav_style_focused(false)
+/// Navigation button: active — accent stripe fill + a 2px accent
+/// focus ring for gamepad focus.
+#[allow(dead_code)] // compatibility alias for nav_style_focused(false)
 pub fn nav_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     nav_style_focused(active, false)
 }
@@ -373,8 +373,8 @@ pub fn nav_style_focused(
     }
 }
 
-/// Чип-переключатель (виды, панели, режимы): активный — акцентная
-/// обводка и текст, неактивный — нейтральная заливка SURFACE2.
+/// Chip toggle (views, panels, modes): active — accent
+/// outline and text, inactive — neutral SURFACE2 fill.
 pub fn chip_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         let p = theme.palette();
@@ -406,7 +406,7 @@ pub fn chip_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::St
     }
 }
 
-/// Нейтральная кнопка действия (Сохранить, Обновить…).
+/// Neutral action button (Save, Refresh…).
 pub fn secondary_style(theme: &Theme, status: button::Status) -> button::Style {
     let p = theme.palette();
     let dark = palette_is_dark(&p);
@@ -432,7 +432,7 @@ pub fn secondary_style(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// Опасное действие (удалить, подтвердить удаление).
+/// Dangerous action (delete, confirm deletion).
 pub fn danger_style_button(theme: &Theme, status: button::Status) -> button::Style {
     let p = theme.palette();
     let bg = match status {
@@ -452,8 +452,8 @@ pub fn danger_style_button(theme: &Theme, status: button::Status) -> button::Sty
     }
 }
 
-/// Кастомный скроллбар: 8px, thumb border_hover, hover/drag — accent,
-/// track прозрачный (требование макета).
+/// Custom scrollbar: 8px, thumb border_hover, hover/drag — accent,
+/// track transparent (mockup requirement).
 pub fn scrollable_style(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
     let p = theme.palette();
     let dark = dark_flag(theme);
@@ -486,8 +486,8 @@ pub fn scrollable_style(theme: &Theme, status: scrollable::Status) -> scrollable
     }
 }
 
-/// Кастомный слайдер: рейл SURFACE2/BORDER, заливка accent,
-/// ручка — круглая с акцентной обводкой (фокус-кольцо 2px при drag).
+/// Custom slider: rail SURFACE2/BORDER, accent fill,
+/// handle — circular with an accent outline (2px focus ring while dragging).
 pub fn slider_style(theme: &Theme, status: slider::Status) -> slider::Style {
     let p = theme.palette();
     let dark = dark_flag(theme);
@@ -521,7 +521,7 @@ pub fn slider_style(theme: &Theme, status: slider::Status) -> slider::Style {
     }
 }
 
-/// Кастомное поле ввода: SURFACE2, граница BORDER→BORDER_HOVER/active=accent.
+/// Custom input field: SURFACE2, border BORDER→BORDER_HOVER/active=accent.
 pub fn text_input_style(theme: &Theme, status: text_input::Status) -> text_input::Style {
     let p = theme.palette();
     let dark = dark_flag(theme);
@@ -552,7 +552,7 @@ pub fn text_input_style(theme: &Theme, status: text_input::Status) -> text_input
     }
 }
 
-/// Линейная смесь двух цветов (t: 0 → a, 1 → b).
+/// Linear blend of two colors (t: 0 → a, 1 → b).
 pub fn mix(a: Color, b: Color, t: f32) -> Color {
     let t = t.clamp(0.0, 1.0);
     Color {
@@ -585,7 +585,7 @@ mod tests {
 
     #[test]
     fn dark_tokens_match_spec() {
-        // Токены макета: bg #0B0E14, accent #22D3EE, слои сдвигов.
+        // Mockup tokens: bg #0B0E14, accent #22D3EE, shift layers.
         assert_eq!(BG, hex(0x0B, 0x0E, 0x14));
         assert_eq!(ACCENT, hex(0x22, 0xD3, 0xEE));
         assert_eq!(ACCENT2, hex(0x7C, 0x5C, 0xFF));

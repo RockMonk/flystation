@@ -1,6 +1,6 @@
-//! Аудит 2026-12-13 (P2-2): горячий путь движка не аллоцирует в
-//! установившемся режиме. Счётчик на глобальном аллокаторе; сценарии
-//! идут последовательно в одном тесте (счётчик общий на бинарник).
+//! Audit 2026-12-13 (P2-2): the engine's hot path does not allocate in
+//! steady state. A counter on the global allocator; scenarios run
+//! sequentially in a single test (the counter is shared across the binary).
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,7 +25,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
 #[global_allocator]
 static ALLOC: CountingAlloc = CountingAlloc;
 
-/// Аллокации за `frames` кадров с неизменным вводом после прогрева.
+/// Allocations over `frames` frames with unchanged input after warm-up.
 fn steady_allocs(engine: &mut Engine, input: &DeviceState, frames: u64) -> usize {
     for t in 0..10 {
         engine.process_with_dt(input, t * 16, 16.0);
@@ -39,7 +39,7 @@ fn steady_allocs(engine: &mut Engine, input: &DeviceState, frames: u64) -> usize
 
 #[test]
 fn hot_path_does_not_allocate_in_steady_state() {
-    // 1. Passthrough-профиль без Shift/зон/комбо.
+    // 1. Passthrough profile without Shift/zones/combos.
     let mut e = Engine::new(Profile::default_for_connected_kind("flydigi-v1"));
     let input = DeviceState {
         buttons: Buttons::A,
@@ -49,7 +49,7 @@ fn hot_path_does_not_allocate_in_steady_state() {
     };
     assert_eq!(steady_allocs(&mut e, &input, 1010), 0, "passthrough");
 
-    // 2. Кнопочный Shift удерживается: цепочка из кэша, слой не меняется.
+    // 2. Button Shift held down: the chain comes from the cache, the layer does not change.
     let p = Profile::from_toml(
         r#"
 name = "shift"
@@ -72,7 +72,7 @@ A = { type = "key", code = "KEY_X" }
     };
     assert_eq!(steady_allocs(&mut e, &input, 1010), 0, "shift cache");
 
-    // 3. Gyro включён: настройки без клона, остаток копится в процессоре.
+    // 3. Gyro enabled: settings without cloning, the remainder accumulates in the processor.
     let p = Profile::from_toml(
         r#"
 name = "gyro"
@@ -94,7 +94,7 @@ sensitivity_y = 100.0
     };
     assert_eq!(steady_allocs(&mut e, &input, 1010), 0, "gyro");
 
-    // 4. Зона стика активна и удерживается (гистерезис, без дрожания).
+    // 4. Stick zone active and held (hysteresis, no jitter).
     let p = Profile::from_toml(
         r#"
 name = "zone"

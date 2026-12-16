@@ -1,14 +1,13 @@
-# FlyStation: демону (от пользователя) разрешён только root-помощник
-# переключения игрового интерфейса Flydigi bind/unbind для родного
-# режима вывода.
+# FlyStation: the daemon (running as the user) is allowed only the root helper
+# that switches the Flydigi game interface bind/unbind for native output mode.
 #
-# Установка (пользователь демона должен быть в группе flystation):
+# Install (the daemon user must be in the flystation group):
 #   sudo groupadd -f flystation
-#   sudo usermod -aG flystation "$USER"   # затем перелогиниться
+#   sudo usermod -aG flystation "$USER"   # then re-login
 #   sudo install -m 0755 contrib/helper/flystation-hid-switch /usr/local/bin/
 #   sudo install -m 0440 contrib/sudoers.d/flystation-hid /etc/sudoers.d/
 #   sudo visudo -cf /etc/sudoers.d/flystation-hid
 #
-# Правило групповое, а не на конкретного пользователя: имя пользователя
-# не попадает в пакет. Помощник сам ограничен VID/PID и iface 0.
+# The rule is group-based, not per-user: the user name does not go into the
+# package. The helper itself is restricted to VID/PID and iface 0.
 %flystation ALL=(root) NOPASSWD: /usr/local/bin/flystation-hid-switch

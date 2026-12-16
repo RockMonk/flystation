@@ -12,9 +12,9 @@ pub(crate) fn snapshot_task(state: &mut FlyStation, force: bool) -> Task<Message
     })
 }
 
-/// Перезагрузка после сервисной операции: профиль в черновик не
-/// перезагружаем, пока он dirty (аудит этап 4) — правки пользователя
-/// молча не теряются.
+/// Reload after a service operation: the profile is not reloaded into the draft
+/// while it is dirty (audit stage 4) — the user's edits
+/// are not silently lost.
 pub(crate) fn reload_after_service_task(state: &mut FlyStation) -> Task<Message> {
     let dirty = state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false);
     let mut tasks = vec![
@@ -70,8 +70,8 @@ pub(crate) fn button_events_task(
     })
 }
 
-/// Отмена захвата кнопки геймпада со снятием mute (раньше очистка
-/// захвата навигацией оставляла вывод заглушённым до авто-истечения).
+/// Cancel gamepad button capture with mute lift (previously clearing
+/// the capture via navigation left the output muted until auto-expiry).
 pub(crate) fn cancel_button_capture(state: &mut FlyStation) -> Task<Message> {
     state.combo_button_armed = false;
     if state.combo_button_capture.take().is_none() {
@@ -80,7 +80,7 @@ pub(crate) fn cancel_button_capture(state: &mut FlyStation) -> Task<Message> {
     macro_mute_task(&state.backend, false)
 }
 
-/// Завершение захвата кнопки геймпада: код пишется в шаг, mute снимается.
+/// Finish gamepad button capture: the code is written into the step, the mute is lifted.
 pub(crate) fn finish_button_capture(state: &mut FlyStation, code: String) -> Task<Message> {
     use input_engine::combos::ComboStep;
     let Some((idx, j)) = state.combo_button_capture.take() else {
@@ -109,9 +109,9 @@ pub(crate) fn macro_mute_task(
     })
 }
 
-/// Старт записи макроса: нужен демон с подключённым устройством и
-/// загруженный черновик. Mute глушит вывод движка, первый запрос
-/// событий (since_seq=0) заодно продвигает last_seq за историю буфера.
+/// Start macro recording: requires a daemon with a connected device and
+/// a loaded draft. Mute silences the engine output, the first event
+/// request (since_seq=0) also advances last_seq past the buffer history.
 pub(crate) fn start_macro_recording(state: &mut FlyStation) -> Task<Message> {
     if state.macro_recording.is_some() {
         return Task::none();
@@ -139,7 +139,7 @@ pub(crate) fn start_macro_recording(state: &mut FlyStation) -> Task<Message> {
     Task::batch([macro_mute_task(&state.backend, true), events])
 }
 
-/// Остановка: финальный запрос событий, конвертация — в MacroEventsLoaded.
+/// Stop: final event request, conversion happens in MacroEventsLoaded.
 pub(crate) fn stop_macro_recording(state: &mut FlyStation) -> Task<Message> {
     let Some(rec) = &mut state.macro_recording else {
         return Task::none();
@@ -160,7 +160,7 @@ pub(crate) fn cancel_macro_recording(state: &mut FlyStation) -> Task<Message> {
     macro_mute_task(&state.backend, false)
 }
 
-/// Конвертация событий в комбо черновика, выбор нового макроса, unmute.
+/// Convert events into a draft combo, select the new macro, unmute.
 pub(crate) fn finalize_macro_recording(state: &mut FlyStation, truncated: bool) -> Task<Message> {
     use input_engine::combos::Combo;
     let Some(rec) = state.macro_recording.take() else {
@@ -243,7 +243,7 @@ pub(crate) fn profiles_task(state: &mut FlyStation, force: bool) -> Task<Message
     })
 }
 
-/// Глобальная библиотека паттернов вибрации (панель «Паттерны вибрации»).
+/// Global rumble pattern library ("Rumble patterns" panel).
 pub(crate) fn rumble_lib_task(state: &mut FlyStation, force: bool) -> Task<Message> {
     if state.rumble_lib_in_flight && !force {
         return Task::none();
@@ -411,8 +411,8 @@ pub(crate) fn save_profile_task(
     Task::perform(backend.save_profile_file(toml), Message::ProfileSaved)
 }
 
-/// Домашний каталог по-осному (аудит 2026-12-10, этап 6): HOME на unix,
-/// USERPROFILE на Windows; нет ничего — `.` (прежнее поведение).
+/// Home directory the OS way (audit 2026-12-10, stage 6): HOME on unix,
+/// USERPROFILE on Windows; neither present — `.` (previous behavior).
 pub(crate) fn home_dir() -> std::path::PathBuf {
     #[cfg(windows)]
     if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
@@ -455,8 +455,8 @@ pub(crate) fn save_app_settings_task(settings: AppSettings) -> Task<Message> {
     )
 }
 
-/// Каталог логов демона: XDG_STATE_HOME/flystation/logs или
-/// ~/.local/state/flystation/logs (как dirs::state_dir в демоне).
+/// Daemon log directory: XDG_STATE_HOME/flystation/logs or
+/// ~/.local/state/flystation/logs (like dirs::state_dir in the daemon).
 pub(crate) fn daemon_log_dir() -> std::path::PathBuf {
     if let Some(state) = std::env::var_os("XDG_STATE_HOME") {
         return std::path::PathBuf::from(state)
@@ -470,8 +470,8 @@ pub(crate) fn daemon_log_dir() -> std::path::PathBuf {
         .join("logs")
 }
 
-/// Последние 40 строк самого свежего файла лога демона. Чтение файла —
-/// в spawn_blocking внутри Task, не в update/view и не в потоке рантайма.
+/// The last 40 lines of the newest daemon log file. File reading is
+/// in spawn_blocking inside a Task, not in update/view and not on a runtime thread.
 pub(crate) fn load_log_task() -> Task<Message> {
     Task::perform(
         async move {

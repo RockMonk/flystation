@@ -1,9 +1,9 @@
-//! Панель «Паттерны вибрации»: глобальная библиотека паттернов (демон)
-//! и конструктор шагов «вибрация (сила + длительность) / пауза» с
-//! зацикливанием. Паттерн редактируется локально и сохраняется в
-//! библиотеку кнопкой «Сохранить»; назначается на кнопку в инспекторе
-//! раскладки (блок «Вибрация при нажатии»). Сила — один ползунок
-//! (оба мотора), расширенный режим — per-motor.
+//! "Rumble patterns" panel: global pattern library (daemon)
+//! and a step constructor of "rumble (strength + duration) / pause"
+//! with looping. A pattern is edited locally and saved to the
+//! library with the "Save" button; it is assigned to a button in the
+//! layout inspector (the "Rumble on press" block). Strength is one slider
+//! (both motors), the advanced mode is per-motor.
 
 use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::theme;
@@ -18,7 +18,7 @@ pub enum RumblePatternsMessage {
     Add,
     Delete(usize),
     Save,
-    /// Превью: проиграть редактируемый паттерн на устройстве (цикл до Стоп).
+    /// Preview: play the pattern being edited on the device (loops until Stop).
     Preview,
     StopPreview,
     NameChanged(String),
@@ -27,20 +27,20 @@ pub enum RumblePatternsMessage {
     DeleteStep(usize),
     MoveStepUp(usize),
     MoveStepDown(usize),
-    /// Общая сила шага (оба мотора одинаково).
+    /// Overall step strength (both motors equally).
     StrengthChanged(usize, f32),
     DurationChanged(usize, f32),
     PauseChanged(usize, f32),
     LoopChanged(bool),
     ToggleAdvanced,
-    /// Per-motor: индекс мотора 0=left, 1=right, 2=left_trigger, 3=right_trigger.
+    /// Per-motor: motor index 0=left, 1=right, 2=left_trigger, 3=right_trigger.
     MotorChanged(usize, u8, f32),
     NumberEditStarted(NumberTarget),
     NumberTextChanged(String),
     NumberSubmitted,
 }
 
-/// Состояние панели одним параметром (без clippy too_many_arguments).
+/// Panel state as a single parameter (avoids clippy too_many_arguments).
 pub struct RumblePatternsViewState<'a> {
     pub library: &'a [RumblePattern],
     pub selected: Option<usize>,
@@ -81,8 +81,8 @@ fn step_summary(step: &RumbleStep) -> String {
     }
 }
 
-/// Компактное превью последовательности шагов для просмотра библиотеки
-/// (без открытия редактора): «▮ 230 60мс → · 45мс → …».
+/// Compact preview of the step sequence for browsing the library
+/// (without opening the editor): «▮ 230 60ms → · 45ms → …».
 pub fn pattern_preview(p: &RumblePattern) -> String {
     const MAX_SHOWN: usize = 6;
     let mut parts: Vec<String> = Vec::new();
@@ -178,7 +178,7 @@ pub fn view<'a>(state: RumblePatternsViewState<'a>) -> Element<'a, RumblePattern
             .align_y(iced::Alignment::Center)
             .wrap(),
         );
-        // Превью последовательности — просмотр содержимого без открытия редактора.
+        // Sequence preview — view the contents without opening the editor.
         col = col.push(
             text(pattern_preview(p))
                 .size(11)

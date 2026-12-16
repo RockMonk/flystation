@@ -1,13 +1,13 @@
-//! Маппинг: редактор аналогового входа (UI 2.0, этап 6c.3) —
-//! живой визуализатор выбранного стика/триггера, deadzone, кривая
-//! отклика, инверсии; зоны — под «Дополнительно» (прогрессивное
-//! раскрытие). Расширенные настройки gyro (цель, активатор, flick,
-//! virtual gyro) вынесены в gyro_advanced для панели «Gyro и мышь».
-//! Все правки идут через ProfileDraft в app.rs.
+//! Mapping: analog input editor (UI 2.0, stage 6c.3) —
+//! live visualizer of the selected stick/trigger, deadzone, response
+//! curve, inversions; zones are under "Advanced" (progressive
+//! disclosure). Advanced gyro settings (target, activator, flick,
+//! virtual gyro) live in gyro_advanced for the "Gyro and mouse" panel.
+//! All edits go through ProfileDraft in app.rs.
 //!
-//! Кривые устройства (stick-curve в конфиге пада) здесь не правятся:
-//! они пишутся по safety-модели фазы 5 через CLI `stick-curve`,
-//! UI редактирует кривые профиля движка.
+//! Device curves (stick-curve in the pad config) are not edited here:
+//! they are written via the CLI `stick-curve` following the phase 5
+//! safety model; the UI edits the engine profile curves.
 
 use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::pages::layout::{key_choices, mouse_choices, options_with_current};
@@ -51,8 +51,8 @@ impl AnalogControl {
     }
 }
 
-/// Пресеты кривой отклика. «Своя» — 7 точек с перетаскиванием на
-/// графике (замечание пользователя 2026-12-06).
+/// Response curve presets. "Custom" is 7 points draggable on the
+/// graph (user feedback 2026-12-06).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CurvePreset {
     Linear,
@@ -77,7 +77,7 @@ impl CurvePreset {
         }
     }
 
-    /// Кривая пресета; «Своя» сэмплирует текущую кривую в 7 точек.
+    /// Preset curve; "Custom" samples the current curve into 7 points.
     pub fn to_curve(self, current: &Curve) -> Curve {
         match self {
             Self::Linear => Curve::Linear,
@@ -118,7 +118,7 @@ impl CurvePreset {
         }
     }
 
-    /// Активен ли пресет для текущей кривой (для подсветки чипа).
+    /// Whether the preset is active for the current curve (for chip highlighting).
     pub fn is_active(self, curve: &Curve) -> bool {
         match (self, curve) {
             (Self::Linear, Curve::Linear) => true,
@@ -144,11 +144,11 @@ pub enum AnalogMessage {
     DeadzoneChanged(f32),
     ApplyCurvePreset(CurvePreset),
     ExponentChanged(f32),
-    /// Перетаскивание точки кастомной кривой на графике.
+    /// Dragging a custom-curve point on the graph.
     CustomPointChanged(usize, f32),
     InvertX(bool),
     InvertY(bool),
-    /// Stick→mouse выбранного стика (независимо для левого/правого).
+    /// Stick→mouse for the selected stick (independent for left/right).
     StickMouseEnabled(bool),
     StickMouseInvertX(bool),
     StickMouseInvertY(bool),
@@ -159,13 +159,13 @@ pub enum AnalogMessage {
     ZoneMinChanged(usize, f32),
     ZoneMaxChanged(usize, f32),
     ZoneDirectionChanged(usize, ZoneDirection),
-    /// Структурный редактор маппингов зоны: тип + цель из списка.
+    /// Structural zone mapping editor: kind + target picked from lists.
     ZoneMappingKindChanged(usize, usize, ZoneMappingKind),
     ZoneMappingTargetChanged(usize, usize, String),
-    /// Тип цели Turbo/Toggle-маппинга зоны (клавиша/кнопка/мышь).
+    /// Target kind of a Turbo/Toggle zone mapping (key/button/mouse).
     ZoneMappingSubKindChanged(usize, usize, ZoneMappingKind),
     ZoneTurboRateChanged(usize, usize, f32),
-    /// Редактор целей Комбо зоны (как у кнопок: 2–4 цели).
+    /// Zone chord target editor (like buttons: 2–4 targets).
     ZoneChordTargetKindChanged(usize, usize, usize, ZoneMappingKind),
     ZoneChordTargetChanged(usize, usize, usize, String),
     ZoneAddChordTarget(usize, usize),
@@ -190,17 +190,17 @@ pub enum AnalogMessage {
     VirtualScaleChanged(f32),
     VirtualInvertX(bool),
     VirtualInvertY(bool),
-    /// Отпускание слайдера: коммит transient-серии одним шагом undo.
+    /// Slider release: commit the transient series as one undo step.
     SliderReleased,
-    /// Ручной ввод числа (слайдеры): клик по числу открывает поле,
-    /// Enter применяет.
+    /// Manual number entry (sliders): clicking the number opens a field,
+    /// Enter applies.
     NumberEditStarted(NumberTarget),
     NumberTextChanged(String),
     NumberSubmitted,
 }
 
-/// Тип маппинга зоны: все действия кнопок в строковой форме движка
-/// (см. `input_engine::analog::parse_zone_action`).
+/// Zone mapping kind: all button actions in the engine's string form
+/// (see `input_engine::analog::parse_zone_action`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZoneMappingKind {
     Key,
@@ -259,8 +259,8 @@ impl ZoneMappingKind {
         }
     }
 
-    /// Все типы для пикера зоны (порядок как в инспекторе кнопки:
-    /// сначала простые цели, затем составные режимы).
+    /// All kinds for the zone picker (same order as the button inspector:
+    /// simple targets first, then composite modes).
     pub const ALL: [ZoneMappingKind; 12] = [
         ZoneMappingKind::Key,
         ZoneMappingKind::Button,
@@ -283,9 +283,9 @@ impl std::fmt::Display for ZoneMappingKind {
     }
 }
 
-/// Разобранный маппинг зоны для редактора: движок разбирает строку
-/// через `input_engine::analog::parse_zone_action`, здесь она
-/// отображается обратно в тип + цель(и) + параметры режима.
+/// Parsed zone mapping for the editor: the engine parses the string
+/// via `input_engine::analog::parse_zone_action`; here it is rendered
+/// back into kind + target(s) + mode parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ParsedZoneMapping<'a> {
     Single {
@@ -328,8 +328,8 @@ fn engine_target_kind(kind: &str) -> ZoneMappingKind {
     }
 }
 
-/// Полный разбор строки маппинга зоны; незнакомый формат показываем как
-/// клавишу с исходным кодом (список сохраняет текущее значение).
+/// Full parse of a zone mapping string; an unknown format is shown as
+/// a key with the original code (the list keeps the current value).
 pub fn parse_zone_mapping_full(m: &str) -> ParsedZoneMapping<'_> {
     use input_engine::analog::ZoneAction;
     match input_engine::analog::parse_zone_action(m) {
@@ -377,8 +377,8 @@ pub fn parse_zone_mapping_full(m: &str) -> ParsedZoneMapping<'_> {
     }
 }
 
-/// Совместимый разбор (вид, код): для Turbo/Toggle код — код внутренней
-/// цели, для именованных — имя, для Chord — payload после `chord:`.
+/// Compatibility parse (kind, code): for Turbo/Toggle the code is the
+/// inner target's code, for named actions the name, for Chord the payload after `chord:`.
 pub fn parse_zone_mapping(m: &str) -> (ZoneMappingKind, &str) {
     let chord_payload = m.strip_prefix("chord:").unwrap_or(m);
     match parse_zone_mapping_full(m) {
@@ -391,9 +391,9 @@ pub fn parse_zone_mapping(m: &str) -> (ZoneMappingKind, &str) {
     }
 }
 
-/// Сборка строки маппинга для простых целей и именованных действий.
-/// Turbo/Toggle/Chord собираются специализированными билдерами ниже
-/// (у них параметры); здесь для них — значения по умолчанию.
+/// Builds the mapping string for simple targets and named actions.
+/// Turbo/Toggle/Chord are built by the specialized builders below
+/// (they take parameters); here they get default values.
 pub fn build_zone_mapping(kind: ZoneMappingKind, code: &str) -> String {
     match kind {
         ZoneMappingKind::Key
@@ -433,7 +433,7 @@ pub fn build_chord_mapping(targets: &[(ZoneMappingKind, String)]) -> String {
     format!("chord:{}", parts.join("+"))
 }
 
-/// Цели Комбо зоны из её строки; пусто для прочих маппингов.
+/// Chord targets of a zone from its mapping string; empty for other mappings.
 pub fn chord_targets_of(m: &str) -> Vec<(ZoneMappingKind, String)> {
     match parse_zone_mapping_full(m) {
         ParsedZoneMapping::Chord(targets) => targets,
@@ -486,7 +486,7 @@ pub fn zones_of(profile: &Profile, control: AnalogControl) -> &[AnalogZone] {
     }
 }
 
-/// Настройки stick→мышь выбранного стика; у триггеров их нет.
+/// stick→mouse settings of the selected stick; triggers have none.
 pub fn stick_mouse_side(
     profile: &Profile,
     control: AnalogControl,
@@ -526,7 +526,7 @@ fn chip<'a>(label: String, active: bool, msg: AnalogMessage) -> Element<'a, Anal
         .into()
 }
 
-/// Число-кнопка ручного ввода для сообщений этой страницы.
+/// Manual-entry number button for this page's messages.
 fn nf<'a>(
     target: NumberTarget,
     display: String,
@@ -542,7 +542,7 @@ fn nf<'a>(
     )
 }
 
-/// Пикер цели простого вида (клавиша/кнопка/мышь) для маппинга зоны.
+/// Target picker for simple kinds (key/button/mouse) of a zone mapping.
 fn zone_single_target_picker<'a>(
     zone_idx: usize,
     map_idx: usize,
@@ -585,7 +585,7 @@ fn zone_single_target_picker<'a>(
     }
 }
 
-/// Одна цель Комбо зоны: тип + цель из списка + удаление.
+/// One chord target of a zone: kind + target from a list + delete.
 fn zone_chord_target_row<'a>(
     zone_idx: usize,
     map_idx: usize,
@@ -652,9 +652,9 @@ fn zone_chord_target_row<'a>(
     .into()
 }
 
-/// Один маппинг зоны: тип действия (все режимы кнопок) + его цель и
-/// параметры + удаление. Именованные действия (макрос/слой/Radial)
-/// выбирают существующие сущности профиля списками.
+/// One zone mapping: action kind (all button modes) + its target and
+/// parameters + delete. Named actions (macro/layer/Radial) select
+/// existing profile entities via lists.
 fn zone_mapping_row<'a>(
     zone_idx: usize,
     map_idx: usize,
@@ -819,8 +819,8 @@ fn zone_mapping_row<'a>(
     }
 }
 
-/// Редактор одного аналогового входа: essentials по умолчанию,
-/// зоны — под «Дополнительно».
+/// Editor for a single analog input: essentials by default,
+/// zones under "Advanced".
 pub fn control_editor<'a>(
     profile: &'a Profile,
     control: AnalogControl,
@@ -831,7 +831,7 @@ pub fn control_editor<'a>(
 ) -> Element<'a, AnalogMessage> {
     let mut col = column![text(control.label()).size(16)].spacing(10);
 
-    // Живой визуализатор только выбранного входа.
+    // Live visualizer of the selected input only.
     match live {
         Some(live) => {
             if control.is_stick() {
@@ -991,8 +991,8 @@ pub fn control_editor<'a>(
         );
     }
 
-    // Stick→мышь выбранного стика (независимо от второго стика):
-    // раньше жила в панели «Gyro и мышь» одной общей настройкой.
+    // Stick→mouse for the selected stick (independent of the other stick):
+    // it used to live in the "Gyro and mouse" panel as a single shared setting.
     if control.is_stick() {
         if let Some(sm) = stick_mouse_side(profile, control) {
             col = col.push(text("Стик в мышь").size(14));
@@ -1066,7 +1066,7 @@ pub fn control_editor<'a>(
         }
     }
 
-    // Зоны — прогрессивное раскрытие.
+    // Zones — progressive disclosure.
     col = col.push(
         button(
             row![
@@ -1213,9 +1213,9 @@ pub fn control_editor<'a>(
     col.into()
 }
 
-/// Расширенный блок gyro для панели «Gyro и мышь»: цель, активация,
-/// flick stick, virtual gyro. Essentials (чувствительность, deadzone)
-/// живут в motion::view.
+/// Advanced gyro block for the "Gyro and mouse" panel: target, activation,
+/// flick stick, virtual gyro. Essentials (sensitivity, deadzone)
+/// live in motion::view.
 pub fn gyro_advanced<'a>(
     profile: &'a Profile,
     number_edit: Option<&'a NumberEdit>,
@@ -1463,8 +1463,8 @@ mod tests {
         });
         assert_eq!(zones_of(&p, AnalogControl::RightTrigger).len(), 1);
         assert_eq!(zones_of(&p, AnalogControl::LeftTrigger).len(), 1);
-        // Stick→мышь независим по стикам; у триггеров стороны нет.
-        // (в advanced.toml правый стик включён фикстурой — выключаем явно)
+        // Stick→mouse is independent per stick; triggers have no side.
+        // (advanced.toml enables the right stick in the fixture — disable it explicitly)
         stick_mouse_side_mut(&mut p, AnalogControl::LeftStick)
             .unwrap()
             .enabled = true;
@@ -1498,7 +1498,7 @@ mod tests {
             assert_eq!(c, code);
             assert_eq!(build_zone_mapping(k, c), m);
         }
-        // Незнакомый формат не теряется: показывается как клавиша с кодом.
+        // An unknown format is not lost: it is shown as a key with the code.
         let (k, c) = parse_zone_mapping("weird");
         assert_eq!(k, ZoneMappingKind::Key);
         assert_eq!(c, "weird");
@@ -1510,7 +1510,7 @@ mod tests {
 
     #[test]
     fn zone_mapping_all_button_modes_parse_and_build() {
-        // Turbo: частота и внутренняя цель.
+        // Turbo: rate and inner target.
         let p = parse_zone_mapping_full("turbo:10:mouse:BTN_WHEEL_UP");
         assert_eq!(p.kind(), ZoneMappingKind::Turbo);
         match p {
@@ -1529,7 +1529,7 @@ mod tests {
             build_turbo_mapping(10, ZoneMappingKind::Mouse, "BTN_WHEEL_UP"),
             "turbo:10:mouse:BTN_WHEEL_UP"
         );
-        // Toggle: внутренняя цель.
+        // Toggle: inner target.
         assert_eq!(
             build_toggle_mapping(ZoneMappingKind::Key, "KEY_R"),
             "toggle:key:KEY_R"
@@ -1541,7 +1541,7 @@ mod tests {
             }
             other => panic!("ожидался Toggle, получено {other:?}"),
         }
-        // Комбо: цели через '+'.
+        // Chord: targets joined with '+'.
         let targets = chord_targets_of("chord:key:KEY_LEFTCTRL+button:A+mouse:BTN_LEFT");
         assert_eq!(
             targets,
@@ -1559,7 +1559,7 @@ mod tests {
             parse_zone_mapping_full("chord:key:KEY_A+key:KEY_B").kind(),
             ZoneMappingKind::Chord
         );
-        // Именованные действия и gyro.
+        // Named actions and gyro.
         for (m, kind, name) in [
             ("combo:reload", ZoneMappingKind::Combo, "reload"),
             ("shift:aim", ZoneMappingKind::Shift, "aim"),
@@ -1582,7 +1582,7 @@ mod tests {
             assert_eq!(parse_zone_mapping_full(m).kind(), kind);
             assert_eq!(build_zone_mapping(kind, ""), m);
         }
-        // Совместимый parse_zone_mapping отдаёт вид и код внутренней цели.
+        // The compatibility parse_zone_mapping returns the kind and the inner target's code.
         assert_eq!(
             parse_zone_mapping("turbo:5:button:B"),
             (ZoneMappingKind::Turbo, "B")
@@ -1607,7 +1607,7 @@ mod tests {
             assert!(curve.is_valid(), "пресет {preset:?} невалиден");
             assert!(preset.is_active(&curve), "пресет {preset:?} не активен");
         }
-        // «Своя» сэмплирует текущую кривую в 7 точек.
+        // "Custom" samples the current curve into 7 points.
         let custom = CurvePreset::Custom.to_curve(&Curve::Exponential { exponent: 2.0 });
         match &custom {
             Curve::Custom { points } => {

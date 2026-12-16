@@ -1,9 +1,9 @@
-//! Маппинг: составные части рабочей области (UI 2.0, этап 6c.3) —
-//! полоса слоёв, инспектор кнопки с прогрессивным раскрытием
-//! активаторов, список биндов с поиском и пресетами. Схема пада
-//! живёт в widgets/pad_diagram и собирается в app.rs. Все правки
-//! идут через ProfileDraft; страница только отображает профиль
-//! и шлёт LayoutMessage.
+//! Mapping: building blocks of the workspace (UI 2.0, stage 6c.3) —
+//! the layer strip, the button inspector with progressive disclosure
+//! of activators, the bindings list with search and presets. The pad
+//! diagram lives in widgets/pad_diagram and is assembled in app.rs.
+//! All edits go through ProfileDraft; the page only renders the profile
+//! and sends LayoutMessage.
 
 use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::theme;
@@ -26,17 +26,17 @@ pub enum ActionKindChoice {
     Turbo,
     Toggle,
     Shift,
-    /// Макрос — последовательность шагов (Action::Combo движка).
+    /// Macro — a sequence of steps (the engine's Action::Combo).
     Combo,
-    /// Комбо — одновременное нажатие 2–4 целей (Action::Chord).
+    /// Chord — simultaneous press of 2–4 targets (Action::Chord).
     Chord,
-    /// Radial-меню — открывается, пока зажата кнопка (Action::Radial).
+    /// Radial menu — opens while the button is held (Action::Radial).
     Radial,
-    /// Гироскоп: включить/выключить (Action::GyroToggle).
+    /// Gyroscope: toggle on/off (Action::GyroToggle).
     GyroToggle,
-    /// Гироскоп: включить (Action::GyroOn).
+    /// Gyroscope: turn on (Action::GyroOn).
     GyroOn,
-    /// Гироскоп: выключить (Action::GyroOff).
+    /// Gyroscope: turn off (Action::GyroOff).
     GyroOff,
 }
 
@@ -89,8 +89,8 @@ pub fn activator_label(kind: ActivatorKind) -> &'static str {
     }
 }
 
-/// Кнопки мыши, которые принимает движок (`platform::parse_mouse_button`
-/// и pseudo-кнопки колеса `BTN_WHEEL_*`).
+/// Mouse buttons accepted by the engine (`platform::parse_mouse_button`
+/// and the wheel pseudo-buttons `BTN_WHEEL_*`).
 pub const MOUSE_BUTTONS: [&str; 7] = [
     "BTN_LEFT",
     "BTN_RIGHT",
@@ -101,7 +101,7 @@ pub const MOUSE_BUTTONS: [&str; 7] = [
     "BTN_WHEEL_DOWN",
 ];
 
-/// Понятная подпись кнопки мыши вместо evdev-кода.
+/// Human-readable mouse button label instead of the evdev code.
 pub fn mouse_button_label(code: &str) -> &str {
     match code {
         "BTN_LEFT" => "Левая к. м.",
@@ -115,8 +115,8 @@ pub fn mouse_button_label(code: &str) -> &str {
     }
 }
 
-/// Вариант выпадающего списка: код хранится в профиле, подпись видна
-/// пользователю.
+/// Drop-down option: the code is stored in the profile, the label is
+/// what the user sees.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetChoice {
     pub value: String,
@@ -129,7 +129,7 @@ impl std::fmt::Display for TargetChoice {
     }
 }
 
-/// Список кнопок мыши с понятными подписями и текущим значением.
+/// Mouse button list with human-readable labels and the current value.
 pub fn mouse_choices(current: &str) -> Vec<TargetChoice> {
     let codes = options_with_current(
         MOUSE_BUTTONS.iter().map(|s| s.to_string()).collect(),
@@ -144,7 +144,7 @@ pub fn mouse_choices(current: &str) -> Vec<TargetChoice> {
         .collect()
 }
 
-/// Понятная подпись клавиши KEY_* для списков.
+/// Human-readable label for a KEY_* key, for lists.
 pub fn key_label(code: &str) -> String {
     let base = code.strip_prefix("KEY_").unwrap_or(code);
     match base {
@@ -187,7 +187,7 @@ pub fn key_label(code: &str) -> String {
     }
 }
 
-/// Список клавиш движка с понятными подписями и текущим значением.
+/// Engine key list with human-readable labels and the current value.
 pub fn key_choices(current: &str) -> Vec<TargetChoice> {
     let codes = options_with_current(
         vdev::KEY_NAMES.iter().map(|s| s.to_string()).collect(),
@@ -202,7 +202,7 @@ pub fn key_choices(current: &str) -> Vec<TargetChoice> {
         .collect()
 }
 
-/// evdev-имя кнопки пада → короткое имя для выпадающего списка.
+/// evdev pad button name → short name for the drop-down list.
 pub fn short_button_name(code: &str) -> &str {
     match code {
         "BTN_SOUTH" => "A",
@@ -228,8 +228,8 @@ pub fn short_button_name(code: &str) -> &str {
     }
 }
 
-/// Варианты списка с текущим значением, даже если оно не входит
-/// в стандартный набор (например, незнакомый код из старого профиля).
+/// List options including the current value even if it is not part
+/// of the standard set (e.g. an unknown code from an old profile).
 pub(crate) fn options_with_current(mut options: Vec<String>, current: &str) -> Vec<String> {
     if !options.iter().any(|o| o == current) {
         options.push(current.to_string());
@@ -237,10 +237,10 @@ pub(crate) fn options_with_current(mut options: Vec<String>, current: &str) -> V
     options
 }
 
-/// Имена кнопок-целей по стандарту выхода профиля (output_device):
-/// у Switch Pro нет M1–M4 и C/Z, но есть CAPTURE; у XInput нет и CAPTURE.
-/// Аргумент — значение output_device ("xinput" / "switch-pro"),
-/// а не тип подключённого входа.
+/// Target button names per the profile's output standard (output_device):
+/// Switch Pro has no M1–M4 or C/Z but has CAPTURE; XInput lacks CAPTURE too.
+/// The argument is the output_device value ("xinput" / "switch-pro"),
+/// not the type of the connected input.
 pub fn button_names_for_kind(kind: &str) -> Vec<String> {
     ALL_BUTTONS
         .iter()
@@ -253,10 +253,10 @@ pub fn button_names_for_kind(kind: &str) -> Vec<String> {
         .collect()
 }
 
-/// Блок «Вибрация при нажатии» в инспекторе кнопки: паттерн поверх
-/// маппинга (не заменяет действие) + режим while_held/toggle. Пишет
-/// `Layer.rumble[button]`. Показывается только при наличии вибро у
-/// устройства; пустая библиотека — подсказка создать паттерн.
+/// The "Rumble on press" block in the button inspector: a pattern on top
+/// of the mapping (does not replace the action) + while_held/toggle mode.
+/// Writes `Layer.rumble[button]`. Shown only if the device has rumble;
+/// an empty library shows a hint to create a pattern.
 pub fn rumble_overlay<'a>(
     profile: &'a Profile,
     selected: Option<&str>,
@@ -360,7 +360,7 @@ pub enum LayoutMessage {
     CancelKeyCapture,
     KeyCaptured(String),
     TurboRateChanged(f32),
-    /// Отпускание слайдера: коммит transient-серии одним шагом undo.
+    /// Slider release: commit the transient series as one undo step.
     SliderReleased,
     ActivatorKind(ActivatorKind),
     ActivatorWindow(f32),
@@ -372,16 +372,16 @@ pub enum LayoutMessage {
     ApplyPreset(String),
     ClearBinding,
     ToggleAdvanced,
-    /// Вибрация поверх маппинга кнопки: выбор паттерна (None — убрать)
-    /// и режима (while_held / toggle).
+    /// Rumble on top of the button mapping: pattern selection (None removes it)
+    /// and mode (while_held / toggle).
     SetRumblePattern(Option<String>),
     SetRumbleMode(input_engine::rumble::RumbleMode),
-    /// Комбо (одновременное нажатие): редактор целей.
+    /// Chord (simultaneous press): target editor.
     ChordTargetKindChanged(usize, ChordTargetKind),
     ChordTargetChanged(usize, String),
     AddChordTarget,
     DeleteChordTarget(usize),
-    /// Дополнительные привязки активаторов кнопки (несколько на кнопку).
+    /// Extra activator bindings of a button (several per button).
     AddActivatorBinding,
     DeleteActivatorBinding(usize),
     BindingActivatorKind(usize, ActivatorKind),
@@ -394,14 +394,14 @@ pub enum LayoutMessage {
     BindingChordTargetChanged(usize, usize, String),
     BindingAddChordTarget(usize),
     BindingDeleteChordTarget(usize, usize),
-    /// Ручной ввод числа (turbo/активаторы): клик по числу открывает
-    /// поле, Enter применяет.
+    /// Manual number entry (turbo/activators): clicking the number opens
+    /// a field, Enter applies.
     NumberEditStarted(NumberTarget),
     NumberTextChanged(String),
     NumberSubmitted,
 }
 
-/// Тип цели комбо: префикс строки движка (`key:`/`button:`/`mouse:`).
+/// Chord target kind: the engine string prefix (`key:`/`button:`/`mouse:`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChordTargetKind {
     Key,
@@ -470,7 +470,7 @@ pub fn action_label(action: &Action) -> String {
     }
 }
 
-/// Понятная подпись цели с префиксом (`key:`/`button:`/`mouse:`).
+/// Human-readable target label with the prefix (`key:`/`button:`/`mouse:`).
 pub fn target_label(mapping: &str) -> String {
     match input_engine::profile::parse_target(mapping) {
         Some(("key", code)) => key_label(code),
@@ -497,7 +497,7 @@ pub fn action_target(action: &Action) -> String {
     }
 }
 
-/// Короткая подпись действия для бейджа на схеме пада.
+/// Short action label for the badge on the pad diagram.
 pub fn action_badge(action: &Action) -> String {
     match action {
         Action::Button { code } => short_button_name(code).to_string(),
@@ -529,8 +529,8 @@ pub fn action_badge(action: &Action) -> String {
     }
 }
 
-/// Профиль-пресет из файлов profiles/*.toml. Применяется как замена
-/// map текущего слоя, а не хардкод биндов в UI.
+/// Preset profile from the profiles/*.toml files. Applied as a replacement
+/// of the current layer's map, not hardcoded bindings in the UI.
 pub fn preset_profile(name: &str) -> Option<Profile> {
     let text = match name {
         "default" => include_str!("../../../../profiles/default.toml"),
@@ -591,7 +591,7 @@ fn chip<'a>(label: String, active: bool, msg: LayoutMessage) -> Element<'a, Layo
         .into()
 }
 
-/// Одна цель комбо: тип + цель из списка (+ значок мыши) + удаление.
+/// One chord target: kind + target from a list (+ mouse icon) + delete.
 fn chord_target_row<'a>(
     i: usize,
     mapping: &'a str,
@@ -654,7 +654,7 @@ fn chord_target_row<'a>(
     .into()
 }
 
-/// Полоса слоёв: Base + Shift-слои, создание копии слоя, удаление.
+/// Layer strip: Base + Shift layers, creating a layer copy, deletion.
 pub fn layer_strip<'a>(
     profile: &'a Profile,
     layer_name: &str,
@@ -664,8 +664,8 @@ pub fn layer_strip<'a>(
         .spacing(6)
         .align_y(iced::Alignment::Center);
     for (i, l) in profile.layers.iter().enumerate() {
-        // Цветовая точка слоя (редизайн: Base — циан, Shift 1–4 —
-        // палитра theme::layer_color) слева от чипа слоя.
+        // Layer color dot (redesign: Base is cyan, Shift 1–4 use the
+        // theme::layer_color palette) to the left of the layer chip.
         layers_row = layers_row.push(
             row![
                 icon::dot(theme::layer_color(i), 8.0),
@@ -705,7 +705,7 @@ pub fn layer_strip<'a>(
     strip.into()
 }
 
-/// Число-кнопка ручного ввода для сообщений этой страницы.
+/// Manual-entry number button for this page's messages.
 fn nf<'a>(
     target: NumberTarget,
     display: String,
@@ -721,7 +721,7 @@ fn nf<'a>(
     )
 }
 
-/// Одна цель Комбо привязки активатора: тип + цель + удаление.
+/// One chord target of an activator binding: kind + target + delete.
 fn binding_chord_target_row<'a>(
     bi: usize,
     i: usize,
@@ -785,8 +785,8 @@ fn binding_chord_target_row<'a>(
     .into()
 }
 
-/// Редактор действия одной привязки активатора: тип действия
-/// (без None/Shift), его цель и частота Turbo.
+/// Action editor for a single activator binding: action kind
+/// (without None/Shift), its target and the Turbo rate.
 fn binding_action_editor<'a>(
     profile: &'a Profile,
     bi: usize,
@@ -964,8 +964,8 @@ fn binding_action_editor<'a>(
     col.into()
 }
 
-/// Одна дополнительная привязка активатора: вид активатора,
-/// его параметры и редактор действия.
+/// One extra activator binding: activator kind,
+/// its parameters and the action editor.
 fn binding_editor<'a>(
     profile: &'a Profile,
     bi: usize,
@@ -1063,8 +1063,8 @@ fn binding_editor<'a>(
         .into()
 }
 
-/// Инспектор кнопки: действие и цель по умолчанию, активаторы —
-/// под «Дополнительно» (прогрессивное раскрытие).
+/// Button inspector: default action and target, activators are
+/// under "Advanced" (progressive disclosure).
 pub fn button_inspector<'a>(
     profile: &'a Profile,
     selected: Option<&'a str>,
@@ -1283,7 +1283,7 @@ pub fn button_inspector<'a>(
         );
     }
 
-    // Прогрессивное раскрытие: активаторы скрыты, пока не нужны.
+    // Progressive disclosure: activators stay hidden until needed.
     col = col.push(
         button(
             row![
@@ -1396,7 +1396,7 @@ pub fn button_inspector<'a>(
                     .on_press(LayoutMessage::ClearActivator),
             );
         }
-        // Дополнительные привязки: несколько активаторов на одну кнопку.
+        // Extra bindings: several activators on one button.
         let mut bindings_col = column![
             text("Дополнительные действия по активаторам").size(13),
             text("Каждая привязка — свой вид активатора и своё действие. Один вид активатора на кнопку занят только одной привязкой (включая основное действие выше).")
@@ -1435,10 +1435,10 @@ pub fn button_inspector<'a>(
     col.into()
 }
 
-/// Список биндов слоя с поиском, предупреждениями и пресетами.
-/// `hidden_buttons` — источники, отсутствующие на входном устройстве
-/// (способности подключённого геймпада, напр. C/Z у Apex 4): они не
-/// показываются, чтобы нельзя было назначить несуществующую кнопку.
+/// Layer bindings list with search, warnings and presets.
+/// `hidden_buttons` are sources absent on the input device
+/// (capabilities of the connected gamepad, e.g. C/Z on Apex 4): they are
+/// not shown so a non-existent button cannot be assigned.
 pub fn bindings_list<'a>(
     profile: &'a Profile,
     layer_name: &str,

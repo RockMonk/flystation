@@ -1,11 +1,11 @@
-//! Stick→mouse и mouse→stick. Реализация — Фаза 4.
+//! Stick→mouse and mouse→stick. Implementation — Phase 4.
 //!
-//! Чистые конвертеры без I/O. Stick→mouse: отклонение стика даёт
-//! скорость курсора (counts/сек при полном отклонении) с накоплением
-//! подпиксельного остатка, как в gyro→mouse. Mouse→stick: дельты
-//! мыши сдвигают виртуальную позицию стика, без новых дельт позиция
-//! линейно возвращается к центру за `decay_ms`. Время кадра (`dt_ms`)
-//! передаётся явно — тесты детерминированы.
+//! Pure converters without I/O. Stick→mouse: stick deflection produces
+//! cursor velocity (counts/sec at full deflection) with sub-pixel
+//! remainder accumulation, as in gyro→mouse. Mouse→stick: mouse deltas
+//! shift the virtual stick position; without new deltas the position
+//! returns linearly to the center over `decay_ms`. Frame time (`dt_ms`)
+//! is passed explicitly — tests are deterministic.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,19 +17,19 @@ pub enum StickSide {
     Right,
 }
 
-/// Настройки stick→mouse одного стика: свои чувствительность,
-/// мёртвая зона и инверсии; независимы от второго стика.
+/// Stick→mouse settings for one stick: its own sensitivity,
+/// deadzone, and inversions; independent of the other stick.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StickToMouseSideSettings {
     #[serde(default)]
     pub enabled: bool,
-    /// Скорость курсора при полном отклонении, counts/сек.
+    /// Cursor speed at full deflection, in counts/sec.
     #[serde(default = "default_stick_mouse_sensitivity")]
     pub sensitivity_x: f32,
     #[serde(default = "default_stick_mouse_sensitivity")]
     pub sensitivity_y: f32,
-    /// Радиальная мёртвая зона 0.0..=0.9.
+    /// Radial deadzone 0.0..=0.9.
     #[serde(default = "default_stick_mouse_deadzone")]
     pub deadzone: f32,
     #[serde(default)]
@@ -82,13 +82,13 @@ fn is_default_source(s: &StickSide) -> bool {
     *s == StickSide::Right
 }
 
-/// Stick→mouse для обоих стиков независимо. Плоские поля
-/// `enabled/source/sensitivity_*/deadzone/invert_*` — legacy-формат
-/// одного глобального источника (профили до независимых настроек):
-/// при загрузке `migrate_legacy` переносит их в сторону `source`
-/// (если та ещё дефолтная) и очищает; в сериализованном профиле они
-/// пропускаются. Новые профили пишут только `[stick_to_mouse.left]`
-/// и `[stick_to_mouse.right]`.
+/// Stick→mouse for both sticks independently. The flat fields
+/// `enabled/source/sensitivity_*/deadzone/invert_*` are the legacy format
+/// of a single global source (profiles from before per-side settings):
+/// on load, `migrate_legacy` moves them to the `source` side
+/// (if that side is still at defaults) and clears them; in a serialized
+/// profile they are skipped. New profiles write only `[stick_to_mouse.left]`
+/// and `[stick_to_mouse.right]`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StickToMouseSettings {
@@ -96,7 +96,7 @@ pub struct StickToMouseSettings {
     pub left: StickToMouseSideSettings,
     #[serde(default)]
     pub right: StickToMouseSideSettings,
-    // Legacy-поля одного источника (только миграция, см. выше).
+    // Legacy single-source fields (migration only, see above).
     #[serde(default, skip_serializing_if = "is_false")]
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "is_default_source")]
@@ -154,8 +154,8 @@ impl StickToMouseSettings {
     }
 
     pub fn is_valid(&self) -> bool {
-        // Legacy-поля тоже проверяем: профиль, собранный кодом в
-        // старом формате до миграции, не должен проходить с битой зоной.
+        // Legacy fields are validated too: a profile built by code in the
+        // old format before migration must not pass with a broken zone.
         self.left.is_valid()
             && self.right.is_valid()
             && (0.0..=10000.0).contains(&self.sensitivity_x)
@@ -163,10 +163,10 @@ impl StickToMouseSettings {
             && (0.0..=0.9).contains(&self.deadzone)
     }
 
-    /// Перенести legacy-настройки одного источника в его сторону
-    /// (только если сторона ещё полностью дефолтная — вложенные
-    /// настройки выигрывают), затем очистить legacy до дефолтов.
-    /// Идемпотентно.
+    /// Move the legacy single-source settings to that side
+    /// (only if the side is still fully at defaults — the nested
+    /// settings win), then clear the legacy fields to defaults.
+    /// Idempotent.
     pub fn migrate_legacy(&mut self) {
         let legacy = StickToMouseSideSettings {
             enabled: self.enabled,
@@ -204,8 +204,8 @@ impl StickToMouseProcessor {
         *self = Self::default();
     }
 
-    /// Вклады обоих стиков суммируются (выключенный стик даёт ноль
-    /// и сбрасывает свой остаток, как раньше общий конвертер).
+    /// Contributions of both sticks are summed (a disabled stick yields zero
+    /// and resets its remainder, like the old shared converter).
     pub fn process(
         &mut self,
         settings: &StickToMouseSettings,
@@ -243,8 +243,8 @@ fn process_side(
         *remainder = (0.0, 0.0);
         return (0, 0);
     }
-    // Аудит 2026-12-10: на диагонали mag до √2, scaled без клампа
-    // давал скорость выше одиночной оси при большой deadzone.
+    // Audit 2026-12-10: on the diagonal mag reaches √2; scaled without a clamp
+    // produced a speed higher than a single axis at a large deadzone.
     let scaled = ((mag - dz) / (1.0 - dz)).clamp(0.0, 1.0);
     let k = scaled / mag;
     x *= k;
@@ -258,7 +258,7 @@ fn process_side(
     let dt_s = dt_ms.clamp(0.0, 100.0) / 1000.0;
     let counts_x = x * settings.sensitivity_x * dt_s + remainder.0;
     let counts_y = y * settings.sensitivity_y * dt_s + remainder.1;
-    // Не-finite counts не отравляют remainder (см. gyro).
+    // Non-finite counts do not poison the remainder (see gyro).
     if !counts_x.is_finite() || !counts_y.is_finite() {
         return (0, 0);
     }
@@ -276,10 +276,10 @@ pub struct MouseToStickSettings {
     pub enabled: bool,
     #[serde(default)]
     pub target: StickSide,
-    /// Сдвиг позиции стика на один count мыши, доля полного отклонения.
+    /// Stick position shift per mouse count, as a fraction of full deflection.
     #[serde(default = "default_mouse_stick_sensitivity")]
     pub sensitivity: f32,
-    /// Время линейного возврата к центру без дельт, мс; 0 — без возврата.
+    /// Time of the linear return to center without deltas, in ms; 0 — no return.
     #[serde(default = "default_mouse_stick_decay")]
     pub decay_ms: u64,
     #[serde(default)]
@@ -339,9 +339,9 @@ impl MouseToStickProcessor {
         *self = Self::default();
     }
 
-    /// Применить дельту мыши за кадр и вернуть позицию стика.
-    /// Ось без дельты возвращается к центру со скоростью полного
-    /// отклонения за `decay_ms`. `dt_ms` — дробный dt кадра в мс.
+    /// Apply the frame's mouse delta and return the stick position.
+    /// An axis without a delta returns to center at a speed of full
+    /// deflection over `decay_ms`. `dt_ms` is the fractional frame dt in ms.
     pub fn process(
         &mut self,
         settings: &MouseToStickSettings,
@@ -365,8 +365,8 @@ impl MouseToStickProcessor {
         self.pos_x = (self.pos_x + mx).clamp(-1.0, 1.0);
         self.pos_y = (self.pos_y + my).clamp(-1.0, 1.0);
         if settings.decay_ms > 0 {
-            // Аудит 2026-12-10: dt не клампился — отрицательный dt уводил
-            // позицию от центра вместо возврата.
+            // Audit 2026-12-10: dt was not clamped — a negative dt moved the
+            // position away from the center instead of returning it.
             let step = dt_ms.clamp(0.0, 100.0) / (settings.decay_ms as f32);
             if dx == 0 {
                 self.pos_x = move_toward_zero(self.pos_x, step);
@@ -397,8 +397,8 @@ mod tests {
     fn stick_full_deflection_gives_full_speed() {
         let s = stick_mouse_on();
         let mut p = StickToMouseProcessor::new();
-        // Полное отклонение 32767/32768 даёт 15.999 counts за кадр:
-        // первый кадр 15, остаток 0.999 копится и даёт 16 на втором.
+        // Full deflection 32767/32768 gives 15.999 counts per frame:
+        // the first frame yields 15, the 0.999 remainder accumulates and gives 16 on the second.
         assert_eq!(p.process(&s, 0, 0, 32767, 0, 16.0), (15, 0));
         assert_eq!(p.process(&s, 0, 0, 32767, 0, 16.0), (16, 0));
         p.reset();
@@ -412,8 +412,8 @@ mod tests {
         let mut p = StickToMouseProcessor::new();
         assert_eq!(p.process(&s, 0, 0, 10000, 0, 16.0), (0, 0));
         let s2 = stick_mouse_on();
-        // Половинное отклонение: 0.5 * 1000 * 0.001 = 0.5 counts/кадр,
-        // целое смещение — каждый второй кадр.
+        // Half deflection: 0.5 * 1000 * 0.001 = 0.5 counts/frame,
+        // an integer displacement every other frame.
         let mut total = 0;
         for _ in 0..4 {
             total += p.process(&s2, 0, 0, 16384, 0, 1.0).0;
@@ -429,7 +429,7 @@ mod tests {
             ..MouseToStickSettings::default()
         };
         let mut p = MouseToStickProcessor::new();
-        // 100 counts * 0.005 = 0.5 отклонения.
+        // 100 counts * 0.005 = 0.5 deflection.
         assert_eq!(p.process(&s, 100, 0, 16.0), (16384, 0));
         assert_eq!(p.process(&s, 1000, 0, 16.0), (32767, 0));
     }
@@ -443,7 +443,7 @@ mod tests {
         };
         let mut p = MouseToStickProcessor::new();
         assert_eq!(p.process(&s, 100, 0, 16.0), (16384, 0));
-        // Шаг возврата за 16 мс: 16/160 = 0.1; 0.5 -> 0.4 -> 0.3.
+        // Return step over 16 ms: 16/160 = 0.1; 0.5 -> 0.4 -> 0.3.
         assert_eq!(p.process(&s, 0, 0, 16.0), (13107, 0));
         assert_eq!(p.process(&s, 0, 0, 16.0), (9830, 0));
         for _ in 0..3 {
@@ -464,8 +464,8 @@ mod tests {
 
     #[test]
     fn stick_deadzone_diagonal_is_clamped_to_single_axis_speed() {
-        // Аудит 2026-12-10: при dz=0.9 диагональ (mag √2) без клампа scaled
-        // давала (58,58) counts против (15,0) на одной оси.
+        // Audit 2026-12-10: with dz=0.9 the diagonal (mag √2) without clamping scaled
+        // gave (58,58) counts versus (15,0) on a single axis.
         let mut s = stick_mouse_on();
         s.deadzone = 0.9;
         let mut p = StickToMouseProcessor::new();
@@ -475,7 +475,7 @@ mod tests {
 
     #[test]
     fn mouse_stick_negative_dt_does_not_move_away_from_center() {
-        // Аудит 2026-12-10: отрицательный dt разворачивал decay.
+        // Audit 2026-12-10: a negative dt reversed the decay.
         let s = MouseToStickSettings {
             enabled: true,
             decay_ms: 300,
@@ -493,9 +493,9 @@ mod tests {
         s.left.enabled = true;
         s.left.deadzone = 0.0;
         let mut p = StickToMouseProcessor::new();
-        // Оба стика на максимум вправо: 15 + 15 counts за первый кадр.
+        // Both sticks fully right: 15 + 15 counts on the first frame.
         assert_eq!(p.process(&s, 32767, 0, 32767, 0, 16.0), (30, 0));
-        // Выключенный левый стик не вносит вклада и не копит остаток.
+        // A disabled left stick contributes nothing and accumulates no remainder.
         s.left.enabled = false;
         assert_eq!(p.process(&s, 32767, 0, 32767, 0, 16.0), (16, 0));
     }
@@ -518,13 +518,13 @@ mod tests {
         assert_eq!(s.left.deadzone, 0.2);
         assert!(s.left.invert_y);
         assert_eq!(s.right, StickToMouseSideSettings::default());
-        // Legacy очищен до дефолтов; повторная миграция идемпотентна.
+        // Legacy cleared to defaults; a repeated migration is idempotent.
         assert!(!s.enabled);
         assert_eq!(s.source, StickSide::Right);
         let once = s;
         s.migrate_legacy();
         assert_eq!(s, once);
-        // Вложенные настройки выигрывают над legacy того же стика.
+        // Nested settings win over the legacy fields of the same stick.
         let mut s = StickToMouseSettings {
             enabled: true,
             source: StickSide::Right,

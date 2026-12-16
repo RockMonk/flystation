@@ -1,28 +1,28 @@
-//! Аналоговые преобразования: deadzones, кривые отклика, зоны стиков/триггеров.
+//! Analog conversions: deadzones, response curves, stick/trigger zones.
 //!
-//! Чистая логика без ОС и I/O. Все функции работают с нормализованными
-//! значениями: стики -1.0..=1.0 (радиально), триггеры 0.0..=1.0.
-//! Горячий путь (1000 Гц): без аллокаций, только арифметика.
+//! Pure logic without OS or I/O. All functions work with normalized
+//! values: sticks -1.0..=1.0 (radial), triggers 0.0..=1.0.
+//! Hot path (1000 Hz): no allocations, arithmetic only.
 
 use serde::{Deserialize, Serialize};
 
-/// Кривая отклика. Применяется к величине после deadzone.
+/// Response curve. Applied to the magnitude after the deadzone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Curve {
-    /// Линейная: выход равен входу.
+    /// Linear: output equals input.
     #[default]
     Linear,
-    /// Степенная: `|x|^exponent` с сохранением знака.
-    /// exponent > 1 — менее чувствительно у центра, exponent < 1 — наоборот.
+    /// Power curve: `|x|^exponent` with the sign preserved.
+    /// exponent > 1 — less sensitive near the center, exponent < 1 — the opposite.
     Exponential { exponent: f32 },
-    /// Кусочно-линейная по точкам (вход, выход), обе координаты 0.0..=1.0.
-    /// Точки должны быть отсортированы по входу; первая — (0, 0), последняя — (1, 1).
+    /// Piecewise-linear by (input, output) points, both coordinates 0.0..=1.0.
+    /// Points must be sorted by input; the first is (0, 0), the last is (1, 1).
     Custom { points: Vec<(f32, f32)> },
 }
 
 impl Curve {
-    /// Применить к беззнаковому значению 0.0..=1.0. Результат в 0.0..=1.0.
+    /// Apply to an unsigned value 0.0..=1.0. Result is in 0.0..=1.0.
     pub fn apply_unsigned(&self, x: f32) -> f32 {
         let x = x.clamp(0.0, 1.0);
         match self {
@@ -54,13 +54,13 @@ impl Curve {
         }
     }
 
-    /// Применить к знаковому значению -1.0..=1.0 с сохранением знака.
+    /// Apply to a signed value -1.0..=1.0 with the sign preserved.
     pub fn apply_signed(&self, x: f32) -> f32 {
         let x = x.clamp(-1.0, 1.0);
         self.apply_unsigned(x.abs()) * x.signum()
     }
 
-    /// Проверка точек кастомной кривой: отсортированы, в диапазоне, от (0,0) до (1,1).
+    /// Validate custom curve points: sorted, in range, from (0,0) to (1,1).
     pub fn is_valid(&self) -> bool {
         match self {
             Self::Linear => true,
@@ -91,8 +91,8 @@ impl Curve {
     }
 }
 
-/// Deadzone для знакового значения -1.0..=1.0: значения внутри зоны — 0,
-/// остаток линейно растягивается на 0.0..=1.0.
+/// Deadzone for a signed value -1.0..=1.0: values inside the zone become 0,
+/// the remainder is linearly stretched to 0.0..=1.0.
 pub fn apply_deadzone(value: f32, deadzone: f32) -> f32 {
     let dz = deadzone.clamp(0.0, 0.9);
     let a = value.abs();
@@ -103,16 +103,16 @@ pub fn apply_deadzone(value: f32, deadzone: f32) -> f32 {
     }
 }
 
-/// Максимум маппингов на одну зону (Фаза 4, reWASD Advanced).
+/// Maximum mappings per zone (Phase 4, reWASD Advanced).
 pub const MAX_ZONE_MAPPINGS: usize = 3;
 
-/// Зона стика/триггера: диапазон величины 0.0..=1.0 и её маппинги.
-/// Маппинг — строка движка (см. `parse_zone_action`): удержание цели
-/// (`key:`/`button:`/`mouse:`), все действия кнопок в строковой форме
+/// Stick/trigger zone: a magnitude range 0.0..=1.0 and its mappings.
+/// A mapping is an engine string (see `parse_zone_action`): holding a target
+/// (`key:`/`button:`/`mouse:`), all button actions in string form
 /// (`turbo:…`, `toggle:…`, `chord:…`, `combo:…`, `shift:…`, `radial:…`,
-/// `gyro_toggle`/`gyro_on`/`gyro_off`) — как на кнопках, только
-/// источник — отклонение стика/давление триггера вместо нажатия.
-/// Направление отклонения стика для зоны: Any — любая (как раньше, только по величине).
+/// `gyro_toggle`/`gyro_on`/`gyro_off`) — just like on buttons, only
+/// the source is stick deflection/trigger pressure instead of a press.
+/// Stick deflection direction for the zone: Any — any direction (as before, magnitude only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ZoneDirection {
@@ -124,15 +124,15 @@ pub enum ZoneDirection {
     Right,
 }
 
-/// Цель маппинга зоны: вид (`key`/`button`/`mouse`) и её код.
+/// Zone mapping target: kind (`key`/`button`/`mouse`) and its code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ZoneTarget<'a> {
     pub kind: &'a str,
     pub code: &'a str,
 }
 
-/// Разобрать цель с префиксом `key:`/`button:`/`mouse:`; None —
-/// незнакомый префикс.
+/// Parse a target with the `key:`/`button:`/`mouse:` prefix; None —
+/// an unknown prefix.
 pub fn parse_zone_target(m: &str) -> Option<ZoneTarget<'_>> {
     m.strip_prefix("key:")
         .map(|code| ZoneTarget { kind: "key", code })
@@ -150,7 +150,7 @@ pub fn parse_zone_target(m: &str) -> Option<ZoneTarget<'_>> {
         })
 }
 
-/// Валидна ли цель зоны (известный код выбранного вида).
+/// Whether the zone target is valid (a known code of the chosen kind).
 pub fn zone_target_valid(t: ZoneTarget<'_>) -> bool {
     match t.kind {
         "key" => vdev::is_supported_key(t.code),
@@ -160,16 +160,16 @@ pub fn zone_target_valid(t: ZoneTarget<'_>) -> bool {
     }
 }
 
-/// Разобранный маппинг зоны: все действия `profile::Action` кнопок в
-/// строковой форме зон. Форматы:
-/// - удержание: `key:KEY_W`, `button:A`, `mouse:BTN_LEFT`;
-/// - `turbo:<rate_hz 1..=50>:<цель>` — повтор цели с частотой;
-/// - `toggle:<цель>` — защёлка цели по входу в зону;
-/// - `chord:<цель>+<цель>+…` — одновременное удержание 2–4 целей;
-/// - `combo:<имя>` — макрос по входу в зону;
-/// - `shift:<слой>` — слой активен, пока вход в зоне;
-/// - `radial:<меню>` — меню открыто в зоне, действие — при выходе;
-/// - `gyro_toggle` / `gyro_on` / `gyro_off` — главный выключатель gyro.
+/// Parsed zone mapping: all `profile::Action` button actions in the
+/// string form of zones. Formats:
+/// - hold: `key:KEY_W`, `button:A`, `mouse:BTN_LEFT`;
+/// - `turbo:<rate_hz 1..=50>:<target>` — repeat the target at a rate;
+/// - `toggle:<target>` — latch the target on zone entry;
+/// - `chord:<target>+<target>+…` — hold 2–4 targets simultaneously;
+/// - `combo:<name>` — macro on zone entry;
+/// - `shift:<layer>` — layer active while in the zone;
+/// - `radial:<menu>` — menu open in the zone, action fires on exit;
+/// - `gyro_toggle` / `gyro_on` / `gyro_off` — the gyro master switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZoneAction<'a> {
     Hold(ZoneTarget<'a>),
@@ -180,7 +180,7 @@ pub enum ZoneAction<'a> {
     Toggle {
         target: ZoneTarget<'a>,
     },
-    /// Сырая часть после `chord:`: цели через `+` (коды целей `+` не содержат).
+    /// Raw part after `chord:`: targets separated by `+` (target codes contain no `+`).
     Chord(&'a str),
     Combo(&'a str),
     Shift(&'a str),
@@ -190,8 +190,8 @@ pub enum ZoneAction<'a> {
     GyroOff,
 }
 
-/// Разобрать строку маппинга зоны; незнакомый формат — None
-/// (движок такой маппинг молча пропускает, валидация отклоняет).
+/// Parse a zone mapping string; an unknown format yields None
+/// (the engine silently skips such a mapping, validation rejects it).
 pub fn parse_zone_action(m: &str) -> Option<ZoneAction<'_>> {
     match m {
         "gyro_toggle" => return Some(ZoneAction::GyroToggle),
@@ -235,15 +235,15 @@ pub struct AnalogZone {
     pub max: f32,
     #[serde(default)]
     pub mappings: Vec<String>,
-    /// Направление стика; для триггеров игнорируется.
+    /// Stick direction; ignored for triggers.
     #[serde(default)]
     pub direction: ZoneDirection,
 }
 
-/// Гистерезис границ активной зоны (аудит 2026-12-13, P2-1): зона
-/// удерживается, пока величина не выйдет за границы, расширенные на эту
-/// величину (2% хода). Дрожание на границе больше не даёт поток
-/// press/release на частоте кадров.
+/// Hysteresis of the active zone boundaries (audit 2026-12-13, P2-1): the zone
+/// is held until the magnitude leaves the boundaries widened by this
+/// amount (2% of travel). Jitter at the boundary no longer produces a stream
+/// of press/release at the frame rate.
 pub const ZONE_HYSTERESIS: f32 = 0.02;
 
 impl AnalogZone {
@@ -262,15 +262,15 @@ impl AnalogZone {
         }
     }
 
-    /// Проверка с учётом направления: x/y — нормализованное отклонение
-    /// стика -1.0..=1.0 (вверх — y < 0, как в evdev). Для триггеров
-    /// направление всегда Any, поэтому вызов с (0, 0) тоже проходит.
+    /// Check with direction taken into account: x/y are the normalized stick
+    /// deflection -1.0..=1.0 (up is y < 0, as in evdev). For triggers the
+    /// direction is always Any, so a call with (0, 0) also passes.
     pub fn contains_directional(&self, magnitude: f32, x: f32, y: f32) -> bool {
         self.contains(magnitude) && self.direction_matches(x, y)
     }
 
-    /// Удержание уже активной зоны: границы расширены на hyst (вход —
-    /// обычными contains/contains_directional, выход — этими).
+    /// Holding an already-active zone: boundaries widened by hyst (entry uses
+    /// the regular contains/contains_directional, exit uses these).
     pub fn contains_hyst(&self, magnitude: f32, hyst: f32) -> bool {
         let min = (self.min - hyst).max(0.0);
         let max = self.max + hyst;
@@ -278,8 +278,8 @@ impl AnalogZone {
             || (max >= 1.0 && magnitude >= min && magnitude <= 1.0)
     }
 
-    /// Удержание активной направленной зоны: гистерезис по величине,
-    /// направление должно совпадать (смена направления — выход).
+    /// Holding an active directional zone: hysteresis on the magnitude,
+    /// the direction must match (a direction change is an exit).
     pub fn contains_directional_hyst(&self, magnitude: f32, x: f32, y: f32, hyst: f32) -> bool {
         self.contains_hyst(magnitude, hyst) && self.direction_matches(x, y)
     }
@@ -332,9 +332,9 @@ impl AnalogZone {
     }
 }
 
-/// Валидация списка зон. `trigger` — зоны триггера: направление для
-/// них не поддерживается движком (одна ось), поэтому отклоняется
-/// валидацией, а не молча игнорируется (аудит 2026-12-13, P2-3).
+/// Validate a list of zones. `trigger` — trigger zones: direction is not
+/// supported for them by the engine (a single axis), so it is rejected
+/// by validation rather than silently ignored (audit 2026-12-13, P2-3).
 pub fn validate_zones(zones: &[AnalogZone], trigger: bool) -> Result<(), String> {
     let mut names = std::collections::HashSet::new();
     for z in zones {
@@ -352,11 +352,11 @@ pub fn validate_zones(zones: &[AnalogZone], trigger: bool) -> Result<(), String>
     Ok(())
 }
 
-/// Настройки одного стика.
+/// Settings for one stick.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StickSettings {
-    /// Радиальная мёртвая зона, 0.0..=0.9. По умолчанию 0.08.
+    /// Radial deadzone, 0.0..=0.9. Default is 0.08.
     #[serde(default = "default_stick_deadzone")]
     pub deadzone: f32,
     #[serde(default)]
@@ -365,7 +365,7 @@ pub struct StickSettings {
     pub invert_x: bool,
     #[serde(default)]
     pub invert_y: bool,
-    /// Зоны по радиальной величине стика (Фаза 4).
+    /// Zones by the stick's radial magnitude (Phase 4).
     #[serde(default)]
     pub zones: Vec<AnalogZone>,
 }
@@ -387,8 +387,8 @@ impl Default for StickSettings {
 }
 
 impl StickSettings {
-    /// Обработать пару осей стика (i16). Радиальная deadzone + кривая
-    /// по величине, направление сохраняется. Инверсии применяются после.
+    /// Process a pair of stick axes (i16). Radial deadzone + curve
+    /// on the magnitude, direction preserved. Inversions are applied afterwards.
     pub fn process(&self, x: i16, y: i16) -> (i16, i16) {
         process_stick(
             x,
@@ -401,7 +401,7 @@ impl StickSettings {
     }
 }
 
-/// Настройки одного триггера.
+/// Settings for one trigger.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TriggerSettings {
@@ -409,7 +409,7 @@ pub struct TriggerSettings {
     pub deadzone: f32,
     #[serde(default)]
     pub curve: Curve,
-    /// Зоны по глубине нажатия триггера 0.0..=1.0 (Фаза 4).
+    /// Zones by trigger press depth 0.0..=1.0 (Phase 4).
     #[serde(default)]
     pub zones: Vec<AnalogZone>,
 }
@@ -434,8 +434,8 @@ impl TriggerSettings {
     }
 }
 
-/// Радиальная обработка стика: deadzone по величине, затем кривая.
-/// Вход/выход — i16 (-32768..=32767), направление сохраняется.
+/// Radial stick processing: deadzone on the magnitude, then the curve.
+/// Input/output are i16 (-32768..=32767), direction preserved.
 pub fn process_stick(
     x: i16,
     y: i16,
@@ -465,8 +465,8 @@ pub fn process_stick(
     if invert_y {
         oy = -oy;
     }
-    // Масштаб 32768 сохраняет полное отклонение по одной оси (32767 -> 32767),
-    // но диагональ тогда даёт величину ~32768 — ограничиваем радиус 32767.
+    // The 32768 scale preserves full single-axis deflection (32767 -> 32767),
+    // but the diagonal then gives a magnitude of ~32768 — clamp the radius to 32767.
     let mut ox_i = (ox * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
     let mut oy_i = (oy * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
     let mag_i = (ox_i as f32).hypot(oy_i as f32);
@@ -478,11 +478,11 @@ pub fn process_stick(
     (ox_i, oy_i)
 }
 
-/// Обработка триггера: deadzone + кривая. Вход/выход — u8 (0..=255).
+/// Trigger processing: deadzone + curve. Input/output are u8 (0..=255).
 pub fn process_trigger(value: u8, deadzone: f32, curve: &Curve) -> u8 {
     let v = value as f32 / 255.0;
     let after_dz = apply_deadzone(v, deadzone);
-    // apply_deadzone для 0..=1 даёт 0..=1 без знака, кривая — беззнаковая.
+    // apply_deadzone on 0..=1 yields unsigned 0..=1, the curve is unsigned.
     let curved = curve.apply_unsigned(after_dz);
     (curved * 255.0).round().clamp(0.0, 255.0) as u8
 }
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn zone_actions_parse_and_validate_all_button_modes() {
-        // Все действия кнопок доступны зонам в строковой форме.
+        // All button actions are available to zones in string form.
         for good in [
             "key:KEY_W",
             "button:A",
@@ -591,7 +591,7 @@ mod tests {
             };
             assert!(z.validate().is_err(), "{bad} должно отклоняться");
         }
-        // Разбор Turbo сохраняет частоту и цель с префиксом внутри.
+        // Parsing Turbo preserves the rate and the inner prefixed target.
         assert_eq!(
             parse_zone_action("turbo:10:mouse:BTN_WHEEL_UP"),
             Some(ZoneAction::Turbo {
@@ -652,7 +652,7 @@ mod tests {
         assert_eq!((x, y), (32767, 0));
         let (x, y) = process_stick(0, 32767, 0.0, &Curve::Linear, false, true);
         assert_eq!((x, y), (0, -32767));
-        // Диагональ сохраняет направление: |x| == |y|.
+        // The diagonal preserves direction: |x| == |y|.
         let (x, y) = process_stick(20000, 20000, 0.0, &Curve::Linear, false, false);
         assert_eq!(x, y);
         assert!(x > 0);
@@ -676,7 +676,7 @@ mod tests {
             if v.abs() <= dz {
                 prop_assert_eq!(out, 0.0);
             }
-            // Знак сохраняется.
+            // The sign is preserved.
             if out != 0.0 {
                 prop_assert_eq!(out.signum(), v.signum());
             }

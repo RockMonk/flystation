@@ -1,7 +1,7 @@
-//! Число-кнопка рядом со слайдером: клик открывает поле ввода,
-//! Enter применяет. Общий виджет для всех страниц; сообщения
-//! NumberEditStarted/NumberTextChanged/NumberSubmitted есть в enum
-//! каждой страницы и маршрутизируются в app.rs к общему состоянию.
+//! Number button next to a slider: clicking opens an input field,
+//! Enter applies. Shared widget for all pages; the messages
+//! NumberEditStarted/NumberTextChanged/NumberSubmitted exist in each
+//! page's enum and are routed in app.rs to the shared state.
 
 use crate::number_edit::{self, NumberEdit, NumberTarget};
 use crate::theme;

@@ -1,30 +1,30 @@
-//! XInput-режим Vader 4 Pro (донгл, 045e:028e) через evdev/xpad.
+//! Vader 4 Pro XInput mode (dongle, 045e:028e) via evdev/xpad.
 //!
-//! В XInput-режиме HID-дескриптора и vendor-интерфейса 0xFFA0 нет:
-//! ядро (xpad) отдаёт пад как обычный evdev-джойстик
-//! «Microsoft X-Box 360 pad», event5/js0 на машине пользователя.
-//! Этот модуль — чистая логика без I/O и без зависимости от evdev:
-//! события (тип, код, значение) складываются в [`DeviceState`].
+//! In XInput mode there is no HID descriptor and no 0xFFA0 vendor interface:
+//! the kernel (xpad) exposes the pad as a regular evdev joystick,
+//! "Microsoft X-Box 360 pad", event5/js0 on the user's machine.
+//! This module is pure logic with no I/O and no dependency on evdev:
+//! events (type, code, value) are folded into a [`DeviceState`].
 //!
-//! Карта снята с живого устройства 2026-12-06 (capabilities event5):
-//! - кнопки EV_KEY: 304 A, 305 B, 307 X, 308 Y, 310 LB, 311 RB,
+//! The map was taken from a live device on 2026-12-06 (capabilities event5):
+//! - EV_KEY buttons: 304 A, 305 B, 307 X, 308 Y, 310 LB, 311 RB,
 //!   314 BACK, 315 START, 316 GUIDE, 317 LS, 318 RS;
-//!   внимание: физическая X даёт код 307 (BTN_NORTH), физическая Y —
-//!   308 (BTN_WEST), то есть наоборот относительно имён evdev —
-//!   подтверждено живым тестом нажатий 2026-12-06 (подсветка в UI).
+//!   note: physical X reports code 307 (BTN_NORTH), physical Y reports
+//!   308 (BTN_WEST), i.e. swapped relative to the evdev names —
+//!   confirmed by a live button-press test on 2026-12-06 (UI highlighting).
 //!   314 BACK, 315 START, 316 GUIDE, 317 LS, 318 RS;
-//!   цифровых LT/RT (312/313) нет — триггеры только аналоговые.
-//! - оси EV_ABS: 0 LX, 1 LY, 3 RX, 4 RY (-32768..32767),
+//!   there are no digital LT/RT (312/313) — triggers are analog only.
+//! - EV_ABS axes: 0 LX, 1 LY, 3 RX, 4 RY (-32768..32767),
 //!   2 LT, 5 RT (0..255), 16/17 hat (-1..1).
-//! - нет M1–M4, C/Z, gyro, accel, батареи — в DeviceState они
-//!   остаются пустыми (gyro [0.0; 3], battery None).
+//! - no M1–M4, C/Z, gyro, accel, or battery — in DeviceState they
+//!   stay empty (gyro [0.0; 3], battery None).
 
 use crate::state::{Buttons, DeviceState, Hat};
 
 pub const XINPUT_VID: u16 = 0x045e;
 pub const XINPUT_PID: u16 = 0x028e;
 
-/// Vader 4 Pro в XInput-режиме (донгл прикидывается Xbox 360 pad).
+/// Vader 4 Pro in XInput mode (the dongle pretends to be an Xbox 360 pad).
 pub fn is_xinput(vid: u16, pid: u16) -> bool {
     vid == XINPUT_VID && pid == XINPUT_PID
 }
@@ -54,8 +54,8 @@ pub const ABS_RZ: u16 = 5;
 pub const ABS_HAT0X: u16 = 16;
 pub const ABS_HAT0Y: u16 = 17;
 
-/// Накопительное состояние XInput-пада: применяет evdev-события
-/// по одному и отдаёт готовый [`DeviceState`] для движка.
+/// Accumulated XInput pad state: applies evdev events one by one
+/// and yields a ready [`DeviceState`] for the engine.
 #[derive(Debug, Clone, Default)]
 pub struct XInputState {
     state: DeviceState,
@@ -72,8 +72,8 @@ impl XInputState {
         self.state
     }
 
-    /// Применить одно evdev-событие. Возвращает true, если состояние
-    /// изменилось (SYN и неизвестные коды — false).
+    /// Apply a single evdev event. Returns true if the state changed
+    /// (SYN and unknown codes return false).
     pub fn apply(&mut self, ev_type: u16, code: u16, value: i32) -> bool {
         match ev_type {
             EV_KEY => {
@@ -108,8 +108,8 @@ impl XInputState {
                     ABS_RY => self.state.ry = value.clamp(-32768, 32767) as i16,
                     ABS_Z => {
                         self.state.lt = value.clamp(0, 255) as u8;
-                        // Цифровые LT/RT для маппинга: у XInput цифрового
-                        // триггера нет вовсе, синтезируем с середины хода.
+                        // Digital LT/RT for mapping: XInput has no digital
+                        // trigger at all, so synthesize one from mid-travel.
                         if self.state.lt >= 128 {
                             self.state.buttons.insert(Buttons::LT_DIGITAL);
                         } else {
@@ -179,7 +179,7 @@ mod tests {
         assert!(s.state().buttons.contains(Buttons::GUIDE));
         assert!(s.apply(EV_KEY, BTN_SOUTH, 0));
         assert!(!s.state().buttons.contains(Buttons::A));
-        // Цифровых триггеров в XInput нет: 312/313 игнорируются.
+        // XInput has no digital triggers: 312/313 are ignored.
         assert!(!s.apply(EV_KEY, 312, 1));
         assert!(!s.apply(EV_KEY, 313, 1));
     }
@@ -203,7 +203,7 @@ mod tests {
         assert!(s.apply(EV_ABS, ABS_HAT0X, 0));
         assert!(s.apply(EV_ABS, ABS_HAT0Y, 0));
         assert_eq!(s.state().hat, Hat::Center);
-        // Значения вне диапазона клампятся, а не переполняются.
+        // Out-of-range values are clamped, not overflowed.
         assert!(s.apply(EV_ABS, ABS_X, 99999));
         assert_eq!(s.state().lx, 32767);
     }

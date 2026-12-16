@@ -1,0 +1,10 @@
+#!/bin/sh
+# AppRun launcher for the FlyStation AppImage.
+# Resolves the mounted AppDir, puts usr/bin on PATH (so the GUI finds the
+# daemon sibling and the CLI), and prepends bundled libraries.
+HERE="$(dirname "$(readlink -f "$0")")"
+export PATH="$HERE/usr/bin:$PATH"
+if [ -d "$HERE/usr/lib" ]; then
+  export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+exec "$HERE/usr/bin/flystation-ui" "$@"

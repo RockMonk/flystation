@@ -1,12 +1,12 @@
-//! Ручной ввод чисел рядом со слайдерами — общий механизм для всех
-//! страниц: клик по числу открывает поле, Enter применяет значение
-//! с клампом по лимитам движка. Слайдер и поле правят одну величину;
-//! какое именно поле редактируется, хранится в состоянии приложения.
+//! Manual number entry next to sliders — a shared mechanism for all
+//! pages: clicking a number opens an input field, Enter applies the value
+//! clamped to the engine's limits. The slider and the field edit the same quantity;
+//! which field is being edited is stored in the application state.
 
 use crate::pages::analog::AnalogControl;
 use iced::widget::text_input;
 
-/// Какое число редактируется вручную.
+/// Which number is being edited manually.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NumberTarget {
     ComboRepeat(usize),
@@ -49,20 +49,20 @@ pub enum NumberTarget {
     RumbleRightTrigger,
     RumbleDuration,
     RumbleLevel,
-    /// Паттерны вибрации: сила шага (общая), длительность, пауза.
+    /// Rumble patterns: step strength (shared), duration, pause.
     RumblePatternStrength(usize),
     RumblePatternDuration(usize),
     RumblePatternPause(usize),
 }
 
-/// Буфер ручного ввода (пустой до первого символа).
+/// Manual entry buffer (empty until the first character).
 #[derive(Debug, Clone)]
 pub struct NumberEdit {
     pub target: NumberTarget,
     pub text: String,
 }
 
-/// Уникальный id поля ввода для фокусировки при открытии.
+/// Unique input field id for focusing when opened.
 pub fn input_id(target: &NumberTarget) -> text_input::Id {
     let key = match target {
         NumberTarget::ComboRepeat(i) => format!("num-combo-repeat-{i}"),

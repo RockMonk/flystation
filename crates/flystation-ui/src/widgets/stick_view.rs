@@ -1,5 +1,5 @@
-//! Визуализатор стика на canvas (этап 6.4): круг, мёртвая зона
-//! и точка текущего отклонения из LiveState.
+//! Stick visualizer on canvas (stage 6.4): circle, deadzone
+//! and the current deflection dot from LiveState.
 
 use iced::widget::canvas::{self, Frame, Geometry, Path};
 use iced::{Color, Point, Rectangle, Renderer, Theme};

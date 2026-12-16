@@ -1,7 +1,7 @@
-//! Страница «Настройки» (этап 6.6): настройки приложения FlyStation
-//! и блок диагностики. Настройки хранятся в
-//! ~/.config/flystation/ui-settings.toml; чтение/запись файла делает
-//! app.rs внутри Task, страница — только view и сообщения.
+//! "Settings" page (stage 6.6): FlyStation application settings
+//! and a diagnostics block. Settings are stored in
+//! ~/.config/flystation/ui-settings.toml; file reading/writing is done
+//! by app.rs inside a Task, the page is only view and messages.
 
 use crate::i18n::Lang;
 use crate::theme;
@@ -10,14 +10,14 @@ use iced::{Element, Length};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSettings {
-    /// Тёмная тема интерфейса (false — светлая).
+    /// Dark interface theme (false means light).
     pub dark_theme: bool,
-    /// Живой монитор: опрос LiveState 10 Гц на «Обзоре», «Раскладке»
-    /// и «Стиках и триггерах».
+    /// Live monitor: poll LiveState at 10 Hz on "Overview", "Layout"
+    /// and "Sticks and triggers".
     pub live_monitor: bool,
-    /// Язык оболочки (RU/EN, мгновенно без перезапуска).
+    /// Shell language (RU/EN, instant, no restart).
     pub lang: Lang,
-    /// Уменьшить движение: отключает несущественные анимации.
+    /// Reduce motion: disables non-essential animations.
     pub reduce_motion: bool,
 }
 
@@ -33,8 +33,8 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
-    /// Простой TOML-подобный формат `ключ = значение`, без внешних
-    /// зависимостей: парсер — построчный, неизвестные ключи игнорируются.
+    /// Simple TOML-like `key = value` format, no external
+    /// dependencies: the parser is line-based, unknown keys are ignored.
     pub fn to_toml(&self) -> String {
         format!(
             "dark_theme = {}\nlive_monitor = {}\nlanguage = {}\nreduce_motion = {}\n",
@@ -70,7 +70,7 @@ pub enum SettingsMessage {
     LiveMonitor(bool),
     Language(Lang),
     ReduceMotion(bool),
-    /// Выбрать частоту хост-опроса (0 — авто).
+    /// Select the host polling rate (0 means auto).
     PollingRate(u16),
     Save,
     RefreshLog,
@@ -81,8 +81,8 @@ pub enum SettingsMessage {
     StopService,
 }
 
-/// Частота опроса для карточки настроек: измеренная демоном,
-/// установленная цель и доступные устройству частоты.
+/// Polling rate for the settings card: the rate measured by the daemon,
+/// the configured target and the rates available on the device.
 pub struct PollingView {
     pub kind_label: String,
     pub measured_hz: u64,
@@ -91,7 +91,7 @@ pub struct PollingView {
     pub mutable: bool,
 }
 
-/// Состояние сервиса для карточки управления.
+/// Service state for the management card.
 pub struct ServiceView {
     pub installed: bool,
     pub running: bool,
@@ -107,7 +107,7 @@ pub fn view<'a>(
     log_tail: Option<&'a str>,
     log_error: Option<&'a str>,
 ) -> Element<'a, SettingsMessage> {
-    // Карточка сервиса: установка/удаление unit и запуск/остановка.
+    // Service card: install/remove the unit and start/stop it.
     let mut install_btn = button(
         text(if service.installed {
             "Удалить сервис"
@@ -170,8 +170,8 @@ pub fn view<'a>(
         .style(theme::muted_style),
     );
 
-    // Лог свёрнут по умолчанию: «Открыть лог» разворачивает текст,
-    // рядом появляется «Обновить»; «Закрыть лог» сворачивает обратно.
+    // The log is collapsed by default: "Open log" expands the text,
+    // a "Refresh" button appears next to it; "Close log" collapses it back.
     let mut log_buttons = row![button(
         text(if log_open {
             "Закрыть лог"
@@ -211,9 +211,9 @@ pub fn view<'a>(
             .style(theme::muted_style),
     );
 
-    // Частота опроса: сегмент доступен только если устройство
-    // поддерживает смену (capability бэкенда); иначе — измеренное
-    // значение и пояснение, что частоту задаёт подключение.
+    // Polling rate: the segment is available only if the device
+    // supports changing it (a backend capability); otherwise show the measured
+    // value and a note that the rate is set by the connection.
     let mut rates_row = row![].spacing(6).align_y(iced::Alignment::Center);
     let rate_btn = |hz: u16, label: String| {
         let mut b = button(text(label).size(12).font(theme::MONO))

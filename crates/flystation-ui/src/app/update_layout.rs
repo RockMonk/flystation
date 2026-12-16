@@ -170,8 +170,8 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                 };
                 layer.map.insert(selected.clone(), action);
             });
-            // «Клавиша» сразу включает запись: пользователь нажимает
-            // физическую клавишу, а не вводит KEY_* вручную.
+            // "Key" immediately starts recording: the user presses
+            // a physical key instead of typing KEY_* manually.
             if kind == ActionKindChoice::Key {
                 state.layout_key_capture = true;
             }
@@ -203,8 +203,8 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                         Action::Shift { layer } => *layer = target.clone(),
                         Action::Combo { name } => *name = target.clone(),
                         Action::Radial { menu } => *menu = target.clone(),
-                        // Цели комбо правятся отдельными сообщениями,
-                        // у gyro-действий цели нет.
+                        // Chord targets are edited by separate messages,
+                        // gyro actions have no target.
                         Action::Chord { .. }
                         | Action::GyroToggle
                         | Action::GyroOn
@@ -546,7 +546,7 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
             Task::none()
         }
         LayoutMessage::SliderReleased => {
-            // Отпускание слайдера: вся серия перетаскивания — один undo.
+            // Slider release: the whole drag series is one undo step.
             if let Some(draft) = &mut state.draft {
                 draft.commit_transient();
             }
@@ -650,8 +650,8 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                 return Task::none();
             };
             let layer_name = layout_layer_name(state);
-            // Основная привязка обязана существовать (маскирует кнопку
-            // и задаёт действие по умолчанию); иначе активатор невалиден.
+            // The primary binding must exist (it masks the button
+            // and sets the default action); otherwise the activator is invalid.
             let (has_action, used_kinds) = state
                 .draft
                 .as_ref()
@@ -731,8 +731,8 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
             Task::none()
         }
         LayoutMessage::BindingActivatorKind(bi, kind) => {
-            // Вид не должен повторять legacy-активатор или другую
-            // привязку той же кнопки (валидация профиля отклонит дубль).
+            // The kind must not duplicate the legacy activator or another
+            // binding of the same button (profile validation rejects duplicates).
             let conflict = state
                 .draft
                 .as_ref()

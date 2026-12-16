@@ -1,12 +1,12 @@
-//! Кроссплатформенные модели виртуальных устройств (раскладки, оси, кнопки).
+//! Cross-platform virtual device models (layouts, axes, buttons).
 //!
-//! Конкретный вывод — через `platform::output` (uinput/uhid на Linux, ViGEm на Windows).
+//! Actual output goes through `platform::output` (uinput/uhid on Linux, ViGEm on Windows).
 
-/// Модель виртуального пада. Реализована только Xbox360 (uinput,
-/// evdev-раскладка Xbox). Остальные варианты зарезервированы под
-/// будущие uhid-бэкенды (DS4/Switch Pro с gyro — отдельная задача
-/// ядра): бэкенды обязаны возвращать ошибку для нереализованной
-/// модели, а не молча подменять её Xbox360 (аудит P2, этап 3).
+/// Virtual pad model. Only Xbox360 is implemented (uinput,
+/// Xbox evdev layout). The other variants are reserved for future
+/// uhid backends (DS4/Switch Pro with gyro is a separate core task):
+/// backends must return an error for an unimplemented model instead
+/// of silently substituting Xbox360 (audit P2, stage 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PadModel {
     Xbox360,
@@ -15,13 +15,13 @@ pub enum PadModel {
     SwitchPro,
 }
 
-// HID-дескрипторы и маппинг осей/кнопок для моделей кроме Xbox360
-// появятся вместе с их uhid-бэкендами; до тех пор create_pad для них
-// возвращает ошибку (см. PadModel).
+// HID descriptors and axis/button mappings for models other than Xbox360
+// will arrive together with their uhid backends; until then create_pad
+// returns an error for them (see PadModel).
 
-/// Канонический список клавиш, поддерживаемых виртуальной клавиатурой.
-/// Единственный источник правды для валидации профилей (input-engine),
-/// объявленных кодов uinput (platform) и списков UI. Коды — строки evdev.
+/// Canonical list of keys supported by the virtual keyboard.
+/// The single source of truth for profile validation (input-engine),
+/// the codes advertised via uinput (platform) and the UI lists. Codes are evdev strings.
 pub const KEY_NAMES: &[&str] = &[
     "KEY_ESC",
     "KEY_1",
@@ -108,9 +108,9 @@ pub const KEY_NAMES: &[&str] = &[
     "KEY_RIGHTMETA",
 ];
 
-/// Канонический список кнопок мыши, поддерживаемых виртуальной мышью.
-/// `BTN_WHEEL_UP`/`BTN_WHEEL_DOWN` — pseudo-кнопки прокрутки: нажатие
-/// даёт один щелчок колеса (REL_WHEEL ±1), отпускание ничего не шлёт.
+/// Canonical list of mouse buttons supported by the virtual mouse.
+/// `BTN_WHEEL_UP`/`BTN_WHEEL_DOWN` are scroll pseudo-buttons: a press
+/// produces one wheel click (REL_WHEEL ±1), a release sends nothing.
 pub const MOUSE_BUTTON_NAMES: &[&str] = &[
     "BTN_LEFT",
     "BTN_RIGHT",

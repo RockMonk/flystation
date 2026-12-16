@@ -1,17 +1,17 @@
-//! Discovery устройств Flydigi через hidapi (кроссплатформенно).
+//! Flydigi device discovery via hidapi (cross-platform).
 
 use crate::error::Error;
 
 pub const FLYDIGI_V1_VID: u16 = 0x04b4;
 pub const FLYDIGI_V2_VID: u16 = 0x37d7;
 pub const V1_GAMEPAD_PID: u16 = 0x2412;
-/// Вариант из padctl (37d7:3001) — требует проверки на железе (Фаза 0).
+/// Variant from padctl (37d7:3001) — needs hardware verification (Phase 0).
 pub const VADER4PRO_ALT_PID: u16 = 0x3001;
-/// Usage page vendor-интерфейса V1 (протокол: input 0x04, команды 0x05).
-/// Именно по ней, а не по номеру интерфейса, нужно выбирать устройство:
-/// номер интерфейса не гарантирован на других ОС/прошивках, а usage page
-/// зашита в HID-дескриптор (на железе 2026-12-01: hidraw6, дескриптор
-/// начинается с 06 a0 ff; остальные интерфейсы — 0x01 и 0xFFEE).
+/// Usage page of the V1 vendor interface (protocol: input 0x04, commands 0x05).
+/// The device must be selected by this, not by the interface number:
+/// the interface number is not guaranteed on other OSes/firmwares, while the usage page
+/// is baked into the HID descriptor (hardware, 2026-12-01: hidraw6, descriptor
+/// starts with 06 a0 ff; the other interfaces are 0x01 and 0xFFEE).
 pub const VENDOR_USAGE_PAGE: u16 = 0xFFA0;
 
 #[derive(Debug, Clone)]
@@ -25,21 +25,21 @@ pub struct FoundDevice {
     pub product: Option<String>,
 }
 
-/// «Старый диалект» (V1): Vader 4 Pro и совместимые.
+/// The "old dialect" (V1): Vader 4 Pro and compatible pads.
 pub fn is_flydigi_v1(vid: u16, pid: u16) -> bool {
     (vid == FLYDIGI_V1_VID && pid == V1_GAMEPAD_PID)
         || (vid == FLYDIGI_V2_VID && pid == VADER4PRO_ALT_PID)
 }
 
-/// Все известные Flydigi (V1 + новое поколение V2).
+/// All known Flydigi devices (V1 + the new V2 generation).
 pub fn is_flydigi(vid: u16, pid: u16) -> bool {
     is_flydigi_v1(vid, pid) || (vid == FLYDIGI_V2_VID && matches!(pid, 0x2501 | 0x2502 | 0x2401))
 }
 
-/// Устройство, которое реально умеет открыть одна из сессий демона:
-/// Flydigi V1, Switch Pro, XInput-пад или Sony (evdev). Аудит 2026-12-10: hotplug
-/// раньше слал Connected для V2-PID, которые ни одна сессия открыть
-/// не может (discovery шире драйверов).
+/// A device that one of the daemon sessions can actually open:
+/// Flydigi V1, Switch Pro, an XInput pad, or Sony (evdev). Audit 2026-12-10: hotplug
+/// used to send Connected for V2 PIDs that no session can open
+/// (discovery is broader than the drivers).
 pub fn is_supported_known(vid: u16, pid: u16) -> bool {
     is_flydigi_v1(vid, pid)
         || crate::switch::is_switch_pro(vid, pid)
@@ -47,17 +47,17 @@ pub fn is_supported_known(vid: u16, pid: u16) -> bool {
         || crate::sony::sony_kind(vid, pid).is_some()
 }
 
-/// Устройство — vendor-интерфейс V1: совпал VID/PID и usage page 0xFFA0.
+/// The device is a V1 vendor interface: VID/PID matched and usage page is 0xFFA0.
 pub fn is_vendor_device(d: &FoundDevice) -> bool {
     is_flydigi_v1(d.vid, d.pid) && d.usage_page == VENDOR_USAGE_PAGE
 }
 
-/// Выбирает vendor-интерфейс из списка найденных устройств.
+/// Picks the vendor interface from the list of found devices.
 ///
-/// Основной критерий — usage page 0xFFA0. Fallback на interface == 2
-/// нужен только для бэкендов hidapi, где usage page недоступна и
-/// возвращается 0 (linux libusb): там номер интерфейса — единственное,
-/// что осталось, и для V1 он стабильно равен 2.
+/// The primary criterion is usage page 0xFFA0. The fallback to interface == 2
+/// is only needed for hidapi backends where the usage page is unavailable and
+/// returns 0 (linux libusb): there the interface number is all that is left,
+/// and for V1 it is consistently 2.
 pub fn vendor_device(devices: &[FoundDevice]) -> Option<&FoundDevice> {
     devices.iter().find(|d| is_vendor_device(d)).or_else(|| {
         devices
@@ -66,12 +66,12 @@ pub fn vendor_device(devices: &[FoundDevice]) -> Option<&FoundDevice> {
     })
 }
 
-/// Путь к vendor-интерфейсу первого V1-устройства, если оно подключено.
+/// Path to the vendor interface of the first V1 device, if one is connected.
 pub fn vendor_path(devices: &[FoundDevice]) -> Option<String> {
     vendor_device(devices).map(|d| d.path.clone())
 }
 
-/// Путь к hidraw Nintendo Switch Pro Controller, если он подключён.
+/// Path to the Nintendo Switch Pro Controller hidraw node, if it is connected.
 pub fn switch_path(devices: &[FoundDevice]) -> Option<String> {
     devices
         .iter()
@@ -79,7 +79,7 @@ pub fn switch_path(devices: &[FoundDevice]) -> Option<String> {
         .map(|d| d.path.clone())
 }
 
-/// Перечисляет подключённые устройства Flydigi и Switch Pro Controller.
+/// Enumerates connected Flydigi devices and Switch Pro Controllers.
 pub fn list() -> Result<Vec<FoundDevice>, Error> {
     let api = hidapi::HidApi::new()?;
     let mut out = Vec::new();
@@ -109,11 +109,11 @@ mod tests {
         assert!(is_flydigi(0x04b4, 0x2412));
         assert!(is_flydigi(0x37d7, 0x3001));
         assert!(is_flydigi(0x37d7, 0x2401));
-        assert!(!is_flydigi(0x054c, 0x05c4)); // Sony DS4 — не Flydigi
-        assert!(is_supported_known(0x054c, 0x05c4)); // но сессия Sony его открывает
+        assert!(!is_flydigi(0x054c, 0x05c4)); // Sony DS4 — not Flydigi
+        assert!(is_supported_known(0x054c, 0x05c4)); // but the Sony session opens it
         assert!(is_supported_known(0x054c, 0x0ce6));
         assert!(is_supported_known(0x054c, 0x0df2));
-        assert!(!is_supported_known(0x054c, 0x0268)); // DualShock 3 не поддерживаем
+        assert!(!is_supported_known(0x054c, 0x0268)); // DualShock 3 is not supported
     }
 
     fn dev(interface: i32, usage_page: u16, path: &str) -> FoundDevice {
@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn vendor_selection_prefers_usage_page_over_interface_number() {
-        // Как на реальном железе: gamepad 0x01, mouse 0x01, vendor 0xFFA0, OTA 0xFFEE.
+        // As on real hardware: gamepad 0x01, mouse 0x01, vendor 0xFFA0, OTA 0xFFEE.
         let devices = vec![
             dev(0, 0x0001, "gamepad"),
             dev(1, 0x0001, "mouse"),
@@ -138,7 +138,7 @@ mod tests {
             dev(3, 0xFFEE, "ota"),
         ];
         assert_eq!(vendor_path(&devices).as_deref(), Some("vendor"));
-        // Usage page важнее номера: vendor на «нестандартном» интерфейсе всё равно находится.
+        // Usage page matters more than the number: a vendor interface on a "non-standard" interface is still found.
         let shifted = vec![
             dev(0, 0x0001, "gamepad"),
             dev(5, VENDOR_USAGE_PAGE, "vendor5"),
@@ -148,10 +148,10 @@ mod tests {
 
     #[test]
     fn vendor_selection_fallback_only_when_usage_page_unknown() {
-        // Бэкенд без usage page (0) — fallback на interface == 2.
+        // Backend without a usage page (0) — fall back to interface == 2.
         let unknown = vec![dev(0, 0, "gamepad"), dev(2, 0, "iface2")];
         assert_eq!(vendor_path(&unknown).as_deref(), Some("iface2"));
-        // Но если usage page известна и это не 0xFFA0 — interface == 2 не помогает.
+        // But if the usage page is known and it is not 0xFFA0, interface == 2 does not help.
         let known_other = vec![dev(2, 0xFFEE, "ota")];
         assert_eq!(vendor_path(&known_other), None);
         assert_eq!(vendor_path(&[]), None);

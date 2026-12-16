@@ -1,9 +1,9 @@
-//! Windows-бэкенд PAL: ViGEmBus/SendInput/HidHide/WM_DEVICECHANGE. Реализация — Фаза 9.
+//! Windows PAL backend: ViGEmBus/SendInput/HidHide/WM_DEVICECHANGE. Implementation is Phase 9.
 //!
-//! Сейчас это честная заглушка (аудит 2026-12-10, этап 6): workspace
-//! собирается на Windows, но автономно работать не умеет — каждая операция
-//! возвращает `PlatformError::Io` с `ErrorKind::Unsupported`, чтобы вызывающий
-//! различал «не реализовано» от боевых io-ошибок (WouldBlock/ENODEV/EACCES).
+//! For now this is an honest stub (audit 2026-12-10, stage 6): the workspace
+//! builds on Windows but cannot run standalone — every operation returns
+//! `PlatformError::Io` with `ErrorKind::Unsupported` so the caller can tell
+//! "not implemented" apart from real io errors (WouldBlock/ENODEV/EACCES).
 
 use crate::{
     HotplugEvent, HotplugMonitor, OutputBackend, PhysicalMouse, PlatformError, VirtualKeyboard,
@@ -38,8 +38,8 @@ impl OutputBackend for WindowsOutput {
     }
 }
 
-/// Hotplug через WM_DEVICECHANGE — Фаза 9; пока событий нет никогда,
-/// демон на polling-discovery (как и Linux без udev).
+/// Hotplug via WM_DEVICECHANGE — Phase 9; for now there are never any events,
+/// the daemon relies on polling discovery (same as Linux without udev).
 pub struct WindowsHotplug;
 
 impl HotplugMonitor for WindowsHotplug {

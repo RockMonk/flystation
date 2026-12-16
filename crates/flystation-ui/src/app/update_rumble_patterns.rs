@@ -1,7 +1,7 @@
-//! Обработчик панели «Паттерны вибрации»: локальное редактирование
-//! паттерна (`rumble_edit`) и обмен с глобальной библиотекой демона
-//! (загрузка/сохранение/удаление через IPC). Привязка к кнопкам — в
-//! инспекторе раскладки (этап 4), здесь только библиотека и конструктор.
+//! Handler for the "Rumble patterns" panel: local editing
+//! of a pattern (`rumble_edit`) and exchange with the daemon's global library
+//! (load/save/delete via IPC). Binding to buttons is in
+//! the layout inspector (stage 4), here only the library and the builder.
 
 use super::*;
 use input_engine::rumble::{RumblePattern, RumbleStep};
@@ -180,7 +180,7 @@ pub(crate) fn update_rumble_patterns(
     }
 }
 
-/// Результат загрузки библиотеки (вызывается из главного диспетчера).
+/// Library load result (called from the main dispatcher).
 pub(crate) fn rumble_lib_loaded(
     state: &mut FlyStation,
     result: Result<Vec<RumblePattern>, String>,
@@ -190,7 +190,7 @@ pub(crate) fn rumble_lib_loaded(
         Ok(lib) => {
             state.rumble_lib = lib;
             state.rumble_lib_error = None;
-            // Выбираем сохранённый паттерн по имени, если редактировали.
+            // Select the saved pattern by name if we were editing one.
             if let Some(edit) = &state.rumble_edit {
                 state.rumble_sel = state.rumble_lib.iter().position(|p| p.name == edit.name);
             }

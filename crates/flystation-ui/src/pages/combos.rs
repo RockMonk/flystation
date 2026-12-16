@@ -1,8 +1,8 @@
-//! Панель «Макросы» в маппинге (UI 2.0): запись макросов с геймпада
-//! (кнопка «Записать макрос» → «Остановить запись») и редактор
-//! комбо/макросов движка поверх `ProfileDraft`. Шаги — press/release
-//! кнопки, клавиши и мыши, pause, rumble и break; repeat 0 — бесконечно.
-//! Правки применяет app.rs через черновик профиля.
+//! "Macros" panel in mapping (UI 2.0): recording macros from the gamepad
+//! ("Record macro" button → "Stop recording") and an editor for the
+//! engine's combos/macros on top of `ProfileDraft`. Steps are press/release
+//! of buttons, keys and mouse, pause, rumble and break; repeat 0 means infinite.
+//! Edits are applied by app.rs through the profile draft.
 
 use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::pages::layout::{mouse_choices, options_with_current, short_button_name};
@@ -47,23 +47,23 @@ pub enum CombosMessage {
     MoveStepDown(usize, usize),
     StepTargetChanged(usize, usize, String),
     StepNumberChanged(usize, usize, u64),
-    /// Запись первой нажатой клавиши в шаг PressKey/ReleaseKey.
+    /// Capture the first pressed key into a PressKey/ReleaseKey step.
     CaptureKey(usize, usize),
     KeyCaptured(String),
     CancelKeyCapture,
-    /// Запись первой нажатой кнопки геймпада в шаг PressButton/ReleaseButton.
+    /// Capture the first pressed gamepad button into a PressButton/ReleaseButton step.
     CaptureButton(usize, usize),
     CancelButtonCapture,
-    /// Ручной ввод числа (повторы/пауза/вибрация): клик по числу
-    /// открывает поле, Enter применяет.
-    /// Отпускание слайдера: коммит transient-серии одним шагом undo.
+    /// Manual number entry (repeats/pause/rumble): clicking the number
+    /// opens a field, Enter applies.
+    /// Slider release: commit the transient series as one undo step.
     SliderReleased,
     NumberEditStarted(NumberTarget),
     NumberTextChanged(String),
     NumberSubmitted,
 }
 
-/// Число-кнопка ручного ввода для сообщений этой страницы.
+/// Manual-entry number button for this page's messages.
 fn nf<'a>(
     target: NumberTarget,
     display: String,
@@ -79,9 +79,9 @@ fn nf<'a>(
     )
 }
 
-/// Шаг по умолчанию для кнопки «добавить шаг»: значения валидны по
-/// `Combo::validate` (кнопка A, KEY_R, BTN_LEFT, пауза 100 мс,
-/// rumble 200 мс).
+/// Default step for the "add step" button: values are valid per
+/// `Combo::validate` (button A, KEY_R, BTN_LEFT, 100 ms pause,
+/// 200 ms rumble).
 pub fn default_step(kind: StepKindChoice) -> ComboStep {
     match kind {
         StepKindChoice::PressButton => ComboStep::PressButton { code: "A".into() },
@@ -128,7 +128,7 @@ pub fn default_step(kind: StepKindChoice) -> ComboStep {
     }
 }
 
-/// Короткое описание шага для списка.
+/// Short step description for the list.
 pub fn step_summary(step: &ComboStep) -> String {
     match step {
         ComboStep::PressButton { code } => format!("нажать кнопку {code}"),
@@ -169,7 +169,7 @@ pub fn step_summary(step: &ComboStep) -> String {
     }
 }
 
-/// Редактируемая строка шага: код кнопки/клавиши/кнопки мыши.
+/// Editable step target: button/key/mouse-button code.
 pub fn step_target(step: &ComboStep) -> Option<&str> {
     match step {
         ComboStep::PressButton { code } | ComboStep::ReleaseButton { code } => Some(code),
@@ -183,8 +183,8 @@ pub fn step_target(step: &ComboStep) -> Option<&str> {
     }
 }
 
-/// Редактируемое число шага: пауза или длительность rumble (мс).
-/// Диапазоны по валидации движка применяет app.rs: pause ≤ 60000,
+/// Editable step number: pause or rumble duration (ms).
+/// The engine-validation ranges are applied by app.rs: pause ≤ 60000,
 /// rumble ≤ 10000.
 pub fn step_number(step: &ComboStep) -> Option<u64> {
     match step {
@@ -194,8 +194,8 @@ pub fn step_number(step: &ComboStep) -> Option<u64> {
     }
 }
 
-/// Состояние записи макроса для панели (строится в app.rs из
-/// MacroRecording; view не читает часы сам).
+/// Macro recording state for the panel (built in app.rs from
+/// MacroRecording; the view does not read the clock itself).
 pub struct RecordingView {
     pub finishing: bool,
     pub elapsed_ms: u64,
@@ -203,9 +203,9 @@ pub struct RecordingView {
     pub recent: Vec<String>,
 }
 
-/// Блок рекордера: «Записать макрос» → «Остановить запись» + Отмена,
-/// счётчик событий и последние нажатия. Все фрагменты — owned/static,
-/// поэтому элемент не заимствует состояние записи ('static).
+/// Recorder block: "Record macro" → "Stop recording" + Cancel,
+/// event counter and recent presses. All fragments are owned/static,
+/// so the element does not borrow the recording state ('static).
 fn recorder_block(recording: Option<&RecordingView>) -> Element<'static, CombosMessage> {
     match recording {
         None => button(text("Записать макрос").size(13))
@@ -336,10 +336,10 @@ pub fn view<'a>(
     col.into()
 }
 
-/// Редактор цели шага: кнопки пада и мыши выбираются списком,
-/// клавиши — кодом (`KEY_*`) или кнопкой «Записать клавишу»,
-/// кнопки геймпада — списком или «Записать кнопку» (перехват
-/// первого нажатия с пада).
+/// Step target editor: pad buttons and mouse are picked from a list,
+/// keys by code (`KEY_*`) or the "Record key" button,
+/// gamepad buttons from a list or "Record button" (captures
+/// the first press from the pad).
 fn step_target_picker<'a>(
     idx: usize,
     j: usize,
@@ -495,7 +495,7 @@ fn combo_editor<'a>(
                 number_edit,
             ));
         }
-        // Аналоговые шаги: ручной ввод координат стика / значения триггера.
+        // Analog steps: manual entry of stick coordinates / trigger value.
         match step {
             ComboStep::Stick { x, y, .. } => {
                 r = r.push(text("x:").size(12));

@@ -1,14 +1,14 @@
-//! Черновик профиля для редакторов GUI (этап 6.1): чистая логика без
-//! iced и без I/O. `baseline` — последнее загруженное/сохранённое
-//! состояние, `current` — правки пользователя.
+//! Profile draft for the GUI editors (stage 6.1): pure logic without
+//! iced and without I/O. `baseline` is the last loaded/saved
+//! state, `current` holds the user's edits.
 //!
-//! Аудит 2026-12-10 (этап 4): `is_dirty` — O(1) по счётчикам версий,
-//! а не полное сравнение профилей на каждый кадр view. Версии
-//! синхронизируются со структурным равенством при undo/redo/replace,
-//! поэтому семантика «dirty ⇔ current != baseline» сохраняется точно.
-//! Слайдерные перетаскивания идут через `edit_transient`: промежуточные
-//! значения не попадают в undo, один коммит по отпусканию слайдера
-//! (`commit_transient`) даёт ровно один шаг undo на всё перетаскивание.
+//! Audit 2026-12-10 (stage 4): `is_dirty` is O(1) via version counters
+//! instead of a full profile comparison on every view frame. Versions
+//! are synchronized with structural equality on undo/redo/replace,
+//! so the semantics "dirty ⇔ current != baseline" are preserved exactly.
+//! Slider drags go through `edit_transient`: intermediate
+//! values do not enter undo, a single commit on slider release
+//! (`commit_transient`) yields exactly one undo step for the whole drag.
 
 use input_engine::profile::Profile;
 use std::collections::VecDeque;
@@ -21,11 +21,11 @@ pub struct ProfileDraft {
     current: Profile,
     undo: VecDeque<Profile>,
     redo: VecDeque<Profile>,
-    /// Версия current: растёт при каждой мутации current.
+    /// Version of current: incremented on every mutation of current.
     current_version: u64,
-    /// Версия baseline: равна current_version, когда current == baseline.
+    /// Version of baseline: equals current_version when current == baseline.
     baseline_version: u64,
-    /// Снимок current до начала перетаскивания слайдера (transient-серия).
+    /// Snapshot of current before a slider drag started (transient series).
     transient_base: Option<Box<Profile>>,
 }
 
@@ -46,13 +46,13 @@ impl ProfileDraft {
         &self.current
     }
 
-    /// Дешевле структурного сравнения: O(1) по версиям (аудит этап 4).
+    /// Cheaper than structural comparison: O(1) via versions (audit stage 4).
     pub fn is_dirty(&self) -> bool {
         self.current_version != self.baseline_version
     }
 
-    /// После мутации current: если содержимое совпало с baseline
-    /// (undo/redo/возврат перетаскивания), версии синхронизируются.
+    /// After a mutation of current: if the content matches the baseline
+    /// (undo/redo/drag returning to the start), the versions are synchronized.
     fn sync_clean_version(&mut self) {
         if self.current == self.baseline {
             self.baseline_version = self.current_version;
@@ -72,17 +72,17 @@ impl ProfileDraft {
         !self.redo.is_empty()
     }
 
-    /// Применить правку к копии current; если значение не изменилось —
-    /// шаг в undo не добавляется.
+    /// Apply an edit to a copy of current; if the value did not change,
+    /// no step is added to undo.
     pub fn edit(&mut self, change: impl FnOnce(&mut Profile)) {
         let mut next = self.current.clone();
         change(&mut next);
         self.replace(next);
     }
 
-    /// Правка перетаскивания слайдера: применяется сразу (слайдер живой),
-    /// но в undo не попадает. Первый вызов серии запоминает снимок базы;
-    /// `commit_transient` по отпусканию превращает серию в один шаг undo.
+    /// Slider drag edit: applied immediately (the slider is live),
+    /// but does not enter undo. The first call of a series remembers the base snapshot;
+    /// `commit_transient` on release turns the series into a single undo step.
     pub fn edit_transient(&mut self, change: impl FnOnce(&mut Profile)) {
         let mut next = self.current.clone();
         change(&mut next);
@@ -96,8 +96,8 @@ impl ProfileDraft {
         self.bump_version();
     }
 
-    /// Завершить серию transient-правок одним шагом undo (если значение
-    /// реально изменилось). Вызывать по `on_release` слайдера.
+    /// Finish a series of transient edits with a single undo step (if the value
+    /// actually changed). Call from the slider's `on_release`.
     pub fn commit_transient(&mut self) {
         let Some(base) = self.transient_base.take() else {
             return;
@@ -110,14 +110,14 @@ impl ProfileDraft {
     }
 
     pub fn replace(&mut self, next: Profile) {
-        // Дискретная правка поверх незакоммиченного перетаскивания:
-        // сначала закрываем серию одним шагом undo, потом свой.
+        // A discrete edit on top of an uncommitted drag:
+        // first close the series with a single undo step, then add our own.
         self.commit_transient();
         if next == self.current {
             return;
         }
-        // Один клон на правку (в edit), а не два: старый current
-        // переезжает в undo через mem::replace без копирования (P1).
+        // One clone per edit (in edit), not two: the old current
+        // moves into undo via mem::replace without copying (P1).
         let old = std::mem::replace(&mut self.current, next);
         self.push_undo(old);
         self.redo.clear();
@@ -132,8 +132,8 @@ impl ProfileDraft {
     }
 
     pub fn undo(&mut self) -> bool {
-        // Незакоммиченное перетаскивание становится шагом undo, который
-        // этот же вызов и отменяет.
+        // An uncommitted drag becomes an undo step, which
+        // this same call then undoes.
         self.commit_transient();
         let Some(prev) = self.undo.pop_back() else {
             return false;
@@ -155,7 +155,7 @@ impl ProfileDraft {
         true
     }
 
-    /// Откат к baseline. Откат — обычная правка, его можно отменить undo.
+    /// Roll back to baseline. The rollback is a regular edit and can be undone.
     pub fn revert(&mut self) {
         if !self.is_dirty() {
             return;
@@ -164,7 +164,7 @@ impl ProfileDraft {
         self.replace(baseline);
     }
 
-    /// Текущий current успешно сохранён/применён: он становится baseline.
+    /// The current value was successfully saved/applied: it becomes the baseline.
     pub fn mark_saved(&mut self) {
         self.transient_base = None;
         self.baseline = self.current.clone();
@@ -173,19 +173,19 @@ impl ProfileDraft {
         self.redo.clear();
     }
 
-    /// Число различий current↔baseline для apply-bar («N изменений»):
-    /// изменённые записи слоёв (добавленные/удалённые/изменённые
-    /// маппинги и активаторы) + по одному за каждую изменившуюся
-    /// секцию (analog/gyro/combos/radial/rumble/output/stick-mouse).
-    /// Точное структурное сравнение; профиль мал, вызов на кадр
-    /// при dirty допустим (view зовёт только когда dirty).
+    /// Number of differences current↔baseline for the apply bar ("N changes"):
+    /// changed layer entries (added/removed/modified
+    /// mappings and activators) + one for each changed
+    /// section (analog/gyro/combos/radial/rumble/output/stick-mouse).
+    /// Exact structural comparison; the profile is small, so a per-frame call
+    /// while dirty is acceptable (view only calls it when dirty).
     pub fn diff_count(&self) -> usize {
         if !self.is_dirty() {
             return 0;
         }
         let (b, c) = (&self.baseline, &self.current);
         let mut n = 0usize;
-        // Слои по имени.
+        // Layers by name.
         for layer in &c.layers {
             match b.layers.iter().find(|l| l.name == layer.name) {
                 None => n += layer.map.len() + layer.activators.len().max(1),
@@ -237,7 +237,7 @@ impl ProfileDraft {
         n.max(1)
     }
 
-    /// Полная замена черновика другим профилем (загрузка/переключение).
+    /// Full replacement of the draft with another profile (load/switch).
     pub fn reset_to(&mut self, profile: Profile) {
         self.transient_base = None;
         self.baseline = profile.clone();
@@ -314,8 +314,8 @@ mod tests {
 
     #[test]
     fn transient_drag_is_single_undo_step_after_commit() {
-        // Аудит этап 4: перетаскивание слайдера — серия edit_transient,
-        // один commit по отпусканию, ровно один шаг undo на серию.
+        // Audit stage 4: a slider drag is a series of edit_transient calls,
+        // one commit on release, exactly one undo step per series.
         let mut draft = ProfileDraft::new(sample());
         let original = draft.current().gyro.sensitivity_x;
         for v in [original + 1.0, original + 2.0, original + 3.0] {
@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn versions_track_clean_state_across_replace_to_baseline() {
-        // Замена current значением baseline (не через undo) — тоже clean.
+        // Replacing current with the baseline value (not via undo) is also clean.
         let mut draft = ProfileDraft::new(sample());
         let original = draft.current().clone();
         draft.edit(|p| p.gyro.sensitivity_x = 42.0);

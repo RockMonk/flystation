@@ -1,8 +1,8 @@
-//! Управление сервисом flystationd из UI («Настройки»): установка и
-//! удаление systemd user unit (автозапуск при входе в систему),
-//! запуск и остановка. Без установленного unit сервис запускается
-//! detached-процессом (daemon_launch), остановка — по pid из IPC
-//! Status. Все команды выполняются в spawn_blocking.
+//! Managing the flystationd service from the UI ("Settings"): installing and
+//! removing the systemd user unit (autostart on login),
+//! starting and stopping. Without an installed unit the service is launched
+//! as a detached process (daemon_launch), stopping is done by pid from IPC
+//! Status. All commands run in spawn_blocking.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -76,11 +76,11 @@ async fn wait_ipc_up() -> Result<(), String> {
     Err("сервис запущен, но IPC не ответил за 6 с".into())
 }
 
-/// Остановить работающий сервис: service-managed — через systemctl,
-/// detached (запущен UI) — SIGTERM по pid; ожидание ухода IPC до 3 с.
+/// Stop a running service: service-managed — via systemctl,
+/// detached (launched by the UI) — SIGTERM by pid; wait up to 3 s for IPC to go away.
 async fn stop_running() -> Result<(), String> {
     if is_installed() {
-        // stop может вернуть ошибку, если unit не загружен — не фатально.
+        // stop may return an error if the unit is not loaded — not fatal.
         let _ = blocking(|| systemctl(&["stop", "flystationd"])).await;
     }
     if let Some(pid) = status_pid().await {
@@ -110,8 +110,8 @@ async fn stop_running() -> Result<(), String> {
     Err("сервис не остановился за 3 с".into())
 }
 
-/// Найти бинарник демона для ExecStart: сосед текущего exe, затем PATH.
-/// None — бинарник не найден, unit остаётся с шаблоном %h/.local/bin.
+/// Find the daemon binary for ExecStart: sibling of the current exe, then PATH.
+/// None — the binary was not found, the unit keeps the %h/.local/bin template.
 fn resolve_daemon_binary() -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -127,12 +127,12 @@ fn resolve_daemon_binary() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// systemd-экранирование пути демона для ExecStart (аудит 2026-12-10,
-/// этап 4): путь всегда в двойных кавычках; внутри экранируются `\`, `"`
-/// и `%` → `%%` (иначе % начнёт новый specifier). Пробелы в пути
-/// (рабочий каталог «Flydigi Linux (Vader 4 Pro)») без кавычек резали
-/// ExecStart на аргументы. Относительные пути, control-символы
-/// (newline — инъекция второй директивы юнита) и не-UTF8 отклоняются.
+/// systemd escaping of the daemon path for ExecStart (audit 2026-12-10,
+/// stage 4): the path is always in double quotes; inside, `\`, `"`
+/// and `%` → `%%` are escaped (otherwise % would start a new specifier). Spaces in the path
+/// (working directory "Flydigi Linux (Vader 4 Pro)") without quotes split
+/// ExecStart into arguments. Relative paths, control characters
+/// (newline — injection of a second unit directive) and non-UTF8 are rejected.
 pub fn systemd_quote_path(binary: &Path) -> Result<String, String> {
     let s = binary
         .to_str()
@@ -152,14 +152,14 @@ pub fn systemd_quote_path(binary: &Path) -> Result<String, String> {
     Ok(format!("\"{escaped}\""))
 }
 
-/// Подставить путь к демону в шаблон комплектного unit.
+/// Substitute the daemon path into the bundled unit template.
 pub fn render_unit_for(binary: &Path) -> Result<String, String> {
     Ok(UNIT_FILE.replace("%h/.local/bin/flystationd", &systemd_quote_path(binary)?))
 }
 
-/// Содержимое unit для записи: с реальным путём демона, если он найден,
-/// иначе шаблон. Так пакетная установка (/usr/bin/flystationd) и ручная
-/// (~/.local/bin/flystationd) не конфликтуют.
+/// Unit content to write: with the real daemon path if it was found,
+/// otherwise the template. This way package installation (/usr/bin/flystationd) and manual
+/// (~/.local/bin/flystationd) do not conflict.
 pub fn unit_content() -> Result<String, String> {
     match resolve_daemon_binary() {
         Some(p) => render_unit_for(&p),
@@ -167,9 +167,9 @@ pub fn unit_content() -> Result<String, String> {
     }
 }
 
-/// Атомарная запись файла: tmp в том же каталоге (create_new, без
-/// следования симлинкам целевого пути) → fsync → rename поверх цели →
-/// fsync каталога. rename заменяет сам симлинк, а не его цель.
+/// Atomic file write: tmp in the same directory (create_new, without
+/// following symlinks of the target path) → fsync → rename over the target →
+/// fsync of the directory. rename replaces the symlink itself, not its target.
 fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
     use std::io::Write;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
@@ -193,7 +193,7 @@ fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
         drop(f);
         std::fs::rename(&tmp, path)
             .map_err(|e| format!("не удалось установить {}: {e}", path.display()))?;
-        // fsync каталога — чтобы rename пережил падение питания.
+        // fsync of the directory — so the rename survives a power loss.
         std::fs::File::open(parent)
             .and_then(|d| d.sync_all())
             .map_err(|e| format!("не удалось сбросить каталог {}: {e}", parent.display()))?;
@@ -205,11 +205,11 @@ fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
     write_result
 }
 
-/// Установить unit в ~/.config/systemd/user, включить автозапуск и
-/// запустить. Порядок (аудит этап 4): сначала атомарно записать unit и
-/// сделать daemon-reload — и только потом останавливать работающий
-/// демон. Ошибка записи/экранирования больше не оставляет пользователя
-/// без сервиса: старый демон продолжает работать до успешной установки.
+/// Install the unit into ~/.config/systemd/user, enable autostart and
+/// start it. Order (audit stage 4): first atomically write the unit and
+/// do daemon-reload — and only then stop the running
+/// daemon. A write/escaping error no longer leaves the user
+/// without a service: the old daemon keeps running until installation succeeds.
 pub async fn install() -> Result<String, String> {
     let content = unit_content()?;
     blocking(move || {
@@ -225,7 +225,7 @@ pub async fn install() -> Result<String, String> {
     Ok("сервис установлен и запущен (автозапуск при входе в систему)".into())
 }
 
-/// Остановить сервис, убрать из автозапуска и удалить unit-файл.
+/// Stop the service, remove it from autostart and delete the unit file.
 pub async fn remove() -> Result<String, String> {
     stop_running().await?;
     blocking(|| {
@@ -241,8 +241,8 @@ pub async fn remove() -> Result<String, String> {
     Ok("сервис удалён и остановлен".into())
 }
 
-/// Запустить сервис: через systemd, если unit установлен, иначе
-/// detached-процессом.
+/// Start the service: via systemd if the unit is installed, otherwise
+/// as a detached process.
 pub async fn start() -> Result<String, String> {
     if is_installed() {
         blocking(|| systemctl(&["start", "flystationd"])).await?;
@@ -279,15 +279,15 @@ mod tests {
 
     #[test]
     fn bundled_unit_has_restart_limit_and_sandboxing() {
-        // Аудит этап 5 (п.34): без лимита рестартов сбойный демон
-        // перезапускается бесконечно; изоляция ограничивает ущерб.
+        // Audit stage 5 (item 34): without a restart limit a failing daemon
+        // restarts endlessly; sandboxing limits the damage.
         assert!(UNIT_FILE.contains("StartLimitIntervalSec=30"));
         assert!(UNIT_FILE.contains("StartLimitBurst=5"));
         assert!(UNIT_FILE.contains("ProtectSystem=strict"));
         assert!(UNIT_FILE.contains("PrivateTmp=yes"));
-        // AF_NETLINK обязателен udev-монитору hotplug.
+        // AF_NETLINK is required by the udev hotplug monitor.
         assert!(UNIT_FILE.contains("RestrictAddressFamilies=AF_UNIX AF_NETLINK"));
-        // NoNewPrivileges сломал бы sudo-помощник native-режима.
+        // NoNewPrivileges would break the sudo helper of native mode.
         assert!(!UNIT_FILE.contains("NoNewPrivileges=yes"));
     }
 
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn systemd_quote_handles_spaces_percents_and_quotes() {
-        // Аудит этап 4: пробелы резали ExecStart, % начинал specifier.
+        // Audit stage 4: spaces split ExecStart, % started a specifier.
         let q = systemd_quote_path(Path::new("/home/u/Flydigi Linux (Vader 4 Pro)/flystationd"))
             .unwrap();
         assert_eq!(q, "\"/home/u/Flydigi Linux (Vader 4 Pro)/flystationd\"");
@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn atomic_write_replaces_symlink_not_its_target() {
-        // Аудит этап 4: запись unit не должна следовать симлинкам.
+        // Audit stage 4: writing the unit must not follow symlinks.
         #[cfg(unix)]
         {
             let dir =

@@ -1,8 +1,8 @@
-//! Протокол Nintendo Switch Pro Controller (057e:2009) по USB HID.
-//! Чистая логика без I/O: handshake, subcommand, разбор репортов,
-//! калибровка стиков, IMU и HD-rumble. Транспорт hidraw — демон.
-//! Кнопки A/B/X/Y отображаются по позиции, как в SDL: физическая
-//! B (вниз) — Buttons::A, A (вправо) — B, Y (влево) — X, X (вверх) — Y.
+//! Nintendo Switch Pro Controller protocol (057e:2009) over USB HID.
+//! Pure logic with no I/O: handshake, subcommands, report parsing,
+//! stick calibration, IMU, and HD-rumble. The hidraw transport lives in the daemon.
+//! A/B/X/Y buttons are mapped by position, as in SDL: physical
+//! B (down) → Buttons::A, A (right) → B, Y (left) → X, X (up) → Y.
 
 use crate::state::{Buttons, DeviceState, Hat};
 
@@ -41,16 +41,16 @@ pub mod usb_command {
     pub const ENABLE_TIMEOUT: u8 = 0x05;
 }
 
-/// SPI-адреса калибровок стиков (9 байт каждая).
+/// SPI addresses of the stick calibrations (9 bytes each).
 pub const SPI_LEFT_STICK_FACTORY_CAL: u32 = 0x603d;
 pub const SPI_RIGHT_STICK_FACTORY_CAL: u32 = 0x6046;
 pub const SPI_LEFT_STICK_USER_CAL: u32 = 0x8012;
 pub const SPI_RIGHT_STICK_USER_CAL: u32 = 0x801d;
 pub const SPI_IMU_FACTORY_CAL: u32 = 0x6020;
 
-/// USB-инициализация до subcommand: handshake, скорость 3 Мбит/с,
-/// повторный handshake на новой скорости, отключение USB-таймаута.
-/// На каждую команду устройство отвечает репортом 0x81.
+/// USB initialization before subcommands: handshake, 3 Mbit/s baud rate,
+/// repeated handshake at the new rate, disabling the USB timeout.
+/// The device answers each command with a 0x81 report.
 pub fn usb_init_sequence() -> [[u8; 2]; 4] {
     [
         [REPORT_USB_COMMAND, usb_command::HANDSHAKE],
@@ -60,7 +60,7 @@ pub fn usb_init_sequence() -> [[u8; 2]; 4] {
     ]
 }
 
-/// Калибровка одного стика: центр и ход ниже/выше центра по осям.
+/// Calibration of one stick: center and travel below/above center per axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StickCalibration {
     pub center: [u16; 2],
@@ -99,8 +99,8 @@ fn valid_calibration(cal: StickCalibration) -> Option<StickCalibration> {
     }
 }
 
-/// Заводская/пользовательская калибровка левого стика из SPI:
-/// порядок значений — ход выше центра, центр, ход ниже центра.
+/// Factory/user calibration of the left stick from SPI:
+/// value order — travel above center, center, travel below center.
 pub fn parse_left_stick_calibration(data: &[u8]) -> Option<StickCalibration> {
     let v = decode_12bit(data)?;
     valid_calibration(StickCalibration {
@@ -110,7 +110,7 @@ pub fn parse_left_stick_calibration(data: &[u8]) -> Option<StickCalibration> {
     })
 }
 
-/// Калибровка правого стика: порядок — центр, ход ниже, ход выше.
+/// Right stick calibration: order — center, travel below, travel above.
 pub fn parse_right_stick_calibration(data: &[u8]) -> Option<StickCalibration> {
     let v = decode_12bit(data)?;
     valid_calibration(StickCalibration {
@@ -129,8 +129,8 @@ fn normalize_axis(raw: u16, center: u16, below: u16, above: u16) -> i16 {
     (delta.saturating_mul(32767) / i32::from(extent)).clamp(-32768, 32767) as i16
 }
 
-/// Сырой 12-битный стик в i16. Ось Y инвертируется: у Switch вверх —
-/// рост сырого значения, в DeviceState вниз положителен, как в evdev.
+/// Raw 12-bit stick to i16. The Y axis is inverted: on Switch, up means
+/// increasing raw value; in DeviceState down is positive, as in evdev.
 pub fn normalize_stick(raw: (u16, u16), cal: &StickCalibration) -> (i16, i16) {
     let x = normalize_axis(raw.0, cal.center[0], cal.below[0], cal.above[0]);
     let y = normalize_axis(raw.1, cal.center[1], cal.below[1], cal.above[1]);
@@ -146,9 +146,9 @@ fn stick_raw(data: &[u8]) -> (u16, u16) {
     (x, y)
 }
 
-/// Масштаб акселерометра, g на LSB (диапазон +-8 g).
+/// Accelerometer scale, g per LSB (+-8 g range).
 pub const ACCEL_SCALE: f32 = 1.0 / 4096.0;
-/// Масштаб гироскопа, град/с на LSB (диапазон +-2000 град/с).
+/// Gyroscope scale, deg/s per LSB (+-2000 deg/s range).
 pub const GYRO_SCALE: f32 = 2000.0 / 32768.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -164,8 +164,8 @@ fn i16_le(data: &[u8], offset: usize) -> i16 {
     ])
 }
 
-/// Три IMU-сэмпла стандартного репорта 0x30 (байты 13..49):
-/// в каждом accel XYZ и gyro XYZ, i16 little-endian.
+/// The three IMU samples of a standard 0x30 report (bytes 13..49):
+/// each has accel XYZ and gyro XYZ, i16 little-endian.
 pub fn parse_imu_samples(report: &[u8]) -> Option<[ImuSample; 3]> {
     if report.len() < 49 || report[0] != REPORT_STANDARD {
         return None;
@@ -184,14 +184,14 @@ pub fn parse_imu_samples(report: &[u8]) -> Option<[ImuSample; 3]> {
     Some(samples)
 }
 
-/// Перевод IMU Switch в конвенцию DeviceState. Сырые оси репорта:
-/// X — назад, Y — влево, Z — вниз (подтверждено живым тестом
-/// 2026-12-09 на Vader 4 Pro в режиме Switch Pro: pitch уходил в
-/// горизонтальный канал мыши, roll — в вертикальный, yaw не попадал
-/// в мышь). DeviceState: gyro — [pitch, yaw, roll] (pitch вниз +,
-/// yaw вправо +, roll вправо +), accel — [вправо, вперёд, вверх].
-/// Итог: pitch=Y, yaw=-Z, roll=-X; знак yaw уточнён повторным живым
-/// тестом 2026-12-09 — поворот влево/вправо был перепутан.
+/// Converts Switch IMU to the DeviceState convention. Raw report axes:
+/// X — back, Y — left, Z — down (confirmed by a live test on
+/// 2026-12-09 with a Vader 4 Pro in Switch Pro mode: pitch went into the
+/// horizontal mouse channel, roll into the vertical one, yaw did not reach
+/// the mouse). DeviceState: gyro — [pitch, yaw, roll] (pitch down +,
+/// yaw right +, roll right +), accel — [right, forward, up].
+/// Result: pitch=Y, yaw=-Z, roll=-X; the yaw sign was refined by a repeated live
+/// test on 2026-12-09 — left/right turn had been swapped.
 fn remap_imu(sample: ImuSample) -> ([f32; 3], [f32; 3]) {
     let [ax, ay, az] = sample.accel;
     let [gx, gy, gz] = sample.gyro;
@@ -201,13 +201,13 @@ fn remap_imu(sample: ImuSample) -> ([f32; 3], [f32; 3]) {
 fn battery_level(report: &[u8]) -> Option<u8> {
     let level = report.get(2).copied().unwrap_or(0) >> 4;
     if level % 2 == 1 {
-        // Нечётный уровень — зарядка; конвенция DeviceState: 6.
+        // Odd level means charging; DeviceState convention: 6.
         return Some(6);
     }
     Some(((u16::from(level) * 5 + 4) / 8).min(5) as u8)
 }
 
-/// Разбор стандартного репорта 0x30 с калибровкой по умолчанию.
+/// Parse a standard 0x30 report with default calibration.
 pub fn parse_input(report: &[u8]) -> Option<DeviceState> {
     parse_input_calibrated(
         report,
@@ -216,10 +216,10 @@ pub fn parse_input(report: &[u8]) -> Option<DeviceState> {
     )
 }
 
-/// Разбор репорта 0x30: кнопки, крестовина, стики, цифровые
-/// триггеры ZL/ZR, батарея и последний IMU-сэмпл.
-/// Аудит 2026-12-10: репорт короче стандартных 49 байт отклоняется
-/// целиком (раньше принимался с молча занулённым IMU при 12..49).
+/// Parse a 0x30 report: buttons, D-pad, sticks, digital
+/// ZL/ZR triggers, battery, and the latest IMU sample.
+/// Audit 2026-12-10: a report shorter than the standard 49 bytes is rejected
+/// entirely (previously accepted with silently zeroed IMU at 12..49).
 pub fn parse_input_calibrated(
     report: &[u8],
     left_cal: &StickCalibration,
@@ -235,21 +235,21 @@ pub fn parse_input_calibrated(
             buttons |= flag;
         }
     };
-    // Правый блок: Y X B A, R, ZR. Позиционное отображение, см. шапку.
+    // Right block: Y X B A, R, ZR. Positional mapping, see the module header.
     set(right, 0x01, Buttons::X);
     set(right, 0x02, Buttons::Y);
     set(right, 0x04, Buttons::A);
     set(right, 0x08, Buttons::B);
     set(right, 0x40, Buttons::RB);
     set(right, 0x80, Buttons::RT_DIGITAL);
-    // Общий блок: Minus, Plus, нажатия стиков, Home, Capture.
+    // Shared block: Minus, Plus, stick clicks, Home, Capture.
     set(shared, 0x01, Buttons::BACK);
     set(shared, 0x02, Buttons::START);
     set(shared, 0x04, Buttons::RS);
     set(shared, 0x08, Buttons::LS);
     set(shared, 0x10, Buttons::GUIDE);
     set(shared, 0x20, Buttons::CAPTURE);
-    // Левый блок: крестовина, L, ZL.
+    // Left block: D-pad, L, ZL.
     set(left, 0x40, Buttons::LB);
     set(left, 0x80, Buttons::LT_DIGITAL);
     let hat_x = i32::from(left & 0x04 != 0) - i32::from(left & 0x08 != 0);
@@ -268,9 +268,9 @@ pub fn parse_input_calibrated(
     buttons |= hat.buttons();
     let (lx, ly) = normalize_stick(stick_raw(&report[6..9]), left_cal);
     let (rx, ry) = normalize_stick(stick_raw(&report[9..12]), right_cal);
-    // Берём только последний (самый свежий) из трёх сэмплов — как SDL:
-    // усреднение добавило бы фильтрацию/латентность gyro→mouse пути,
-    // а интеграторы углов на 60 Гц получают выборку каждые ~16 мс.
+    // Take only the last (freshest) of the three samples — like SDL:
+    // averaging would add filtering/latency to the gyro→mouse path,
+    // and the 60 Hz angle integrators get a sample every ~16 ms.
     let (accel, gyro) = parse_imu_samples(report)
         .map(|samples| remap_imu(samples[2]))
         .unwrap_or(([0.0; 3], [0.0; 3]));
@@ -298,8 +298,8 @@ pub fn parse_input_calibrated(
     })
 }
 
-/// Ответ на subcommand, репорт 0x21: ACK в байте 13, эхо subcommand
-/// в байте 14, данные ответа с байта 15.
+/// Subcommand reply, report 0x21: ACK in byte 13, subcommand echo
+/// in byte 14, reply data from byte 15.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubcommandReply<'a> {
     pub ack: u8,
@@ -324,7 +324,7 @@ pub fn parse_subcommand_reply(report: &[u8]) -> Option<SubcommandReply<'_>> {
     })
 }
 
-/// Ответ SPI-чтения: адрес u32 LE, длина, затем данные.
+/// SPI read reply: u32 LE address, length, then data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpiReadReply<'a> {
     pub address: u32,
@@ -341,28 +341,28 @@ pub fn parse_spi_read_reply<'a>(reply: &SubcommandReply<'a>) -> Option<SpiReadRe
     Some(SpiReadReply { address, data })
 }
 
-/// Нейтральные HD-rumble данные одной стороны (мотор выключен).
+/// Neutral HD-rumble data for one side (motor off).
 pub const NEUTRAL_RUMBLE_SIDE: [u8; 4] = [0x00, 0x01, 0x40, 0x40];
 
 fn encode_rumble_side(amplitude: u16) -> [u8; 4] {
     if amplitude == 0 {
         return NEUTRAL_RUMBLE_SIDE;
     }
-    // Амплитуда HD-rumble кодируется логарифмически в 0..=63;
-    // частоты оставляем нейтральными. Требует проверки на железе.
+    // HD-rumble amplitude is encoded logarithmically in 0..=63;
+    // frequencies are left neutral. Needs hardware verification.
     let amp = f32::from(amplitude) / 65535.0;
     let encoded = (63.0 + 16.0 * amp.log2()).clamp(1.0, 63.0) as u8;
     [0x00, (encoded << 1) | 0x01, 0x40, 0x40 | encoded]
 }
 
-/// HD-rumble данные обеих сторон из амплитуд левого/правого моторов.
+/// HD-rumble data for both sides from left/right motor amplitudes.
 pub fn rumble_data(left: u16, right: u16) -> [u8; 8] {
     let l = encode_rumble_side(left);
     let r = encode_rumble_side(right);
     [l[0], l[1], l[2], l[3], r[0], r[1], r[2], r[3]]
 }
 
-/// Выходной репорт 0x10: только вибрация.
+/// Output report 0x10: rumble only.
 pub fn rumble_packet(counter: u8, left: u16, right: u16) -> [u8; 10] {
     let data = rumble_data(left, right);
     [
@@ -379,8 +379,8 @@ pub fn rumble_packet(counter: u8, left: u16, right: u16) -> [u8; 10] {
     ]
 }
 
-/// Выходной репорт 0x01: вибрация плюс subcommand с аргументами,
-/// дополненный нулями до 49 байт.
+/// Output report 0x01: rumble plus a subcommand with arguments,
+/// zero-padded to 49 bytes.
 pub fn subcommand_packet(counter: u8, rumble: [u8; 8], subcommand_id: u8, args: &[u8]) -> Vec<u8> {
     let mut packet = vec![0u8; 49];
     packet[0] = REPORT_OUTPUT_SUBCOMMAND;
@@ -400,7 +400,7 @@ pub fn device_info_packet(counter: u8) -> Vec<u8> {
     neutral_subcommand(counter, subcommand::DEVICE_INFO, &[])
 }
 
-/// Режим входных репортов: 0x30 — стандартный полный с IMU.
+/// Input report mode: 0x30 — standard full report with IMU.
 pub fn set_report_mode_packet(counter: u8, mode: u8) -> Vec<u8> {
     neutral_subcommand(counter, subcommand::SET_REPORT_MODE, &[mode])
 }
@@ -413,12 +413,12 @@ pub fn enable_vibration_packet(counter: u8, enabled: bool) -> Vec<u8> {
     neutral_subcommand(counter, subcommand::ENABLE_VIBRATION, &[u8::from(enabled)])
 }
 
-/// Маска светодиодов игрока, младшие 4 бита.
+/// Player LED mask, low 4 bits.
 pub fn set_player_lights_packet(counter: u8, mask: u8) -> Vec<u8> {
     neutral_subcommand(counter, subcommand::SET_PLAYER_LIGHTS, &[mask & 0x0f])
 }
 
-/// Чтение SPI-флеша: адрес u32 LE и длина (не больше 0x1d за раз).
+/// SPI flash read: u32 LE address and length (at most 0x1d at a time).
 pub fn spi_read_packet(counter: u8, address: u32, len: u8) -> Vec<u8> {
     let mut args = [0u8; 5];
     args[0..4].copy_from_slice(&address.to_le_bytes());
@@ -427,8 +427,8 @@ pub fn spi_read_packet(counter: u8, address: u32, len: u8) -> Vec<u8> {
 }
 
 fn pack_stick(x: i16, y: i16) -> [u8; 3] {
-    // Обратная операция к normalize_stick с калибровкой по умолчанию:
-    // центр 2048, ход 1400, сырой Y растёт вверх.
+    // Inverse of normalize_stick with default calibration:
+    // center 2048, travel 1400, raw Y increases upward.
     let raw_x = (2048.0 + f32::from(x) / 32767.0 * 1400.0)
         .round()
         .clamp(0.0, 4095.0) as u16;
@@ -447,7 +447,7 @@ fn button_bytes(state: &DeviceState) -> (u8, u8, u8) {
     let mut right = 0u8;
     let mut shared = 0u8;
     let mut left = 0u8;
-    // Позиционное отображение, обратное parse_input_calibrated.
+    // Positional mapping, the inverse of parse_input_calibrated.
     if b.contains(Buttons::X) {
         right |= 0x01;
     }
@@ -507,21 +507,21 @@ fn button_bytes(state: &DeviceState) -> (u8, u8, u8) {
     (right, shared, left)
 }
 
-/// Стандартный входной репорт 0x30 виртуального Switch Pro из
-/// нормализованного состояния: кнопки по позиции, стики 12 бит,
-/// цифровые ZL/ZR, три IMU-сэмпла. Обратная операция к parse_input.
+/// Standard 0x30 input report of a virtual Switch Pro built from
+/// normalized state: positional buttons, 12-bit sticks,
+/// digital ZL/ZR, three IMU samples. The inverse of parse_input.
 pub fn build_standard_report(state: &DeviceState, timer: u8) -> [u8; 49] {
     let mut report = [0u8; 49];
     report[0] = REPORT_STANDARD;
     report[1] = timer;
-    report[2] = 0x80; // батарея: полный заряд
+    report[2] = 0x80; // battery: full charge
     let (right, shared, left) = button_bytes(state);
     report[3] = right;
     report[4] = shared;
     report[5] = left;
     report[6..9].copy_from_slice(&pack_stick(state.lx, state.ly));
     report[9..12].copy_from_slice(&pack_stick(state.rx, state.ry));
-    // Обратный remap_imu: raw accel = [-fwd, -right, -up],
+    // Inverse remap_imu: raw accel = [-fwd, -right, -up],
     // raw gyro = [-roll, pitch, -yaw].
     let raw_accel = [-state.accel[1], -state.accel[0], -state.accel[2]];
     let raw_gyro = [-state.gyro[2], state.gyro[0], -state.gyro[1]];
@@ -541,8 +541,8 @@ pub fn build_standard_report(state: &DeviceState, timer: u8) -> [u8; 49] {
     report
 }
 
-/// Ответ виртуального пада на subcommand хоста (репорт 0x21):
-/// текущие кнопки/стики, ACK и данные ответа.
+/// Virtual pad's reply to a host subcommand (report 0x21):
+/// current buttons/sticks, ACK, and reply data.
 pub fn build_subcommand_reply(
     state: &DeviceState,
     timer: u8,
@@ -571,8 +571,8 @@ fn decode_rumble_side(side: &[u8]) -> u16 {
     (amp * 65535.0).round().clamp(0.0, 65535.0) as u16
 }
 
-/// Амплитуды левого/правого моторов из выходного репорта хоста
-/// (0x10 — только вибрация, 0x01 — вибрация + subcommand).
+/// Left/right motor amplitudes from a host output report
+/// (0x10 — rumble only, 0x01 — rumble + subcommand).
 pub fn parse_output_rumble(report: &[u8]) -> Option<(u16, u16)> {
     if report.len() < 10
         || (report[0] != REPORT_OUTPUT_RUMBLE && report[0] != REPORT_OUTPUT_SUBCOMMAND)
@@ -593,7 +593,7 @@ mod tests {
         let mut report = [0u8; 49];
         report[0] = REPORT_STANDARD;
         report[2] = 0x80;
-        // Стики в центре 2048: упакованные 12-битные значения.
+        // Sticks centered at 2048: packed 12-bit values.
         report[6..9].copy_from_slice(&[0x00, 0x08, 0x80]);
         report[9..12].copy_from_slice(&[0x00, 0x08, 0x80]);
         report
@@ -640,7 +640,7 @@ mod tests {
             "gyro={:?}",
             parsed.gyro
         );
-        // Выходной репорт хоста: rumble декодируется обратно в амплитуды.
+        // Host output report: rumble is decoded back into amplitudes.
         let out = rumble_packet(0, 30000, 0);
         let (l, r) = parse_output_rumble(&out).expect("rumble parse");
         assert!(l > 10000, "left rumble={l}");
@@ -683,7 +683,7 @@ mod tests {
 
     #[test]
     fn calibration_orders_differ_for_left_and_right() {
-        // Значения 12-бит: 100, 200, 2048, 2048, 300, 400.
+        // 12-bit values: 100, 200, 2048, 2048, 300, 400.
         let data = [100, 0x80, 12, 0, 0x08, 128, 44, 1, 25];
         let left = parse_left_stick_calibration(&data).unwrap();
         assert_eq!(left.above, [100, 200]);
@@ -706,9 +706,9 @@ mod tests {
     #[test]
     fn imu_latest_sample_scales_and_remaps_axes() {
         let mut report = idle_report();
-        // Третий сэмпл с байта 37: accel Y = 4096, gyro X = 4096,
-        // gyro Y = 16384, gyro Z = 8192. Сырые оси X/Y/Z — назад/
-        // влево/вниз; DeviceState gyro — [pitch, yaw, roll].
+        // Third sample starts at byte 37: accel Y = 4096, gyro X = 4096,
+        // gyro Y = 16384, gyro Z = 8192. Raw axes X/Y/Z are back/
+        // left/down; DeviceState gyro is [pitch, yaw, roll].
         report[39..41].copy_from_slice(&4096i16.to_le_bytes());
         report[43..45].copy_from_slice(&4096i16.to_le_bytes());
         report[45..47].copy_from_slice(&16384i16.to_le_bytes());

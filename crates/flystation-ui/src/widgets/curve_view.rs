@@ -1,15 +1,15 @@
-//! Предпросмотр кривой отклика на canvas: график Curve::apply_unsigned
-//! на входе 0.0..=1.0. Для кастомной кривой точки рисуются и
-//! перетаскиваются мышью по вертикали (замечание пользователя
-//! 2026-12-06): концы (0,0) и (1,1) закреплены, interior точки
-//! двигаются вверх/вниз, x фиксирован.
+//! Response curve preview on canvas: plot of Curve::apply_unsigned
+//! over the input 0.0..=1.0. For a custom curve the points are drawn and
+//! can be dragged vertically with the mouse (user feedback
+//! 2026-12-06): the endpoints (0,0) and (1,1) are fixed, interior points
+//! move up/down, x is fixed.
 
 use iced::mouse;
 use iced::widget::canvas::{self, Event, Frame, Geometry, Path};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 use input_engine::analog::Curve;
 
-/// Сообщение редактора кривой: точка i перемещена в значение y.
+/// Curve editor message: point i moved to value y.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CurveEdit {
     PointMoved(usize, f32),
@@ -31,7 +31,7 @@ impl CurveView {
         )
     }
 
-    /// Индекс точки под курсором (только interior, концы закреплены).
+    /// Index of the point under the cursor (interior only, endpoints are fixed).
     fn point_at(&self, bounds: Rectangle, p: Point) -> Option<usize> {
         let Curve::Custom { points } = &self.curve else {
             return None;
@@ -59,7 +59,7 @@ impl CurveView {
 }
 
 impl canvas::Program<CurveEdit> for CurveView {
-    /// Индекс перетаскиваемой точки.
+    /// Index of the point being dragged.
     type State = Option<usize>;
 
     fn update(
@@ -171,7 +171,7 @@ impl canvas::Program<CurveEdit> for CurveView {
                 .with_color(curve_color)
                 .with_width(2.0),
         );
-        // Точки кастомной кривой: draggable interior, закреплённые концы.
+        // Custom curve points: draggable interior, fixed endpoints.
         if let Curve::Custom { points } = &self.curve {
             if self.editable {
                 let n = points.len();

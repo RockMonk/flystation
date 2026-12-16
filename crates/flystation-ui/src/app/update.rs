@@ -3,7 +3,7 @@ use super::*;
 pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
     match message {
         Message::Tick => {
-            // Тосты живут 10 секунд и пропадают сами (крестик — раньше).
+            // Toasts live 10 seconds and disappear on their own (the cross — sooner).
             let now = macro_recorder::now_wall_ms();
             state
                 .toasts
@@ -22,9 +22,9 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 tasks.push(load_app_settings_task());
             }
             state.service_installed = service::is_installed();
-            // Первый запуск приложения: если сервис не отвечает —
-            // поднимаем его сами (один раз за сессию UI). ensure_daemon
-            // сам проверяет IPC, поэтому гонка с первым snapshot безопасна.
+            // First application start: if the service is not responding —
+            // bring it up ourselves (once per UI session). ensure_daemon
+            // checks IPC itself, so a race with the first snapshot is safe.
             if state.status.is_none()
                 && !state.daemon_autostart_done
                 && !state.daemon_starting
@@ -41,9 +41,9 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             let caps = capabilities(state);
             if state.page == Page::Device && !state.device_busy && caps.device_kind == "flydigi-v1"
             {
-                // Ошибка предыдущего чтения — стопор автоповтора: без
-                // этого tick бесконечно перезапускал падающие чтения
-                // (LED-блоб на V2 не отвечает в принципе).
+                // An error from the previous read blocks auto-retry: without
+                // this the tick endlessly restarted failing reads
+                // (the LED blob on V2 does not respond at all).
                 if caps.has_led_config
                     && connected_device_type(state).is_some()
                     && state.led_summary.is_none()
@@ -71,9 +71,9 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             state.layout_key_capture = false;
             state.combo_key_capture = None;
             state.number_edit = None;
-            // Навигация отменяет запись макроса и захват кнопки (аудит
-            // этап 4): mute снимается явно, а не ждёт подразумеваемого
-            // авто-истечения в демоне.
+            // Navigation cancels macro recording and button capture (audit
+            // stage 4): the mute is lifted explicitly rather than waiting for the implicit
+            // auto-expiry in the daemon.
             let mut tasks = vec![cancel_button_capture(state)];
             if state.macro_recording.is_some() {
                 tasks.push(cancel_macro_recording(state));
@@ -153,17 +153,17 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             state.live_in_flight = false;
             match result {
                 Ok(live) => {
-                    // Тестер: пишем строку на каждый кадр записи.
+                    // Tester: write a row on every recording frame.
                     if state.tester_recording {
                         state.tester_samples.push(tester_sample_row(&live));
                     }
-                    // Навигация геймпадом по UI: фронты D-pad/A/B
-                    // (LiveState.buttons — имена ALL_BUTTONS).
+                    // Gamepad navigation of the UI: D-pad/A/B edges
+                    // (LiveState.buttons — ALL_BUTTONS names).
                     let task = gamepad_nav_edges(state, &live);
                     state.prev_nav_buttons = live.buttons.clone();
                     state.live_state = Some(live);
                     state.live_error = None;
-                    // Авто-стоп записи тестера через 10 с с экспортом.
+                    // Auto-stop tester recording after 10 s with export.
                     if state.tester_recording
                         && macro_recorder::now_wall_ms()
                             .saturating_sub(state.tester_started_wall_ms)
@@ -192,8 +192,8 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             state.snapshot_profile_error = snap.profile_error;
             state.device_info = snap.device_info;
             state.snapshot_device_info_error = snap.device_info_error;
-            // Свежий live от LiveTick не затираем пустотой снапшота
-            // (аудит этап 4: SnapshotLoaded раньше мигал live в None).
+            // Do not overwrite fresh live from LiveTick with the snapshot's emptiness
+            // (audit stage 4: SnapshotLoaded previously flickered live to None).
             if snap.live_state.is_some() {
                 state.live_state = snap.live_state;
                 state.live_error = snap.live_error;
@@ -374,8 +374,8 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 }
                 None => return Task::none(),
             };
-            // Кап длительности (аудит этап 4): запись завершается как
-            // усечённая, mute не продлевается бессрочно.
+            // Duration cap (audit stage 4): the recording finishes as
+            // truncated, the mute is not extended indefinitely.
             if expired && !finishing {
                 if let Some(rec) = &mut state.macro_recording {
                     rec.finishing = true;
@@ -387,7 +387,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 return macro_events_task(state, seq, true);
             }
             let mut tasks = vec![macro_events_task(state, seq, false)];
-            // Продление mute каждые 2 с (демон снимает сам через 10 с).
+            // Extend the mute every 2 s (the daemon lifts it itself after 10 s).
             if ticks % 20 == 0 && !finishing {
                 tasks.push(macro_mute_task(&state.backend, true));
             }
@@ -447,7 +447,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 Ok(events) => {
                     let max_seq = events.iter().map(|e| e.seq).max();
                     if !state.combo_button_armed {
-                        // Первый запрос: пропускаем историю буфера, ждём новых.
+                        // First request: skip the buffer history, wait for new events.
                         if let Some(seq) = max_seq {
                             state.combo_button_seq = seq;
                         }
@@ -493,10 +493,10 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             match result {
                 Ok((name, toml)) => match Profile::from_toml(&toml) {
                     Ok(profile) => {
-                        // Dirty-черновик не затираем перезагрузкой (аудит
-                        // этап 4): имя профиля обновляем, правки и undo
-                        // остаются у пользователя; сброс — кнопкой
-                        // «Сбросить» или после сохранения/применения.
+                        // Do not overwrite a dirty draft with a reload (audit
+                        // stage 4): the profile name is updated, edits and undo
+                        // stay with the user; reset — via the
+                        // "Discard" button or after save/apply.
                         if state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false) {
                             state.profile_name = Some(name);
                             push_toast(
@@ -625,17 +625,17 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     state.profile_name = Some(name.clone());
                     state.preview_profile = None;
                     state.preview_stem = None;
-                    // Применённый черновик — новый baseline (аудит этап 4):
-                    // «Сбросить» после Apply больше не откатывает к
-                    // до-применённому состоянию при живом профиле в демоне.
+                    // The applied draft is the new baseline (audit stage 4):
+                    // "Discard" after Apply no longer rolls back to the
+                    // pre-apply state while the profile is live in the daemon.
                     if let Some(draft) = &mut state.draft {
                         draft.mark_saved();
                     }
                     sync_motion_from_draft(state);
                     push_toast(state, format!("профиль применён: {name}"));
-                    // Родной режим на Vader (DInput): демон вернёт
-                    // игровой интерфейс системе автоматически, но уже
-                    // запущенная игра устройство не перечитает.
+                    // Native mode on Vader (DInput): the daemon returns
+                    // the game interface to the system automatically, but an already
+                    // running game will not re-enumerate the device.
                     let native_v1 = state
                         .draft
                         .as_ref()
@@ -659,8 +659,8 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                         draft.mark_saved();
                     }
                     push_toast(state, format!("профиль сохранён в файл: {name}"));
-                    // Новый/дублированный/импортированный профиль сразу
-                    // появляется в списке — без «Обновить список».
+                    // A new/duplicated/imported profile appears
+                    // in the list immediately — without "Refresh list".
                     return profiles_task(state, true);
                 }
                 Err(e) => {
@@ -752,8 +752,8 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     );
                     state.led_summary = None;
                     state.led_error = None;
-                    // V1-модели (V2/V2P): LED-блоба нет, освежаем карточку
-                    // основного конфига, где подсветка и показана.
+                    // V1 models (V2/V2P): no LED blob, refresh the main config
+                    // card where the lighting is shown.
                     if capabilities(state).has_led_blob {
                         led_task(state, false, true)
                     } else {

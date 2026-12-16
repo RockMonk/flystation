@@ -1,20 +1,20 @@
-//! Radial menu (фаза 4b): чистая логика выбора сектора по углу стика.
-//! Сектор 0 — вверх, далее по часовой стрелке. Выбор — пока кнопка-
-//! источник зажата; действие сектора срабатывает при её отпускании.
+//! Radial menu (phase 4b): pure logic for selecting a sector by stick angle.
+//! Sector 0 is up, then clockwise. Selection lasts while the source
+//! button is held; the sector's action fires when it is released.
 //!
-//! Выбор сектора считается по СЫРОМУ правому стику: deadzone, инверсия
-//! и кривые профиля к нему не применяются (аудит 2026-12-13, P3-3 —
-//! осознанное решение: меню должно открываться предсказуемо независимо
-//! от настроек прицеливания). Единственный порог — RADIAL_DEADZONE.
+//! Sector selection is computed from the RAW right stick: the profile's
+//! deadzone, inversion, and curves are not applied to it (audit 2026-12-13,
+//! P3-3 — a deliberate decision: the menu must open predictably regardless
+//! of aiming settings). The only threshold is RADIAL_DEADZONE.
 
-/// Мёртвая зона стика для выбора сектора (по модулю отклонения).
-/// Применяется к сырому стику, независимо от deadzone профиля.
+/// Stick deadzone for sector selection (based on deflection magnitude).
+/// Applied to the raw stick, independent of the profile deadzone.
 pub const RADIAL_DEADZONE: f32 = 0.5;
-/// Длительность импульса действия выбранного сектора, мс.
+/// Duration of the selected sector's action pulse, in ms.
 pub const RADIAL_PULSE_MS: u64 = 80;
 
-/// Снимок открытого меню для оверлея (движок → демон → UI):
-/// имя меню, подписи секторов и выбранный сектор.
+/// Snapshot of the open menu for the overlay (engine → daemon → UI):
+/// menu name, sector labels, and the selected sector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RadialSnapshot {
     pub name: String,
@@ -22,9 +22,9 @@ pub struct RadialSnapshot {
     pub selected: Option<usize>,
 }
 
-/// Индекс сектора для отклонения стика (x, y нормированы к -1..=1,
-/// y вниз положителен, как в evdev). None — стик в мёртвой зоне
-/// или секторов нет.
+/// Sector index for a stick deflection (x, y normalized to -1..=1,
+/// positive y is down, as in evdev). None — the stick is in the deadzone
+/// or there are no sectors.
 pub fn sector_from_stick(x: f32, y: f32, sectors: usize) -> Option<usize> {
     if sectors == 0 {
         return None;
@@ -33,7 +33,7 @@ pub fn sector_from_stick(x: f32, y: f32, sectors: usize) -> Option<usize> {
     if !(RADIAL_DEADZONE..).contains(&mag) {
         return None;
     }
-    // Угол от направления «вверх», по часовой стрелке.
+    // Angle from the "up" direction, clockwise.
     let mut angle = x.atan2(-y);
     if angle < 0.0 {
         angle += std::f32::consts::TAU;

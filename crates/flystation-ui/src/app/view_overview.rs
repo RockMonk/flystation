@@ -1,10 +1,10 @@
 use super::*;
 use iced::widget::column;
 
-/// Hero-карточки устройства (редизайн, экран «Устройство»):
-/// батарея, подключение, прошивка, измеренный polling, latency.
-/// Кнопки «Калибровка»/«Тестер» ведут в реальные секции; обновления
-/// прошивки и сеттера polling в IPC демона нет — честная подпись.
+/// Device hero cards (redesign, "Device" screen):
+/// battery, connection, firmware, measured polling, latency.
+/// The "Calibration"/"Tester" buttons lead to real sections; there is no firmware
+/// update or polling setter in the daemon IPC — an honest caption.
 pub(crate) fn hero_card(
     title: &'static str,
     value: String,
@@ -85,7 +85,7 @@ pub(crate) fn hero_cards(state: &FlyStation) -> Element<'_, Message> {
         "Vader 4 Pro"
     };
     if state.status.is_none() {
-        // Онбординг: демон недоступен / геймпад не подключён.
+        // Onboarding: daemon unavailable / gamepad not connected.
         return container(
             column![
                 text("Подключите геймпад").size(theme::T_HERO),
@@ -163,9 +163,9 @@ pub(crate) fn hero_cards(state: &FlyStation) -> Element<'_, Message> {
     .into()
 }
 
-/// Экран «Устройство»: hero-карточки + живой рендер геймпада.
-/// Информация о профиле и слоях здесь намеренно отсутствует —
-/// она живёт на экране «Профили» и в редакторе маппинга.
+/// "Device" screen: hero cards + live gamepad render.
+/// Profile and layer information is intentionally absent here —
+/// it lives on the "Profiles" screen and in the mapping editor.
 pub(crate) fn overview_view(state: &FlyStation) -> Element<'_, Message> {
     let pressed = state
         .live_state

@@ -1,9 +1,9 @@
-//! Shift-слои, шорткаты (2–4 кнопки), слоты конфигов. Реализация — Фаза 4.
+//! Shift layers, shortcuts (2–4 buttons), config slots. Implementation — Phase 4.
 //!
-//! Чистая логика без I/O. Движок на каждый кадр определяет активный слой,
-//! проверяет шорткаты по фронту одновременного нажатия и переключает слоты
-//! по хоткеям. Базовый слой не может быть выключен; Shift-слой активен
-//! только пока удерживается соответствующая кнопка.
+//! Pure logic without I/O. On every frame the engine determines the active layer,
+//! checks shortcuts on the rising edge of a simultaneous press, and switches slots
+//! via hotkeys. The base layer cannot be turned off; a Shift layer is active
+//! only while the corresponding button is held.
 
 use crate::engine::parse_button;
 use flydigi_proto::Buttons;
@@ -15,9 +15,9 @@ pub const MAX_SLOTS: usize = 4;
 pub const MIN_SHORTCUT_BUTTONS: usize = 2;
 pub const MAX_SHORTCUT_BUTTONS: usize = 4;
 
-/// Стек слоёв: базовый слой плюс не более одного активного Shift-слоя.
-/// Если профиль содержит несколько Shift-кнопок, последняя активированная
-/// имеет приоритет; отпускание неактивного Shift-слоя ничего не меняет.
+/// Layer stack: the base layer plus at most one active Shift layer.
+/// If the profile contains several Shift buttons, the last one activated
+/// takes priority; releasing an inactive Shift layer changes nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayerStack {
     base: String,
@@ -80,8 +80,8 @@ fn validate_button_chord(buttons: &[String]) -> Result<Buttons, String> {
     Ok(mask)
 }
 
-/// Шорткат: одновременное нажатие 2–4 кнопок вызывает именованное действие.
-/// В движке действием может быть, например, переключение слота профиля.
+/// Shortcut: pressing 2–4 buttons simultaneously invokes a named action.
+/// In the engine the action can be, for example, switching the profile slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shortcut {
@@ -95,8 +95,8 @@ impl Shortcut {
         if self.action.trim().is_empty() {
             return Err("пустое действие шортката".into());
         }
-        // Аудит 2026-12-10: `slot:N` вне 1..=4 раньше проходил валидацию
-        // и движок выдавал slot_request=Some(99) в никуда.
+        // Audit 2026-12-10: `slot:N` outside 1..=4 used to pass validation
+        // and the engine emitted slot_request=Some(99) going nowhere.
         if let Some(n) = self.action.strip_prefix("slot:") {
             let slot: usize = n.parse().map_err(|_| {
                 format!("неверный номер слота в действии шортката: {}", self.action)
@@ -124,8 +124,8 @@ struct ResolvedShortcut {
     len: usize,
 }
 
-/// Детектор шорткатов: срабатывает один раз, когда вся комбинация впервые
-/// оказывается нажатой. При перекрытии побеждает самая длинная комбинация.
+/// Shortcut detector: fires once when the whole combination is first
+/// found pressed. On overlap the longest combination wins.
 #[derive(Debug, Clone)]
 pub struct ShortcutDetector {
     shortcuts: Vec<ResolvedShortcut>,
@@ -163,18 +163,18 @@ impl ShortcutDetector {
         self.prev = Buttons::empty();
     }
 
-    /// Посеять детектор текущим физическим состоянием: уже зажатая хорда
-    /// не сработает повторно (смена профиля при удержанных кнопках).
+    /// Seed the detector with the current physical state: an already-held chord
+    /// will not fire again (profile switch while buttons are held).
     pub fn seed(&mut self, pressed: Buttons) {
         self.prev = pressed;
     }
 }
 
-/// Хоткей одного из четырёх слотов профилей.
+/// Hotkey for one of the four profile slots.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SlotHotkey {
-    /// Номер слота: 1..=4.
+    /// Slot number: 1..=4.
     pub slot: usize,
     pub buttons: Vec<String>,
 }
@@ -201,7 +201,7 @@ struct ResolvedSlotHotkey {
     len: usize,
 }
 
-/// Детектор хоткеев слотов: возвращает номер слота по фронту комбинации.
+/// Slot hotkey detector: returns the slot number on the combination's rising edge.
 #[derive(Debug, Clone)]
 pub struct SlotHotkeyDetector {
     hotkeys: Vec<ResolvedSlotHotkey>,
@@ -243,7 +243,7 @@ impl SlotHotkeyDetector {
         self.prev = Buttons::empty();
     }
 
-    /// Посеять детектор текущим физическим состоянием (см. ShortcutDetector::seed).
+    /// Seed the detector with the current physical state (see ShortcutDetector::seed).
     pub fn seed(&mut self, pressed: Buttons) {
         self.prev = pressed;
     }
@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn shortcut_validation_rejects_bad_slot_actions() {
-        // Аудит 2026-12-10: slot:99 / slot:abc раньше проходили.
+        // Audit 2026-12-10: slot:99 / slot:abc used to pass.
         for bad in ["slot:0", "slot:5", "slot:99", "slot:abc", "slot:"] {
             assert!(
                 shortcut(&["LB", "RB"], bad).validate().is_err(),
@@ -326,8 +326,8 @@ mod tests {
 
     #[test]
     fn seeded_detectors_do_not_fire_on_held_chord() {
-        // Аудит 2026-12-10: смена профиля при удержанной хорде повторно
-        // срабатывала шорткат/конечно слот каждый кадр.
+        // Audit 2026-12-10: switching profiles while a chord was held made the
+        // shortcut/slot fire again every frame.
         let mut d = ShortcutDetector::new(vec![shortcut(&["LB", "RB"], "slot:2")]).unwrap();
         d.seed(Buttons::LB | Buttons::RB);
         assert_eq!(d.update(Buttons::LB | Buttons::RB), None);

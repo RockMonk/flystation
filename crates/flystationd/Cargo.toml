@@ -19,8 +19,8 @@ tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 vdev.workspace = true
 
-# libc нужен только Linux-части (ipc peercred, evdev-обвязка в platform);
-# на Windows демон честно завершается ошибкой в main (этап 6 аудита).
+# libc is needed only by the Linux part (ipc peercred, evdev wrapper in platform);
+# on Windows the daemon exits with an error in main (audit stage 6).
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 

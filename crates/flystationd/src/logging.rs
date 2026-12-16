@@ -1,16 +1,16 @@
-//! Инициализация логирования: stderr + ротация файлов + EnvFilter по модулям.
+//! Logging initialization: stderr + file rotation + per-module EnvFilter.
 //!
-//! Управление: `RUST_LOG` (напр. `flydigi_proto=trace,input_engine=debug`).
+//! Controlled via `RUST_LOG` (e.g. `flydigi_proto=trace,input_engine=debug`).
 
 use std::path::PathBuf;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
-/// Сколько дневных лог-файлов хранить (аудит 2026-12-13, P2-4):
-/// раньше ротация была без retention и логи росли бесконечно.
+/// How many daily log files to keep (audit 2026-12-13, P2-4):
+/// rotation previously had no retention and logs grew without bound.
 const LOG_FILES_KEEP: usize = 14;
 
-/// Возвращает guard, который нужно держать живым до конца программы.
+/// Returns a guard that must be kept alive until the program exits.
 pub fn init() -> anyhow::Result<WorkerGuard> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
@@ -42,9 +42,9 @@ fn log_dir() -> PathBuf {
         .join("logs")
 }
 
-/// Удалить старые дневные логи, оставив keep новейших. Суффикс имени —
-/// ISO-дата (flystation.log.2026-12-13), лексикографический порядок
-/// совпадает с хронологическим. Чужие файлы не трогаются.
+/// Delete old daily logs, keeping the `keep` newest. The name suffix is
+/// an ISO date (flystation.log.2026-12-13); lexicographic order
+/// matches chronological order. Foreign files are left untouched.
 fn prune_old_logs(dir: &std::path::Path, keep: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -91,7 +91,7 @@ mod tests {
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(left.len(), 15); // 14 логов + чужой файл
+        assert_eq!(left.len(), 15); // 14 logs + one foreign file
         assert!(left.contains(&"other.txt".to_string()));
         assert!(left.contains(&"flystation.log.2026-11-20".to_string()));
         assert!(!left.contains(&"flystation.log.2026-11-06".to_string()));

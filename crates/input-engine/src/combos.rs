@@ -1,20 +1,20 @@
-//! Комбо/макросы: press/release/pause/rumble/break, циклы. Реализация — Фаза 4.
+//! Combos/macros: press/release/pause/rumble/break, loops. Implementation — Phase 4.
 //!
-//! Чистый плеер без I/O: движок запускает комбо по нажатию кнопки,
-//! на каждый кадр вызывает `update(now_ms)` и применяет вернувшиеся
-//! события к виртуальным паду, клавиатуре, мыши и вибрации.
-//! Время передаётся явно — тесты детерминированы на VirtualClock.
+//! A pure player without I/O: the engine starts a combo on a button press,
+//! calls `update(now_ms)` on every frame, and applies the returned
+//! events to the virtual pad, keyboard, mouse, and rumble.
+//! Time is passed explicitly — tests are deterministic on VirtualClock.
 
 use serde::{Deserialize, Serialize};
 
-/// Единые лимиты комбо (P1): `Combo::validate`, UI и запись макросов
-/// берут их отсюда, а не из разрозненных литералов. Это максимумы
-/// валидации: повторы — до 1000, пауза — до 60000 мс; слайдеры в UI
-/// уже ограничены 100 и 10000 мс, ручной ввод — этими максимумами.
+/// Unified combo limits (P1): `Combo::validate`, the UI, and macro recording
+/// take them from here rather than from scattered literals. These are the
+/// validation maxima: repeats — up to 1000, pause — up to 60000 ms; the UI
+/// sliders are already capped at 100 and 10000 ms, manual input — at these maxima.
 pub const MAX_COMBO_REPEAT: u32 = 1000;
 pub const MAX_COMBO_PAUSE_MS: u64 = 60_000;
 
-/// Сторона аналогового входа/выхода (стик или триггер).
+/// Side of an analog input/output (stick or trigger).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
@@ -52,13 +52,13 @@ pub enum ComboStep {
     ReleaseMouse {
         button: String,
     },
-    /// Абсолютное положение виртуального стика (запись движения).
+    /// Absolute position of the virtual stick (motion recording).
     Stick {
         side: Side,
         x: i16,
         y: i16,
     },
-    /// Абсолютное значение виртуального триггера (0..255).
+    /// Absolute value of the virtual trigger (0..255).
     Trigger {
         side: Side,
         value: u8,
@@ -125,7 +125,7 @@ fn default_repeat() -> u32 {
 pub struct Combo {
     pub name: String,
     pub steps: Vec<ComboStep>,
-    /// Сколько раз пройти шаги: 1 — один раз, 0 — бесконечно (до Break/стоп).
+    /// How many times to run the steps: 1 — once, 0 — infinitely (until Break/stop).
     #[serde(default = "default_repeat")]
     pub repeat: u32,
 }
@@ -168,7 +168,7 @@ impl Combo {
                         return Err("rumble в комбо не дольше 10000 мс".into());
                     }
                 }
-                // Аналоговые шаги: диапазоны заданы типами (i16/u8).
+                // Analog steps: ranges are enforced by the types (i16/u8).
                 ComboStep::Stick { .. } | ComboStep::Trigger { .. } => {}
                 ComboStep::Break => {}
             }
@@ -217,12 +217,12 @@ impl ComboPlayer {
         self.wait_until = None;
     }
 
-    /// Обработать кадр: вернуть все события, чей момент наступил.
-    /// Pause и Rumble с длительностью приостанавливают следующие шаги.
-    /// За один вызов выполняется максимум один проход шагов: повтор
-    /// (`repeat = 0` — бесконечно) продолжается на следующих кадрах,
-    /// а не внутри одного вызова — иначе комбо из одних мгновенных
-    /// шагов с `repeat = 0` никогда не возвращает управление (P0).
+    /// Process a frame: return all events whose time has come.
+    /// Pause and Rumble with a duration suspend the following steps.
+    /// At most one pass through the steps is executed per call: repetition
+    /// (`repeat = 0` — infinite) continues on subsequent frames,
+    /// not within a single call — otherwise a combo of only instantaneous
+    /// steps with `repeat = 0` would never return control (P0).
     pub fn update(&mut self, now_ms: u64) -> Vec<ComboEvent> {
         let mut events = Vec::new();
         if !self.running {
@@ -245,7 +245,7 @@ impl ComboPlayer {
                     self.running = false;
                     break;
                 }
-                // Проход завершён: следующий проход — на следующем кадре.
+                // Pass complete: the next pass happens on the next frame.
                 self.index = 0;
                 break;
             }
@@ -366,7 +366,7 @@ mod tests {
         assert!(!p.is_running());
         let mut p = ComboPlayer::new(combo(vec![ComboStep::PressButton { code: "A".into() }], 2));
         p.start(clock.now_ms());
-        // Один проход шагов за вызов: второй проход — на следующем кадре.
+        // One pass through the steps per call: the second pass happens on the next frame.
         assert_eq!(p.update(clock.now_ms()).len(), 1);
         assert!(p.is_running());
         assert_eq!(p.update(clock.now_ms()).len(), 1);
@@ -375,8 +375,8 @@ mod tests {
 
     #[test]
     fn infinite_repeat_of_instant_steps_is_bounded_per_update() {
-        // P0: комбо из одних мгновенных шагов с repeat = 0 раньше
-        // крутило while внутри одного update и никогда не возвращалось.
+        // P0: a combo of only instantaneous steps with repeat = 0 used to
+        // spin the while loop inside a single update and never return.
         let clock = VirtualClock::new();
         let mut p = ComboPlayer::new(combo(vec![ComboStep::PressButton { code: "A".into() }], 0));
         p.start(clock.now_ms());

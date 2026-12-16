@@ -50,7 +50,7 @@ fn first_tick_autostarts_daemon_only_once() {
     assert!(state.daemon_starting);
     let _ = update(&mut state, Message::DaemonStarted(Ok(false)));
     assert!(!state.daemon_starting);
-    // Демон так и не ответил, но повторного автозапуска нет.
+    // The daemon never responded, but there is no repeated autostart.
     let _ = update(&mut state, Message::Tick);
     assert!(!state.daemon_starting);
 }
@@ -129,7 +129,7 @@ fn recording_state() -> FlyStation {
         ..Default::default()
     };
     let _ = update(&mut state, Message::Combos(CombosMessage::StartRecording));
-    // Старт в прошлом — события тестов проходят фильтр по времени.
+    // Start in the past — test events pass the time filter.
     if let Some(rec) = &mut state.macro_recording {
         rec.start_wall_ms = 1000;
     }
@@ -264,7 +264,7 @@ fn combo_button_capture_writes_step_code() {
         ..Default::default()
     };
     let _ = update(&mut state, Message::Combos(CombosMessage::AddCombo));
-    // Шаг PressButton добавляется в конец (индекс 3).
+    // The PressButton step is appended at the end (index 3).
     let _ = update(
         &mut state,
         Message::Combos(CombosMessage::AddStep(
@@ -272,7 +272,7 @@ fn combo_button_capture_writes_step_code() {
             combos::StepKindChoice::PressButton,
         )),
     );
-    // Первый запрос (since 0) только продвигает seq за историю буфера.
+    // The first request (since 0) only advances seq past the buffer history.
     let _ = update(
         &mut state,
         Message::Combos(CombosMessage::CaptureButton(0, 3)),
@@ -294,7 +294,7 @@ fn combo_button_capture_writes_step_code() {
     );
     assert!(state.combo_button_armed);
     assert_eq!(state.combo_button_seq, 5);
-    // Новое нажатие после armed записывает кнопку в шаг.
+    // A new press after armed writes the button into the step.
     let _ = update(
         &mut state,
         Message::ComboButtonEventsLoaded(
@@ -330,7 +330,7 @@ fn chord_editor_adds_changes_and_deletes_targets() {
         &mut state,
         Message::Layout(LayoutMessage::SetActionKind(ActionKindChoice::Chord)),
     );
-    // По умолчанию две цели (Ctrl+C).
+    // Two targets by default (Ctrl+C).
     fn targets(state: &FlyStation) -> Vec<String> {
         match &state.draft.as_ref().unwrap().current().layers[0].map["M1"] {
             Action::Chord { targets } => targets.clone(),
@@ -381,7 +381,7 @@ fn activator_bindings_add_edit_guard_and_delete() {
             .activator_bindings
             .clone()
     };
-    // Добавление: первый свободный вид — Single, действие по умолчанию KEY_A.
+    // Adding: the first free kind is Single, default action KEY_A.
     let _ = update(
         &mut state,
         Message::Layout(LayoutMessage::AddActivatorBinding),
@@ -394,7 +394,7 @@ fn activator_bindings_add_edit_guard_and_delete() {
             code: "KEY_A".into()
         }
     );
-    // Действие привязки: Button B + Turbo-частота через смену типа.
+    // Binding action: Button B + Turbo rate via kind change.
     let _ = update(
         &mut state,
         Message::Layout(LayoutMessage::BindingActionKind(
@@ -423,14 +423,14 @@ fn activator_bindings_add_edit_guard_and_delete() {
     );
     assert_eq!(bindings(&state)[0].kind, ActivatorKind::Double);
     assert_eq!(bindings(&state)[0].window_ms, 400);
-    // Вторая привязка получит следующий свободный вид (Single).
+    // The second binding gets the next free kind (Single).
     let _ = update(
         &mut state,
         Message::Layout(LayoutMessage::AddActivatorBinding),
     );
     assert_eq!(bindings(&state).len(), 2);
     assert_eq!(bindings(&state)[1].kind, ActivatorKind::Single);
-    // Дубль вида запрещён: попытка вернуть вторую в Double — тост, без изменений.
+    // Duplicate kinds are forbidden: trying to switch the second back to Double — a toast, no changes.
     let toasts_before = state.toasts.len();
     let _ = update(
         &mut state,
@@ -441,14 +441,14 @@ fn activator_bindings_add_edit_guard_and_delete() {
     );
     assert_eq!(bindings(&state)[1].kind, ActivatorKind::Single);
     assert!(state.toasts.len() > toasts_before);
-    // Legacy-активатор основного действия тоже не даст занять Double.
+    // The legacy activator of the main action also will not let Double be taken.
     let _ = update(
         &mut state,
         Message::Layout(LayoutMessage::ActivatorKind(ActivatorKind::Double)),
     );
     assert!(state.toasts.iter().any(|t| t.text.contains("уже назначен")));
     assert!(state.draft.as_ref().unwrap().current().validate().is_ok());
-    // Удаление привязки.
+    // Deleting the binding.
     let _ = update(
         &mut state,
         Message::Layout(LayoutMessage::DeleteActivatorBinding(0)),
@@ -486,7 +486,7 @@ fn curve_preset_and_point_drag_edit_draft() {
         }
     }
     assert_eq!(points(&state).len(), 7);
-    // Перетаскивание interior точки меняет y, концы закреплены.
+    // Dragging an interior point changes y, the endpoints are fixed.
     let _ = update(
         &mut state,
         Message::Analog(AnalogMessage::CustomPointChanged(3, 0.8)),
@@ -508,7 +508,7 @@ fn inspector_rumble_overlay_binds_pattern_and_mode() {
         layout_selected: Some("RB".into()),
         ..Default::default()
     };
-    // Назначение паттерна поверх маппинга (режим по умолчанию while_held).
+    // Assigning a pattern on top of the mapping (default mode while_held).
     let _ = update(
         &mut state,
         Message::Layout(LayoutMessage::SetRumblePattern(Some("recoil".into()))),
@@ -519,7 +519,7 @@ fn inspector_rumble_overlay_binds_pattern_and_mode() {
         assert_eq!(b.pattern, "recoil");
         assert_eq!(b.mode, RumbleMode::WhileHeld);
     }
-    // Переключение режима.
+    // Switching the mode.
     let _ = update(
         &mut state,
         Message::Layout(LayoutMessage::SetRumbleMode(RumbleMode::Toggle)),
@@ -532,7 +532,7 @@ fn inspector_rumble_overlay_binds_pattern_and_mode() {
             .mode,
         RumbleMode::Toggle
     );
-    // Убрать вибрацию.
+    // Remove the rumble.
     let _ = update(
         &mut state,
         Message::Layout(LayoutMessage::SetRumblePattern(None)),
@@ -554,7 +554,7 @@ fn draft_with_library_rumble_ref_validates_after_resolve() {
         &mut state,
         Message::Layout(LayoutMessage::SetRumblePattern(Some("recoil".into()))),
     );
-    // Черновик хранит ссылку по имени; без библиотеки validate отклоняет.
+    // The draft stores the reference by name; without the library validate rejects it.
     assert!(state.draft.as_ref().unwrap().current().validate().is_err());
     state.rumble_lib = vec![RumblePattern {
         name: "recoil".into(),
@@ -567,7 +567,7 @@ fn draft_with_library_rumble_ref_validates_after_resolve() {
         }],
         looped: true,
     }];
-    // Разрешение ссылки на библиотеку делает черновик валидным (путь применения).
+    // Resolving the reference against the library makes the draft valid (the apply path).
     let resolved = resolved_profile(&state, state.draft.as_ref().unwrap().current());
     assert!(resolved.validate().is_ok());
     assert_eq!(resolved.rumble_patterns.len(), 1);
@@ -577,7 +577,7 @@ fn draft_with_library_rumble_ref_validates_after_resolve() {
 fn rumble_patterns_editor_mutates_and_clamps() {
     use input_engine::rumble::{RumblePattern, RumbleStep};
     let mut state = FlyStation::default();
-    // Add создаёт редактируемый паттерн с одним шагом вибрации.
+    // Add creates an editable pattern with a single rumble step.
     let _ = update(
         &mut state,
         Message::RumblePatterns(RumblePatternsMessage::Add),
@@ -588,7 +588,7 @@ fn rumble_patterns_editor_mutates_and_clamps() {
         Message::RumblePatterns(RumblePatternsMessage::AddPauseStep),
     );
     assert_eq!(state.rumble_edit.as_ref().unwrap().steps.len(), 2);
-    // Сила: оба мотора одинаково, кламп 255.
+    // Strength: both motors equally, clamped to 255.
     let _ = update(
         &mut state,
         Message::RumblePatterns(RumblePatternsMessage::StrengthChanged(0, 300.0)),
@@ -600,7 +600,7 @@ fn rumble_patterns_editor_mutates_and_clamps() {
         }
         _ => panic!("ожидался шаг вибрации"),
     }
-    // Длительность клампится 10000.
+    // Duration is clamped to 10000.
     let _ = update(
         &mut state,
         Message::RumblePatterns(RumblePatternsMessage::DurationChanged(0, 50000.0)),
@@ -628,7 +628,7 @@ fn rumble_patterns_editor_mutates_and_clamps() {
         Message::RumblePatterns(RumblePatternsMessage::DeleteStep(0)),
     );
     assert_eq!(state.rumble_edit.as_ref().unwrap().steps.len(), 1);
-    // Select копирует паттерн из библиотеки.
+    // Select copies the pattern from the library.
     state.rumble_lib = vec![RumblePattern {
         name: "lib".into(),
         steps: vec![RumbleStep::Pause { ms: 5 }],
@@ -640,7 +640,7 @@ fn rumble_patterns_editor_mutates_and_clamps() {
     );
     assert_eq!(state.rumble_sel, Some(0));
     assert_eq!(state.rumble_edit.as_ref().unwrap().name, "lib");
-    // ToggleAdvanced переключает per-motor режим.
+    // ToggleAdvanced switches the per-motor mode.
     let adv = state.rumble_advanced;
     let _ = update(
         &mut state,
@@ -661,7 +661,7 @@ fn rumble_patterns_number_edit_clamps() {
         &mut state,
         Message::RumblePatterns(RumblePatternsMessage::AddPauseStep),
     );
-    // Сила: ручной ввод клампится 255.
+    // Strength: manual entry is clamped to 255.
     let _ = update(
         &mut state,
         Message::RumblePatterns(RumblePatternsMessage::NumberEditStarted(
@@ -680,7 +680,7 @@ fn rumble_patterns_number_edit_clamps() {
         RumbleStep::Rumble { left, .. } => assert_eq!(*left, 255),
         _ => panic!(),
     }
-    // Пауза: ручной ввод клампится 60000 (шаг 1).
+    // Pause: manual entry is clamped to 60000 (step 1).
     let _ = update(
         &mut state,
         Message::RumblePatterns(RumblePatternsMessage::NumberEditStarted(
@@ -709,7 +709,7 @@ fn number_edit_applies_and_clamps_to_engine_limits() {
         ..Default::default()
     };
     let _ = update(&mut state, Message::Combos(CombosMessage::AddCombo));
-    // Повторы: слайдер до 100, ручной ввод до 1000 (лимит движка).
+    // Repeat: slider up to 100, manual entry up to 1000 (engine limit).
     let _ = update(
         &mut state,
         Message::Combos(CombosMessage::NumberEditStarted(NumberTarget::ComboRepeat(
@@ -727,7 +727,7 @@ fn number_edit_applies_and_clamps_to_engine_limits() {
         state.draft.as_ref().unwrap().current().combos[0].repeat,
         1000
     );
-    // Пауза: слайдер до 10000, ручной ввод до 60000.
+    // Pause: slider up to 10000, manual entry up to 60000.
     let _ = update(
         &mut state,
         Message::Combos(CombosMessage::NumberEditStarted(NumberTarget::ComboStep(
@@ -743,7 +743,7 @@ fn number_edit_applies_and_clamps_to_engine_limits() {
         ComboStep::Pause { ms } => assert_eq!(*ms, 60_000),
         other => panic!("ожидалась пауза, получен {other:?}"),
     }
-    // Нечисло → тост, значение не меняется.
+    // Not a number → toast, the value does not change.
     let _ = update(
         &mut state,
         Message::Combos(CombosMessage::NumberEditStarted(NumberTarget::ComboRepeat(
@@ -818,15 +818,15 @@ fn navigate_profiles_clears_profiles_error() {
 
 #[test]
 fn device_and_profiles_are_separate_tabs_with_single_highlight() {
-    // Регрессия редизайна: «Устройство» и «Профили» раньше делили
-    // один Page::Overview, и подсветка зависела от nav_focus —
-    // одна вкладка оставалась подсвеченной при выборе другой.
+    // Redesign regression: "Device" and "Profiles" used to share
+    // a single Page::Overview, and highlighting depended on nav_focus —
+    // one tab stayed highlighted when the other was selected.
     let mut state = FlyStation::default();
     let _ = update(&mut state, Message::ActivateSection(NavSection::Profiles));
     assert_eq!(state.page, Page::Profiles);
     assert!(section_is_active(&state, NavSection::Profiles));
     assert!(!section_is_active(&state, NavSection::Device));
-    // Фокус-кольцо следует за кликом мышью.
+    // The focus ring follows the mouse click.
     let sections = nav_sections(&state);
     assert_eq!(
         sections[state.nav_focus],
@@ -862,10 +862,10 @@ fn toasts_expire_after_ttl_and_dismiss_by_cross() {
     let mut state = FlyStation::default();
     push_toast(&mut state, "профиль применён: test".into());
     assert_eq!(state.toasts.len(), 1);
-    // Крестик закрывает сразу.
+    // The cross closes immediately.
     let _ = update(&mut state, Message::DismissToast(0));
     assert!(state.toasts.is_empty());
-    // Автопропадание через 10 секунд, свежие остаются.
+    // Auto-dismiss after 10 seconds, fresh ones remain.
     push_toast(&mut state, "старый тост".into());
     state.toasts[0].born_ms = macro_recorder::now_wall_ms().saturating_sub(TOAST_TTL_MS + 1);
     push_toast(&mut state, "свежий тост".into());
@@ -924,7 +924,7 @@ fn zone_mapping_editor_builds_engine_strings() {
             .mappings,
         vec!["mouse:BTN_WHEEL_UP".to_string()]
     );
-    // Лимит 3 маппинга на зону.
+    // Limit of 3 mappings per zone.
     let _ = update(
         &mut state,
         Message::Analog(AnalogMessage::AddZoneMapping(0)),
@@ -1004,7 +1004,7 @@ fn stick_to_mouse_is_per_stick_in_analog_editor() {
     assert!(!draft.stick_to_mouse.right.enabled);
     assert_eq!(draft.stick_to_mouse.right.sensitivity_x, 1000.0);
     assert_eq!(draft.stick_to_mouse.right.sensitivity_y, 3000.0);
-    // Триггер stick→мышь не трогает.
+    // Triggers do not touch stick→mouse.
     let _ = update(
         &mut state,
         Message::Analog(AnalogMessage::SelectControl(AnalogControl::LeftTrigger)),
@@ -1082,7 +1082,7 @@ fn zone_mapping_editor_all_button_modes() {
         Message::Analog(AnalogMessage::AddZoneMapping(0)),
     );
     assert_eq!(mappings(&state), vec!["key:KEY_A".to_string()]);
-    // Turbo: цель сохраняется при смене режима, подтип и частота правятся.
+    // Turbo: the target is preserved on mode change, subtype and rate are editable.
     let _ = update(
         &mut state,
         Message::Analog(AnalogMessage::ZoneMappingKindChanged(
@@ -1119,7 +1119,7 @@ fn zone_mapping_editor_all_button_modes() {
         Message::Analog(AnalogMessage::ZoneTurboRateChanged(0, 0, 20.0)),
     );
     assert_eq!(mappings(&state), vec!["turbo:20:button:B".to_string()]);
-    // Toggle сохраняет внутреннюю цель Turbo.
+    // Toggle preserves Turbo's inner target.
     let _ = update(
         &mut state,
         Message::Analog(AnalogMessage::ZoneMappingKindChanged(
@@ -1129,7 +1129,7 @@ fn zone_mapping_editor_all_button_modes() {
         )),
     );
     assert_eq!(mappings(&state), vec!["toggle:button:B".to_string()]);
-    // Комбо: дефолтная пара, правка/добавление/удаление целей.
+    // Chord: default pair, editing/adding/deleting targets.
     let _ = update(
         &mut state,
         Message::Analog(AnalogMessage::ZoneMappingKindChanged(
@@ -1167,7 +1167,7 @@ fn zone_mapping_editor_all_button_modes() {
         mappings(&state),
         vec!["chord:key:KEY_V+key:KEY_A".to_string()]
     );
-    // Именованные действия: первый существующий макрос/слой/меню.
+    // Named actions: the first existing macro/layer/menu.
     let _ = update(
         &mut state,
         Message::Analog(AnalogMessage::ZoneMappingKindChanged(
@@ -1210,7 +1210,7 @@ fn zone_mapping_editor_all_button_modes() {
         state.draft.as_ref().unwrap().current().validate()
     );
 
-    // Без макросов в профиле режим «Макрос» не выбирается (тост).
+    // Without macros in the profile the "Macro" mode cannot be selected (toast).
     let mut p2 = Profile::default();
     p2.analog
         .left_stick
@@ -1257,7 +1257,7 @@ fn number_edit_routes_to_analog_device_and_motion() {
         motion: Some(MotionSettings::from(&Profile::default())),
         ..Default::default()
     };
-    // Deadzone аналога: запятая как разделитель тоже принимается.
+    // Analog deadzone: a comma as the separator is also accepted.
     let _ = update(
         &mut state,
         Message::Analog(AnalogMessage::NumberEditStarted(NumberTarget::Deadzone(
@@ -1282,7 +1282,7 @@ fn number_edit_routes_to_analog_device_and_motion() {
             .abs()
             < 1e-6
     );
-    // Яркость LED: кламп 0..100.
+    // LED brightness: clamped to 0..100.
     let _ = update(
         &mut state,
         Message::Device(DeviceMessage::NumberEditStarted(
@@ -1295,7 +1295,7 @@ fn number_edit_routes_to_analog_device_and_motion() {
     );
     let _ = update(&mut state, Message::Device(DeviceMessage::NumberSubmitted));
     assert_eq!(state.led_brightness, 100.0);
-    // Чувствительность gyro: ручной ввод до 100 (лимит движка).
+    // Gyro sensitivity: manual entry up to 100 (engine limit).
     let _ = update(
         &mut state,
         Message::Motion(MotionMessage::NumberEditStarted(NumberTarget::GyroSensX)),
@@ -1340,8 +1340,8 @@ fn number_edit_turbo_rate_clamps_to_engine_limit() {
 
 #[test]
 fn service_op_done_preserves_dirty_draft() {
-    // Аудит этап 4 (п.25): сервисная операция не должна молча терять
-    // несохранённые правки черновика перезагрузкой профиля.
+    // Audit stage 4 (item 25): a service operation must not silently lose
+    // unsaved draft edits by reloading the profile.
     let mut state = FlyStation {
         draft: Some(ProfileDraft::new(Profile::default())),
         service_busy: true,
@@ -1372,7 +1372,7 @@ fn service_op_done_preserves_dirty_draft() {
 
 #[test]
 fn profile_loaded_never_overwrites_dirty_draft() {
-    // Даже прямой ответ загрузки профиля не затирает dirty-черновик.
+    // Even a direct profile load response does not overwrite a dirty draft.
     let mut state = FlyStation {
         draft: Some(ProfileDraft::new(Profile::default())),
         ..Default::default()
@@ -1385,7 +1385,7 @@ fn profile_loaded_never_overwrites_dirty_draft() {
     let mut other = Profile::default();
     other.gyro.sensitivity_x = 3.0;
     let toml = other.to_toml().unwrap();
-    // seq 0 == текущий profile_seq свежего состояния.
+    // seq 0 == the current profile_seq of a fresh state.
     let _ = update(
         &mut state,
         Message::ProfileLoaded(0, Ok(("other".into(), toml))),
@@ -1397,8 +1397,8 @@ fn profile_loaded_never_overwrites_dirty_draft() {
 
 #[test]
 fn profile_applied_marks_draft_saved() {
-    // Аудит этап 4 (п.25): после Apply черновик чист, Revert не откатит
-    // к baseline до применения при живом профиле в демоне.
+    // Audit stage 4 (item 25): after Apply the draft is clean, Revert will not roll back
+    // to the pre-apply baseline while the profile is live in the daemon.
     let mut state = FlyStation {
         draft: Some(ProfileDraft::new(Profile::default())),
         ..Default::default()
@@ -1437,8 +1437,8 @@ fn sample_live() -> LiveState {
 
 #[test]
 fn snapshot_does_not_clobber_fresh_live_with_none() {
-    // Аудит этап 4 (п.27): пустой live в снапшоте не затирает свежий
-    // live от LiveTick (мерцание), а устаревший seq игнорируется.
+    // Audit stage 4 (item 27): an empty live in the snapshot does not overwrite fresh
+    // live from LiveTick (flicker), and a stale seq is ignored.
     let mut state = FlyStation {
         live_state: Some(sample_live()),
         ..Default::default()
@@ -1457,7 +1457,7 @@ fn snapshot_does_not_clobber_fresh_live_with_none() {
         vec!["A".to_string()]
     );
 
-    // Устаревший ответ (seq ниже текущего) не применяется вообще.
+    // A stale response (seq below the current one) is not applied at all.
     state.snapshot_seq = 5;
     let stale = DaemonSnapshot {
         error: Some("сервис недоступен".into()),
@@ -1470,7 +1470,7 @@ fn snapshot_does_not_clobber_fresh_live_with_none() {
 
 #[test]
 fn navigate_cancels_macro_recording() {
-    // Аудит этап 4 (п.27): навигация отменяет запись макроса.
+    // Audit stage 4 (item 27): navigation cancels macro recording.
     let mut state = recording_state();
     assert!(state.macro_recording.is_some());
     let _ = update(&mut state, Message::Navigate(Page::Settings));
@@ -1480,7 +1480,7 @@ fn navigate_cancels_macro_recording() {
 
 #[test]
 fn hotkeys_suppressed_during_button_capture_and_recording() {
-    // Аудит этап 4 (п.27): во время захвата хоткеи UI отключены.
+    // Audit stage 4 (item 27): UI hotkeys are disabled during capture.
     let mut state = FlyStation {
         combo_button_capture: Some((0, 0)),
         ..Default::default()
@@ -1494,8 +1494,8 @@ fn hotkeys_suppressed_during_button_capture_and_recording() {
 
 #[test]
 fn analog_slider_drag_is_single_undo_step() {
-    // Аудит этап 4 (п.29): серия драга слайдера — transient, коммит
-    // по отпусканию даёт один шаг undo на всё перетаскивание.
+    // Audit stage 4 (item 29): a slider drag series is transient, the commit
+    // on release yields one undo step for the whole drag.
     let mut state = FlyStation {
         draft: Some(ProfileDraft::new(Profile::default())),
         analog_control: AnalogControl::LeftStick,
@@ -1529,7 +1529,7 @@ fn analog_slider_drag_is_single_undo_step() {
 
 #[test]
 fn invalid_hex_blocks_led_apply_and_marks_error() {
-    // Аудит этап 4 (п.28): невалидный HEX не записывает молча старый цвет.
+    // Audit stage 4 (item 28): an invalid HEX does not silently write the old color.
     let mut state = FlyStation {
         led_color_text: "ZZZZZZ".into(),
         led_rgb: [255, 0, 0],
@@ -1546,7 +1546,7 @@ fn invalid_hex_blocks_led_apply_and_marks_error() {
 
 #[test]
 fn motion_text_fields_reject_non_finite_and_clamp() {
-    // Аудит этап 4 (п.28): текстовые поля motion — finite + clamp.
+    // Audit stage 4 (item 28): motion text fields — finite + clamp.
     let mut state = FlyStation {
         draft: Some(ProfileDraft::new(Profile::default())),
         motion: Some(MotionSettings::from(&Profile::default())),
@@ -1580,9 +1580,9 @@ fn motion_text_fields_reject_non_finite_and_clamp() {
 
 #[test]
 fn gyro_target_chip_applies_to_motion_and_draft() {
-    // Цель gyro (мышь/стик) в essentials: сообщение должно долетать
-    // и до MotionSettings, и до черновика профиля (иначе gyro→mouse
-    // из essentials не применится никогда).
+    // Gyro target (mouse/stick) in essentials: the message must reach
+    // both MotionSettings and the profile draft (otherwise gyro→mouse
+    // from essentials would never be applied).
     use input_engine::gyro::GyroTarget;
     let mut state = FlyStation {
         draft: Some(ProfileDraft::new(Profile::default())),
@@ -1617,12 +1617,12 @@ fn gyro_target_chip_applies_to_motion_and_draft() {
 
 #[test]
 fn tick_does_not_auto_retry_failed_device_reads() {
-    // Регрессия (2026-12-13): после ошибки чтения tick снова запускал
-    // задачу — на странице «Устройство» чтение шло бесконечно.
+    // Regression (2026-12-13): after a read error the tick restarted
+    // the task — on the "Device" page reading went on endlessly.
     let mut state = FlyStation {
         status: Some(connected_status()),
         device_info: Some(flystation_ipc::DeviceInfo {
-            device_type: 85, // Vader 4 Pro: has_led_config=true в caps
+            device_type: 85, // Vader 4 Pro: has_led_config=true in caps
             firmware: 0,
             battery: 0,
             cpu: 0,
@@ -1644,7 +1644,7 @@ fn tick_does_not_auto_retry_failed_device_reads() {
         !state.device_in_flight,
         "чтение конфига не должно перезапускаться после ошибки"
     );
-    // Без ошибки автоподстановка работает как раньше.
+    // Without an error the auto-substitution works as before.
     state.led_error = None;
     state.device_error = None;
     let _ = update(&mut state, Message::Tick);
@@ -1672,14 +1672,14 @@ fn gamepad_dpad_moves_focus_and_a_activates_section() {
     live.buttons = vec!["DPAD_DOWN".into()];
     let _ = update(&mut state, Message::LiveStateLoaded(0, Ok(live.clone())));
     assert_eq!(state.nav_focus, 1);
-    // Пустой кадр: фронт отпускает, фокус не прыгает.
+    // Empty frame: the edge releases, the focus does not jump.
     live.buttons = Vec::new();
     let _ = update(&mut state, Message::LiveStateLoaded(0, Ok(live.clone())));
     assert_eq!(state.nav_focus, 1);
     live.buttons = vec!["DPAD_DOWN".into()];
     let _ = update(&mut state, Message::LiveStateLoaded(0, Ok(live.clone())));
     assert_eq!(state.nav_focus, 2);
-    // A выбирает секцию 2 (Стики → панель Analog).
+    // A selects section 2 (Sticks → Analog panel).
     live.buttons = vec!["A".into()];
     let _ = update(&mut state, Message::LiveStateLoaded(0, Ok(live)));
     assert_eq!(state.page, Page::Mapping);

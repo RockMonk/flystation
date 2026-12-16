@@ -1,12 +1,12 @@
-//! Сопоставление физических клавиш iced (`key::Physical`) со строковыми
-//! кодами движка (`KEY_*`), которые понимает `platform::parse_key_code`.
-//! Используется записью клавиши нажатием: пользователь нажимает клавишу,
-//! UI сохраняет физический код, а не символ раскладки.
+//! Mapping of iced physical keys (`key::Physical`) to the engine's string
+//! codes (`KEY_*`) understood by `platform::parse_key_code`.
+//! Used for key recording by pressing: the user presses a key,
+//! and the UI stores the physical code rather than the layout character.
 
 use iced::keyboard::key::{Code, Physical};
 
-/// Физическая клавиша → код `KEY_*`; `None`, если виртуальная клавиатура
-/// движка такую клавишу не объявляет.
+/// Physical key → `KEY_*` code; `None` if the engine's virtual keyboard
+/// does not declare such a key.
 pub fn key_code(physical: Physical) -> Option<&'static str> {
     let Physical::Code(code) = physical else {
         return None;

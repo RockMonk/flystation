@@ -1,8 +1,8 @@
-//! Раздел «Устройство» (UI 2.0, этап 6c.4): подсветка первым
-//! классом — палитра, HEX, яркость, скорость, режимы; запись идёт
-//! по safety-модели фазы 5 в сессии демона (бэкап → запись →
-//! read-back → откат при несовпадении). UI сам устройство не
-//! открывает. Основной конфиг — только чтение.
+//! "Device" section (UI 2.0, stage 6c.4): lighting as a first-class
+//! citizen — palette, HEX, brightness, speed, modes; writes follow
+//! the phase 5 safety model in the daemon session (backup → write →
+//! read-back → rollback on mismatch). The UI does not open the device
+//! itself. The main config is read-only.
 
 use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::theme;
@@ -15,21 +15,21 @@ pub enum DeviceMessage {
     RefreshLed,
     RefreshDevice,
     ColorChanged(String),
-    /// Точная настройка цвета ползунком канала R/G/B (0..255).
+    /// Fine color tuning via an R/G/B channel slider (0..255).
     RgbChanged(usize, f32),
     BrightnessChanged(f32),
     SpeedChanged(f32),
     ApplySteady,
     ApplyStreamlined,
     ApplyOff,
-    /// Ручной ввод числа (яркость/скорость/каналы): клик по числу
-    /// открывает поле, Enter применяет.
+    /// Manual number entry (brightness/speed/channels): clicking the number
+    /// opens a field, Enter applies.
     NumberEditStarted(NumberTarget),
     NumberTextChanged(String),
     NumberSubmitted,
 }
 
-/// Число-кнопка ручного ввода для сообщений этой страницы.
+/// Manual-entry number button for this page's messages.
 fn nf<'a>(
     target: NumberTarget,
     display: String,
@@ -45,7 +45,7 @@ fn nf<'a>(
     )
 }
 
-/// Разбор цвета RRGGBB или #RRGGBB из поля ввода.
+/// Parses an RRGGBB or #RRGGBB color from the input field.
 pub fn parse_hex_color(s: &str) -> Result<[u8; 3], String> {
     let h = s.strip_prefix('#').unwrap_or(s);
     if h.len() != 6 {
@@ -59,9 +59,9 @@ pub fn parse_hex_color(s: &str) -> Result<[u8; 3], String> {
     ])
 }
 
-/// Быстрая палитра чистых цветов: (подпись, HEX). Прежде свотчи были
-/// пастельными (FF3B30 и т.п.) — на светодиодах красный выглядел
-/// розовым, оранжевый жёлтым, зелёный голубым (замечание 2026-12-06).
+/// Quick palette of pure colors: (label, HEX). The swatches used to be
+/// pastel (FF3B30 etc.) — on the LEDs red looked pink, orange looked
+/// yellow, green looked cyan (feedback 2026-12-06).
 pub const SWATCHES: [(&str, &str); 9] = [
     ("Белый", "FFFFFF"),
     ("Красный", "FF0000"),
@@ -74,11 +74,11 @@ pub const SWATCHES: [(&str, &str); 9] = [
     ("Выкл", "000000"),
 ];
 
-/// Шкала скорости streamlined → loop_time устройства. Минимум = бывшие
-/// 50 (loop_time 50): ниже visually одинаково медленно. Шкала
-/// логарифмическая — быстрые значения растянуты (больше шагов у верха);
-/// 100 — предельный режим без задержки (loop_time 0). Промежуточных
-/// целых значений между 99 и 100 у устройства нет.
+/// Streamlined speed scale → device loop_time. Minimum = the old
+/// 50 (loop_time 50): below that it is visually equally slow. The scale
+/// is logarithmic — fast values are stretched (more steps near the top);
+/// 100 is the no-delay limit mode (loop_time 0). The device has no
+/// intermediate integer values between 99 and 100.
 pub fn speed_to_loop_time(v: f32) -> u8 {
     let v = v.clamp(0.0, 100.0);
     if v >= 100.0 {
@@ -88,13 +88,13 @@ pub fn speed_to_loop_time(v: f32) -> u8 {
     lt.round().clamp(1.0, 50.0) as u8
 }
 
-/// HEX-строка из каналов RGB.
+/// HEX string from RGB channels.
 pub fn rgb_to_hex(rgb: [u8; 3]) -> String {
     format!("{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
 }
 
-/// Состояние страницы для `view`: одним параметром вместо восьми,
-/// чтобы не ловить clippy `too_many_arguments`.
+/// Page state for `view`: a single parameter instead of eight,
+/// to avoid clippy `too_many_arguments`.
 pub struct DeviceViewState<'a> {
     pub led_summary: Option<&'a str>,
     pub led_error: Option<&'a str>,
@@ -105,13 +105,13 @@ pub struct DeviceViewState<'a> {
     pub brightness: f32,
     pub speed: f32,
     pub busy: bool,
-    /// Разрешена ли запись LED-конфига на устройство. Для моделей с
-    /// непроверенной раскладкой конфига (Apex 4 / Vader 3 Pro) — false:
-    /// кнопки «Применить» неактивны, доступно только чтение.
+    /// Whether writing the LED config to the device is allowed. For models
+    /// with an unverified config layout (Apex 4 / Vader 3 Pro) it is false:
+    /// the "Apply" buttons are inactive, only reading is available.
     pub led_writable: bool,
-    /// Есть ли отдельный LED-блоб (229/231). У Vader 2/2 Pro его нет
-    /// (пад на чтение LED-блоба не отвечает): кнопку чтения не показываем,
-    /// состояние подсветки видно в карточке основного конфига.
+    /// Whether there is a separate LED blob (229/231). Vader 2/2 Pro lacks it
+    /// (the pad does not respond to LED blob reads): the read button is hidden,
+    /// the lighting state is visible in the main config card.
     pub led_blob_supported: bool,
     pub number_edit: Option<&'a NumberEdit>,
 }
@@ -162,7 +162,7 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
         number_edit,
     } = state;
 
-    // Карточка подсветки.
+    // Lighting card.
     let mut led = column![text("Подсветка").size(16)].spacing(10);
     match led_summary {
         Some(summary) => {
@@ -206,7 +206,7 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
         .align_y(iced::Alignment::Center)
         .wrap(),
     );
-    // Точная настройка цвета по каналам R/G/B (0..255) с ручным вводом.
+    // Fine color tuning per R/G/B channel (0..255) with manual entry.
     for (ch, name) in [(0usize, "R"), (1, "G"), (2, "B")] {
         let val = led_rgb[ch] as f32;
         let target = match ch {
@@ -293,7 +293,7 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
         );
     }
 
-    // Карточка основного конфига (только чтение).
+    // Main config card (read-only).
     let mut cfg = column![text("Конфиг устройства").size(16)].spacing(10);
     match device_summary {
         Some(summary) => cfg = cfg.push(text(summary.to_string()).size(13)),
@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn speed_scale_min_is_old_50_and_monotonic() {
-        // Минимум = бывшие 50 (loop_time 50), максимум = loop_time 0.
+        // Minimum = the old 50 (loop_time 50), maximum = loop_time 0.
         assert_eq!(speed_to_loop_time(0.0), 50);
         assert_eq!(speed_to_loop_time(100.0), 0);
         let mut prev = 51u8;
@@ -368,7 +368,7 @@ mod tests {
             assert!(lt <= prev, "шкала должна быть неубывающей по скорости");
             prev = lt;
         }
-        // Быстрые значения растянуты: loop_time 1 занимает много шагов.
+        // Fast values are stretched: loop_time 1 spans many steps.
         let ones = (0..100)
             .filter(|v| speed_to_loop_time(*v as f32) == 1)
             .count();

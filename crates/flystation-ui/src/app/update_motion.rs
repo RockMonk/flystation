@@ -52,8 +52,8 @@ pub(crate) fn update_motion(state: &mut FlyStation, msg: MotionMessage) -> Task<
         }
         other => {
             let msg_for_draft = other.clone();
-            // Слайдеры и текстовые поля идут сериями: transient, коммит
-            // по отпусканию слайдера или следующей дискретной правке.
+            // Sliders and text fields come in series: transient, committed
+            // on slider release or the next discrete edit.
             let transient = matches!(
                 msg_for_draft,
                 MotionMessage::GyroSensitivityX(_)
@@ -91,8 +91,8 @@ pub(crate) fn update_motion(state: &mut FlyStation, msg: MotionMessage) -> Task<
     }
 }
 
-/// Применить сообщение страницы движения к MotionSettings без
-/// текстовых полей ввода (для черновика профиля).
+/// Apply a motion page message to MotionSettings without
+/// text input fields (for the profile draft).
 pub(crate) fn apply_motion_to_settings(m: &mut MotionSettings, msg: MotionMessage) {
     match msg {
         MotionMessage::GyroEnabled(v) => m.gyro.enabled = v,
@@ -108,8 +108,8 @@ pub(crate) fn apply_motion_to_settings(m: &mut MotionSettings, msg: MotionMessag
         MotionMessage::MouseStickInvertX(v) => m.mouse_to_stick.invert_x = v,
         MotionMessage::MouseStickInvertY(v) => m.mouse_to_stick.invert_y = v,
         MotionMessage::MouseStickSensitivity(s) => {
-            // Числовое поле: только finite, кламп по лимитам движка
-            // (mouse_to_stick::is_valid), nan/inf/-5 не проходят.
+            // Numeric field: finite only, clamped to the engine's limits
+            // (mouse_to_stick::is_valid), nan/inf/-5 do not pass.
             if let Ok(v) = s.parse::<f32>() {
                 if v.is_finite() {
                     m.mouse_to_stick.sensitivity = v.clamp(0.0001, 0.1);
@@ -122,8 +122,8 @@ pub(crate) fn apply_motion_to_settings(m: &mut MotionSettings, msg: MotionMessag
             }
         }
         MotionMessage::ResetVader4Pro | MotionMessage::SliderReleased => {}
-        // Ручной ввод чисел обрабатывается в update_motion до этих
-        // helper-ов; сюда не попадает.
+        // Manual number entry is handled in update_motion before these
+        // helpers; it never reaches here.
         MotionMessage::NumberEditStarted(_)
         | MotionMessage::NumberTextChanged(_)
         | MotionMessage::NumberSubmitted => {}
@@ -164,8 +164,8 @@ pub(crate) fn apply_motion_message(
             }
         }
         MotionMessage::ResetVader4Pro | MotionMessage::SliderReleased => {}
-        // Ручной ввод чисел обрабатывается в update_motion до этих
-        // helper-ов; сюда не попадает.
+        // Manual number entry is handled in update_motion before these
+        // helpers; it never reaches here.
         MotionMessage::NumberEditStarted(_)
         | MotionMessage::NumberTextChanged(_)
         | MotionMessage::NumberSubmitted => {}

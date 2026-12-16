@@ -1,8 +1,8 @@
-//! Общий IPC-контракт FlyStation: демон, CLI и UI используют одни типы,
-//! пути сокета/лока и формат сообщений.
+//! Shared FlyStation IPC contract: the daemon, CLI and UI use the same types,
+//! socket/lock paths and message format.
 //!
-//! Транспорт на Linux — Unix-сокет в XDG_RUNTIME_DIR, сообщения —
-//! newline-delimited JSON: один запрос на соединение, один ответ.
+//! The Linux transport is a Unix socket in XDG_RUNTIME_DIR, messages are
+//! newline-delimited JSON: one request per connection, one response.
 
 use input_engine::gyro::GyroSettings;
 use input_engine::profile::Profile;
@@ -24,18 +24,18 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
 
 pub const PROTOCOL_VERSION: u16 = 1;
-/// Максимальный размер одного IPC-запроса в байтах (P1): общий лимит
-/// для демона (read_line_capped) и клиентов (проверка перед отправкой),
-/// чтобы обе стороны не расходились в цифрах.
+/// Maximum size of a single IPC request in bytes (P1): a shared limit
+/// for the daemon (read_line_capped) and clients (checked before sending),
+/// so both sides do not diverge in the numbers.
 pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
-/// Максимальный размер одного IPC-ответа в байтах (аудит 2026-12-10):
-/// клиент читает ответ с этим капом вместо неограниченного `read_line` —
-/// поток без newline от битого/подменённого демона не растит память.
+/// Maximum size of a single IPC response in bytes (audit 2026-12-10):
+/// the client reads the response with this cap instead of an unbounded `read_line` —
+/// a stream without a newline from a broken/spoofed daemon does not grow memory.
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const SOCKET_FILE_NAME: &str = "flystation.sock";
 pub const LOCK_FILE_NAME: &str = "flystation.lock";
 
-/// Каталог runtime-файлов текущего пользователя.
+/// Directory of the current user's runtime files.
 pub fn runtime_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
         if !dir.is_empty() {
@@ -45,9 +45,9 @@ pub fn runtime_dir() -> PathBuf {
     if let Some(dir) = dirs::runtime_dir() {
         return dir;
     }
-    // Аудит 2026-12-10: без XDG_RUNTIME_DIR раньше был предсказуемый путь
-    // прямо в общем /tmp. Теперь — per-uid подкаталог temp (демон создаёт
-    // его с режимом 0700, см. IpcServer::bind).
+    // Audit 2026-12-10: without XDG_RUNTIME_DIR there used to be a predictable path
+    // directly in the shared /tmp. Now it is a per-uid temp subdirectory (the daemon
+    // creates it with mode 0700, see IpcServer::bind).
     #[cfg(unix)]
     {
         let uid = unsafe { libc::getuid() };
@@ -59,7 +59,7 @@ pub fn runtime_dir() -> PathBuf {
     }
 }
 
-#[allow(dead_code)] // на не-unix используется только тестом
+#[allow(dead_code)] // on non-unix used only by a test
 fn fallback_runtime_dir(temp: PathBuf, uid: u32) -> PathBuf {
     temp.join(format!("flystation-{uid}"))
 }
@@ -72,12 +72,12 @@ pub fn lock_path() -> PathBuf {
     runtime_dir().join(LOCK_FILE_NAME)
 }
 
-/// Допустимые частоты хост-опроса геймпада демоном (Гц); 0 — авто
-/// (нативная частота потока устройства). Сам Flydigi частоту своего
-/// стрима не меняет: ограничение задаёт демон прореживанием потока.
+/// Allowed host polling rates of the gamepad by the daemon (Hz); 0 means auto
+/// (the device stream's native rate). Flydigi itself does not change its
+/// stream rate: the daemon imposes the limit by decimating the stream.
 pub const POLLING_RATES_HZ: [u16; 4] = [125, 250, 500, 1000];
 
-/// Валидна ли запрошенная частота опроса (0 = авто разрешён).
+/// Whether the requested polling rate is valid (0 = auto is allowed).
 pub fn polling_rate_valid(hz: u16) -> bool {
     hz == 0 || POLLING_RATES_HZ.contains(&hz)
 }
@@ -95,131 +95,131 @@ pub enum Request {
         right_trigger: u8,
         duration_ms: u64,
     },
-    /// Список профилей, известных демону (имена без расширения .toml).
+    /// List of profiles known to the daemon (names without the .toml extension).
     ListProfiles,
-    /// Применить профиль: TOML-текст целиком, демон валидирует его сам
-    /// через input-engine и ставит в pending для горячей замены в сессии.
+    /// Apply a profile: the full TOML text; the daemon validates it itself
+    /// via input-engine and puts it in pending for hot-swapping in the session.
     ApplyProfile {
         toml: String,
     },
-    /// Имя активного профиля.
+    /// Name of the active profile.
     CurrentProfile,
-    /// Настройки gyro/mouse активного профиля.
+    /// Gyro/mouse settings of the active profile.
     GetMotionSettings,
-    /// Заменить настройки gyro/mouse активного профиля: демон валидирует,
-    /// сохраняет TOML и применяет на лету через pending-профиль.
+    /// Replace the gyro/mouse settings of the active profile: the daemon validates,
+    /// saves the TOML and applies on the fly via a pending profile.
     SetMotionSettings {
         settings: MotionSettings,
     },
-    /// Полный активный профиль демона: имя и TOML-текст. Нужен UI как
-    /// исходник для DraftConfig редакторов фаз 6.2-6.4.
+    /// The daemon's full active profile: name and TOML text. Needed by the UI as
+    /// the source for the DraftConfig of the phase 6.2-6.4 editors.
     GetProfile,
-    /// Последнее живое состояние пада из сессии демона (кнопки, стики,
-    /// триггеры, gyro, активный слой). Только для визуализации в UI:
-    /// опрос 10-20 Гц, никакой логики ремапа на этих данных нет.
+    /// The latest live pad state from the daemon's session (buttons, sticks,
+    /// triggers, gyro, active layer). For UI visualization only:
+    /// polled at 10-20 Hz, no remap logic runs on this data.
     GetLiveState,
-    /// Сохранить профиль в файл каталога профилей БЕЗ применения:
-    /// демон валидирует TOML и пишет его, активный профиль не меняется.
-    /// Применение — отдельный запрос ApplyProfile.
+    /// Save a profile to a file in the profiles directory WITHOUT applying it:
+    /// the daemon validates the TOML and writes it; the active profile does not change.
+    /// Applying is a separate ApplyProfile request.
     SaveProfile {
         toml: String,
     },
-    /// Профиль по имени файла (stem из ListProfiles) из каталога
-    /// профилей: демон читает TOML, парсит и валидирует его и отдаёт
-    /// имя профиля и TOML-текст. Нужен UI для применения, дублирования
-    /// и экспорта профилей из списка.
+    /// A profile by file name (stem from ListProfiles) from the profiles
+    /// directory: the daemon reads the TOML, parses and validates it and returns
+    /// the profile name and TOML text. Needed by the UI to apply, duplicate
+    /// and export profiles from the list.
     GetNamedProfile {
         name: String,
     },
-    /// Удалить профиль по имени файла (stem из ListProfiles). Демон
-    /// отказывает в удалении активного профиля.
+    /// Delete a profile by file name (stem from ListProfiles). The daemon
+    /// refuses to delete the active profile.
     DeleteProfile {
         name: String,
     },
-    /// Текущий LED-конфиг устройства: демон ставит операцию чтения
-    /// в очередь сессии (config_id = 0, как в CLI фазы 5) и отдаёт
-    /// последнее прочитанное состояние в Response::led_summary.
-    /// force=true — перечитать с устройства заново, сбросив кэш.
+    /// The device's current LED config: the daemon queues the read operation
+    /// in the session (config_id = 0, as in the phase 5 CLI) and returns
+    /// the last read state in Response::led_summary.
+    /// force=true — re-read from the device, clearing the cache.
     GetLedConfig {
         force: bool,
     },
-    /// Основной config-блоб устройства (только чтение): версия,
-    /// кривые, моторы и motion одной сводкой в device_summary.
-    /// force=true — перечитать с устройства заново, сбросив кэш.
+    /// The device's main config blob (read-only): version,
+    /// curves, motors and motion in a single summary in device_summary.
+    /// force=true — re-read from the device, clearing the cache.
     GetDeviceConfig {
         force: bool,
     },
-    /// LED steady одним цветом: запись в сессии демона по
-    /// safety-модели фазы 5 (бэкап → запись → read-back → откат).
+    /// LED steady single color: writing in the daemon's session using
+    /// the phase 5 safety model (backup → write → read-back → rollback).
     SetLedSteady {
         rgb: [u8; 3],
         brightness: Option<u8>,
     },
-    /// LED streamlined: скорость 0..=100, запись — та же safety-модель.
+    /// LED streamlined: speed 0..=100, writing uses the same safety model.
     SetLedStreamlined {
         speed: u8,
         brightness: Option<u8>,
     },
-    /// Сырой config-блоб устройства (LED или основной) через сессию
-    /// демона: демон ставит чтение в очередь, сырой блоб возвращается
-    /// в `Response::device_blob`. force=true — перечитать с устройства
-    /// в обход кэша. Нужен CLI для прямого чтения/записи через демона
-    /// (прямая запись CLI удалена в аудите 2026-12-10, этап 2).
+    /// The device's raw config blob (LED or main) through the daemon's
+    /// session: the daemon queues the read, the raw blob is returned
+    /// in `Response::device_blob`. force=true — re-read from the device
+    /// bypassing the cache. Needed by the CLI for reading/writing through the daemon
+    /// (direct CLI writing was removed in audit 2026-12-10, stage 2).
     GetDeviceBlob {
         led: bool,
         force: bool,
     },
-    /// Записать сырой config-блоб через сессию демона по полной
-    /// safety-модели (бэкап → запись → read-back → откат, журнал
-    /// намерения). Ответ ok — операция поставлена в очередь; итог
-    /// клиент поллит GetLedConfig/GetDeviceConfig.
+    /// Write a raw config blob through the daemon's session using the full
+    /// safety model (backup → write → read-back → rollback, intent
+    /// journal). An ok response means the operation was queued; the client
+    /// polls GetLedConfig/GetDeviceConfig for the outcome.
     SetDeviceBlob {
         led: bool,
         blob: Vec<u8>,
     },
-    /// События кнопок из кольцевого буфера сессии (запись макросов):
-    /// все события с seq > since_seq, в порядке возникновения.
-    /// since_seq = 0 — весь буфер (UI отсекает историю по timestamp).
+    /// Button events from the session's ring buffer (macro recording):
+    /// all events with seq > since_seq, in order of occurrence.
+    /// since_seq = 0 — the whole buffer (the UI trims history by timestamp).
     GetInputEvents {
         since_seq: u64,
     },
-    /// Заглушить вывод движка в виртуальные устройства (на время записи
-    /// макроса нажатия не должны уходить в систему). Демон сам снимает
-    /// mute через 10 с без продления — защита от краша UI.
+    /// Mute the engine's output to virtual devices (while recording a macro,
+    /// presses must not reach the system). The daemon lifts the mute itself
+    /// after 10 s without renewal — protection against a UI crash.
     SetOutputMute {
         muted: bool,
     },
-    /// Установить частоту хост-опроса геймпада демоном (Гц):
-    /// 0 — авто (нативный поток), иначе одно из POLLING_RATES_HZ.
-    /// Применяется сессиями Flydigi V1 (hidraw) и XInput (evdev):
-    /// цикл демона пейсится на заданную частоту. Для Switch Pro
-    /// значение сохраняется, но поток не прореживается.
+    /// Set the daemon's host polling rate for the gamepad (Hz):
+    /// 0 means auto (native stream), otherwise one of POLLING_RATES_HZ.
+    /// Applied by the Flydigi V1 (hidraw) and XInput (evdev) sessions:
+    /// the daemon loop is paced to the given rate. For Switch Pro
+    /// the value is stored, but the stream is not decimated.
     SetPollingRate {
         hz: u16,
     },
-    /// Глобальная библиотека паттернов вибрации: вернуть список.
+    /// Global rumble pattern library: return the list.
     ListRumblePatterns,
-    /// Сохранить/обновить паттерн в глобальной библиотеке (upsert по имени).
+    /// Save/update a pattern in the global library (upsert by name).
     SaveRumblePattern {
         pattern: RumblePattern,
     },
-    /// Удалить паттерн из глобальной библиотеки по имени.
+    /// Delete a pattern from the global library by name.
     DeleteRumblePattern {
         name: String,
     },
-    /// Превью паттерна вибрации: плеер крутится до StopRumblePreview
-    /// (looped) или до завершения (один раз). События идут в микшер.
+    /// Rumble pattern preview: the player runs until StopRumblePreview
+    /// (looped) or until completion (once). Events go to the mixer.
     TestRumblePattern {
         steps: Vec<input_engine::rumble::RumbleStep>,
         looped: bool,
     },
-    /// Остановить превью паттерна вибрации.
+    /// Stop the rumble pattern preview.
     StopRumblePreview,
 }
 
-/// Настройки движения активного профиля: gyro, stick→mouse и mouse→stick.
-/// Поля — те же типы, что в модели профиля input-engine, поэтому roundtrip
-/// через TOML профиля не теряет значений.
+/// Motion settings of the active profile: gyro, stick→mouse and mouse→stick.
+/// The fields are the same types as in the input-engine profile model, so a roundtrip
+/// through the profile TOML loses no values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MotionSettings {
     pub gyro: GyroSettings,
@@ -238,7 +238,7 @@ impl From<&Profile> for MotionSettings {
 }
 
 impl MotionSettings {
-    /// Валидация диапазонов — та же, что при загрузке профиля.
+    /// Range validation — the same as when loading a profile.
     pub fn validate(&self) -> Result<(), String> {
         if !self.gyro.is_valid() {
             return Err("невалидные настройки gyro".into());
@@ -261,12 +261,12 @@ pub struct DaemonStatus {
     pub uptime_ms: u64,
     pub device_connected: bool,
     pub device_path: Option<String>,
-    /// Тип подключённого устройства: "flydigi-v1" или "xinput".
-    /// Пустая строка — устройство не подключено или старый демон.
+    /// Type of the connected device: "flydigi-v1" or "xinput".
+    /// An empty string means no device connected or an old daemon.
     #[serde(default)]
     pub device_kind: String,
     pub frames_hz: u64,
-    /// Установленная частота хост-опроса (Гц); 0 — авто.
+    /// The configured host polling rate (Hz); 0 means auto.
     #[serde(default)]
     pub polling_rate_hz: u16,
     pub latency_p50_us: u64,
@@ -274,12 +274,12 @@ pub struct DaemonStatus {
     pub latency_max_us: u64,
 }
 
-/// Живое состояние пада для монитора ввода в UI. Кнопки — именами из
-/// input_engine::engine::ALL_BUTTONS (A, B, M1, LT и т.д.), без зависимости
-/// IPC-крейта от bitflags flydigi-proto.
-/// Открытое radial-меню (Фаза 4b) для оверлея в UI: имя меню,
-/// подписи секторов по порядку и выбранный сектор (None — стик
-/// в мёртвой зоне). Пустой None в LiveState — меню закрыто.
+/// Live pad state for the UI input monitor. Buttons are named from
+/// input_engine::engine::ALL_BUTTONS (A, B, M1, LT, etc.), without making
+/// the IPC crate depend on flydigi-proto's bitflags.
+/// The open radial menu (Phase 4b) for the UI overlay: menu name,
+/// sector labels in order and the selected sector (None — the stick
+/// is in the deadzone). A None in LiveState means the menu is closed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RadialLive {
     pub name: String,
@@ -302,12 +302,12 @@ pub struct LiveState {
     pub battery: Option<u8>,
     pub active_layer: String,
     pub timestamp_ms: u64,
-    /// Открытое radial-меню; отсутствует у старых демонов.
+    /// The open radial menu; absent in old daemons.
     #[serde(default)]
     pub radial_menu: Option<RadialLive>,
 }
 
-/// Снимок аналоговых осей для записи макросов (стики/триггеры).
+/// Snapshot of the analog axes for macro recording (sticks/triggers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalogSample {
     pub lx: i16,
@@ -318,17 +318,17 @@ pub struct AnalogSample {
     pub rt: u8,
 }
 
-/// Событие ввода из сессии демона для записи макросов: переход кнопки
-/// (button/pressed) либо снимок аналога (analog, button пустой).
-/// seq монотонно растёт в пределах процесса демона; timestamp_ms —
-/// настенные часы демона (SystemTime), как в LiveState.
+/// An input event from the daemon's session for macro recording: a button transition
+/// (button/pressed) or an analog snapshot (analog, button empty).
+/// seq increases monotonically within the daemon process; timestamp_ms is
+/// the daemon's wall clock (SystemTime), as in LiveState.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputEvent {
     pub seq: u64,
     pub timestamp_ms: u64,
     pub button: String,
     pub pressed: bool,
-    /// Some — аналоговый снимок; None — переход кнопки.
+    /// Some — an analog snapshot; None — a button transition.
     #[serde(default)]
     pub analog: Option<AnalogSample>,
 }
@@ -344,10 +344,10 @@ pub struct DeviceInfo {
     pub mac: [u8; 4],
 }
 
-/// Сводка профиля для списка в UI: stem файла, имя из TOML и тип
-/// геймпада (`Profile.device`), чтобы UI мог запретить применение
-/// профиля, созданного для другого геймпада, и показать его схему
-/// только для просмотра.
+/// Profile summary for the UI list: file stem, name from the TOML and gamepad
+/// type (`Profile.device`), so the UI can forbid applying a profile
+/// created for a different gamepad and show its layout
+/// in view-only mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileSummary {
     pub stem: String,
@@ -373,19 +373,19 @@ pub struct Response {
     pub profile_toml: Option<String>,
     #[serde(default)]
     pub live_state: Option<LiveState>,
-    /// Человекочитаемая сводка LED-конфига из сессии демона.
+    /// Human-readable summary of the LED config from the daemon's session.
     #[serde(default)]
     pub led_summary: Option<String>,
-    /// Человекочитаемая сводка основного конфига устройства.
+    /// Human-readable summary of the device's main config.
     #[serde(default)]
     pub device_summary: Option<String>,
-    /// События кнопок для записи макросов (GetInputEvents).
+    /// Button events for macro recording (GetInputEvents).
     #[serde(default)]
     pub input_events: Option<Vec<InputEvent>>,
-    /// Сырой config-блоб устройства (GetDeviceBlob, этап 2 аудита).
+    /// The device's raw config blob (GetDeviceBlob, audit stage 2).
     #[serde(default)]
     pub device_blob: Option<Vec<u8>>,
-    /// Глобальная библиотека паттернов вибрации (ListRumblePatterns).
+    /// Global rumble pattern library (ListRumblePatterns).
     #[serde(default)]
     pub rumble_patterns: Option<Vec<RumblePattern>>,
 }
@@ -686,8 +686,8 @@ pub fn decode_response(line: &str) -> Result<Response, serde_json::Error> {
     serde_json::from_str(line.trim())
 }
 
-/// Single-instance lock демона. Объект нужно держать живым весь жизненный
-/// цикл процесса: на Unix lock снимается закрытием fd, а не удалением файла.
+/// The daemon's single-instance lock. The object must be kept alive for the whole
+/// process lifetime: on Unix the lock is released by closing the fd, not by deleting the file.
 #[allow(dead_code)]
 pub struct SingleInstance {
     file: File,
@@ -757,15 +757,15 @@ impl Drop for SingleInstance {
     }
 }
 
-/// Синхронный IPC-запрос к демону. Используется CLI и UI.
+/// Synchronous IPC request to the daemon. Used by the CLI and UI.
 #[cfg(unix)]
 pub fn request(request: &Request, timeout: Duration) -> io::Result<Response> {
     request_at(&socket_path(), request, timeout)
 }
 
-/// Чтение одной NDJSON-строки с капом размера и общим дедлайном
-/// (аудит 2026-12-10): поток без newline не растит буфер бесконечно,
-/// а `timeout` — бюджет на всё сообщение, не на каждый кусок.
+/// Read a single NDJSON line with a size cap and an overall deadline
+/// (audit 2026-12-10): a stream without a newline does not grow the buffer
+/// indefinitely, and `timeout` is the budget for the whole message, not each chunk.
 #[cfg(unix)]
 fn read_line_capped<R: BufRead>(
     reader: &mut R,
@@ -821,8 +821,8 @@ fn read_line_capped<R: BufRead>(
 
 #[cfg(unix)]
 pub fn request_at(path: &Path, request: &Request, timeout: Duration) -> io::Result<Response> {
-    // Сначала кодируем и проверяем размер — не подключаемся ради заведомо
-    // слишком большого запроса (аудит 2026-12-10, P3).
+    // Encode and check the size first — do not connect for a request that is
+    // known to be too large (audit 2026-12-10, P3).
     let payload = encode_request(request).map_err(io::Error::other)?;
     if payload.len() > MAX_REQUEST_BYTES {
         return Err(io::Error::new(
@@ -857,8 +857,8 @@ pub fn request_at(_path: &Path, _request: &Request, _timeout: Duration) -> io::R
     Err(ipc_unsupported())
 }
 
-/// Честная ошибка не-unix транспорта (аудит 2026-12-10, этап 6): named
-/// pipes — Фаза 9, автономно на Windows демон пока не работает.
+/// An honest error for the non-unix transport (audit 2026-12-10, stage 6): named
+/// pipes are Phase 9; the daemon does not yet work standalone on Windows.
 #[cfg(not(unix))]
 fn ipc_unsupported() -> io::Error {
     io::Error::new(
@@ -944,17 +944,17 @@ mod tests {
     #[test]
     fn response_read_is_capped_and_deadline_bounded() {
         use std::io::{BufRead, Cursor};
-        // Кап размера: строка длиннее лимита — ошибка, не рост буфера.
+        // Size cap: a line longer than the limit is an error, not buffer growth.
         let data = vec![b'x'; 2048];
         let mut reader: Box<dyn BufRead> = Box::new(Cursor::new(data));
         let err = read_line_capped(&mut reader, 1024, Instant::now() + Duration::from_secs(5))
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        // Общий дедлайн в прошлом — TimedOut сразу, до чтения.
+        // An overall deadline in the past — TimedOut immediately, before reading.
         let mut reader: Box<dyn BufRead> = Box::new(Cursor::new(b"{}\n".to_vec()));
         let err = read_line_capped(&mut reader, 1024, Instant::now()).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-        // Нормальная строка читается целиком до newline.
+        // A normal line is read in full up to the newline.
         let mut reader: Box<dyn BufRead> = Box::new(Cursor::new(b"{\"ok\":true}\n".to_vec()));
         let line =
             read_line_capped(&mut reader, 1024, Instant::now() + Duration::from_secs(5)).unwrap();
@@ -1068,10 +1068,10 @@ mod tests {
         let response = Response::input_events(events.clone());
         let line = encode_response(&response).unwrap();
         assert_eq!(decode_response(&line).unwrap(), response);
-        // Старый демон без поля input_events: serde(default) даёт None.
+        // An old daemon without the input_events field: serde(default) gives None.
         let old = r#"{"ok":true,"error":null,"status":null,"device_info":null}"#;
         assert_eq!(decode_response(old).unwrap().input_events, None);
-        // Старое событие кнопки без поля analog: serde(default) даёт None.
+        // An old button event without the analog field: serde(default) gives None.
         let old_event = r#"{"seq":1,"timestamp_ms":5,"button":"B","pressed":true}"#;
         let parsed: InputEvent = serde_json::from_str(old_event).unwrap();
         assert_eq!(parsed.analog, None);
@@ -1081,8 +1081,8 @@ mod tests {
     #[cfg(not(unix))]
     #[test]
     fn non_unix_transport_is_honest_unsupported() {
-        // Аудит 2026-12-10, этап 6: на Windows IPC — Фаза 9 (named pipes),
-        // а не молчаливый false/успех.
+        // Audit 2026-12-10, stage 6: on Windows IPC is Phase 9 (named pipes),
+        // not a silent false/success.
         let err = request(&Request::Ping, Duration::from_millis(10)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
         assert!(!daemon_available());
@@ -1100,7 +1100,7 @@ mod tests {
         let req = Request::SetPollingRate { hz: 500 };
         let line = encode_request(&req).unwrap();
         assert_eq!(decode_request(&line).unwrap(), req);
-        // Старый демон без поля polling_rate_hz: статус десериализуется с 0.
+        // An old daemon without the polling_rate_hz field: the status deserializes with 0.
         let old = r#"{"protocol_version":1,"daemon_version":"0.1.0","pid":1,"uptime_ms":2,"device_connected":true,"device_path":null,"device_kind":"flydigi-v1","frames_hz":1000,"latency_p50_us":1,"latency_p95_us":2,"latency_max_us":3}"#;
         let status: DaemonStatus = serde_json::from_str(old).unwrap();
         assert_eq!(status.polling_rate_hz, 0);
@@ -1134,9 +1134,9 @@ mod tests {
         let _ = fs::remove_file(path);
     }
 
-    /// Тесты IPC-клиента против мок-сервера на Unix-сокете
-    /// (аудит 2026-12-13, P3-8): roundtrip, дедлайн, обрыв, мусор,
-    /// лимиты размера в обе стороны.
+    /// IPC client tests against a mock server on a Unix socket
+    /// (audit 2026-12-13, P3-8): roundtrip, deadline, disconnect, garbage,
+    /// size limits in both directions.
     #[cfg(unix)]
     mod client {
         use super::*;
@@ -1157,7 +1157,7 @@ mod tests {
             (path, listener)
         }
 
-        /// Принять одно соединение, прочитать запрос, ответить функцией.
+        /// Accept one connection, read the request, respond with the function.
         fn serve_once(
             listener: UnixListener,
             respond: impl FnOnce(Request) -> Response + Send + 'static,
@@ -1227,12 +1227,12 @@ mod tests {
                 let Ok((_stream, _)) = listener.accept() else {
                     return;
                 };
-                // Держим соединение открытым дольше клиентского дедлайна.
+                // Keep the connection open longer than the client's deadline.
                 std::thread::sleep(Duration::from_millis(400));
             });
             let err = request_at(&path, &Request::Ping, Duration::from_millis(100))
                 .expect_err("молчащий сервер должен дать таймаут");
-            // SO_RCVTIMEO на Linux даёт EAGAIN (WouldBlock), общий дедлайн — TimedOut.
+            // SO_RCVTIMEO on Linux gives EAGAIN (WouldBlock), the overall deadline gives TimedOut.
             assert!(
                 matches!(
                     err.kind(),
@@ -1252,8 +1252,8 @@ mod tests {
                 let Ok((stream, _)) = listener.accept() else {
                     return;
                 };
-                // Запрос прочитан (иначе закрытие даст RST вместо EOF),
-                // ответ не отправлен — чистое закрытие без ответа.
+                // The request was read (otherwise closing would give RST instead of EOF),
+                // no response sent — a clean close without a response.
                 let mut reader = BufReader::new(stream);
                 let mut line = String::new();
                 let _ = reader.read_line(&mut line);
@@ -1283,7 +1283,7 @@ mod tests {
                 let Ok((mut stream, _)) = listener.accept() else {
                     return;
                 };
-                // Поток без newline больше лимита: клиент обязан оборвать чтение.
+                // A stream without a newline exceeding the limit: the client must abort the read.
                 let junk = vec![b'x'; MAX_RESPONSE_BYTES + 1];
                 let _ = stream.write_all(&junk);
             });
@@ -1299,7 +1299,7 @@ mod tests {
             let req = Request::ApplyProfile {
                 toml: "x".repeat(MAX_REQUEST_BYTES + 1),
             };
-            // Пути заведомо нет: проверка размера обязана сработать до connect.
+            // The path is known to be absent: the size check must fire before connect.
             let path = std::env::temp_dir().join("flystation-ipc-mock-absent.sock");
             let _ = fs::remove_file(&path);
             let err = request_at(&path, &req, Duration::from_secs(2))

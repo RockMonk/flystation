@@ -1,7 +1,7 @@
-//! Асинхронные IPC-вызовы для UI. flystation_ipc::request — синхронный
-//! Unix-сокет, поэтому каждый вызов выполняется в spawn_blocking и НЕ
-//! блокирует потоки рантайма iced/tokio (аудит 2026-12-04, P2).
-//! Ожидание LED-записи — асинхронный сон, а не thread::sleep.
+//! Asynchronous IPC calls for the UI. flystation_ipc::request is a synchronous
+//! Unix socket, so every call runs in spawn_blocking and does NOT
+//! block the iced/tokio runtime threads (audit 2026-12-04, P2).
+//! Waiting for the LED write is an async sleep, not thread::sleep.
 
 use flystation_ipc::{
     DaemonStatus, DeviceInfo, InputEvent, LiveState, MotionSettings, Request, Response,
@@ -10,15 +10,15 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Default)]
 pub struct DaemonSnapshot {
-    /// Статус демона; None + error = демон недоступен.
+    /// Daemon status; None + error = daemon unavailable.
     pub status: Option<DaemonStatus>,
     pub error: Option<String>,
     pub profile_name: Option<String>,
-    /// Ошибка CurrentProfile отдельно от недоступности демона
-    /// (аудит этап 4): профиль не применён ≠ сервис мёртв.
+    /// CurrentProfile error kept separate from daemon unavailability
+    /// (audit stage 4): profile not applied ≠ service dead.
     pub profile_error: Option<String>,
     pub device_info: Option<DeviceInfo>,
-    /// Ошибка DeviceInfo отдельно (устройство может отсутствовать).
+    /// DeviceInfo error kept separate (the device may be absent).
     pub device_info_error: Option<String>,
     pub live_state: Option<LiveState>,
     pub live_error: Option<String>,
@@ -48,8 +48,8 @@ pub async fn load_snapshot() -> DaemonSnapshot {
             return snap;
         }
     }
-    // Ошибки CurrentProfile/DeviceInfo не глотаем (аудит этап 4):
-    // иначе UI врёт «профиль не применён» при живом демоне.
+    // Do not swallow CurrentProfile/DeviceInfo errors (audit stage 4):
+    // otherwise the UI lies "profile not applied" while the daemon is alive.
     match req(Request::CurrentProfile, timeout).await {
         Ok(resp) if resp.ok => snap.profile_name = resp.profile_name,
         Ok(resp) => {
@@ -90,7 +90,7 @@ pub async fn load_live_state() -> Result<LiveState, String> {
     }
 }
 
-/// События кнопок из буфера демона новее since_seq (запись макросов).
+/// Button events from the daemon buffer newer than since_seq (macro recording).
 pub async fn load_input_events(since_seq: u64) -> Result<Vec<InputEvent>, String> {
     match req(
         Request::GetInputEvents { since_seq },
@@ -108,8 +108,8 @@ pub async fn load_input_events(since_seq: u64) -> Result<Vec<InputEvent>, String
     }
 }
 
-/// Mute вывода движка на время записи макроса. Демон сам снимает mute
-/// через 10 с без продления, поэтому ошибка снятия не фатальна.
+/// Mute the engine output while recording a macro. The daemon lifts the mute
+/// itself after 10 s without renewal, so an unmute error is not fatal.
 pub async fn set_output_mute(muted: bool) -> Result<(), String> {
     match req(Request::SetOutputMute { muted }, Duration::from_millis(500)).await {
         Ok(resp) if resp.ok => Ok(()),
@@ -120,7 +120,7 @@ pub async fn set_output_mute(muted: bool) -> Result<(), String> {
     }
 }
 
-/// Установить частоту хост-опроса демоном (0 — авто, иначе 125/250/500/1000).
+/// Set the daemon's host polling rate (0 — auto, otherwise 125/250/500/1000).
 pub async fn set_polling_rate(hz: u16) -> Result<(), String> {
     match req(Request::SetPollingRate { hz }, Duration::from_secs(2)).await {
         Ok(resp) if resp.ok => Ok(()),
@@ -131,9 +131,9 @@ pub async fn set_polling_rate(hz: u16) -> Result<(), String> {
     }
 }
 
-/// Проверка вибрации: сервис ставит pending_rumble, сессия применяет
-/// его через RumbleMixer к физическому геймпаду (V1 — HID-пакет,
-/// XInput — evdev FF_RUMBLE; моторов триггеров у XInput нет).
+/// Rumble test: the service sets pending_rumble, the session applies
+/// it via RumbleMixer to the physical gamepad (V1 — HID packet,
+/// XInput — evdev FF_RUMBLE; XInput has no trigger motors).
 pub async fn send_rumble(
     left: u8,
     right: u8,
@@ -274,9 +274,9 @@ pub async fn import_profile_file(path: String) -> Result<(String, String), Strin
     })
     .await
     .map_err(|e| format!("задача импорта прервана: {e}"))??;
-    // parse без валидации → разрешаем ссылки на библиотеку паттернов →
-    // validate: импорт профиля со ссылкой на библиотечный паттерн не должен
-    // отклоняться как «паттерн не найден».
+    // parse without validation → allow references to the pattern library →
+    // validate: importing a profile that references a library pattern must not
+    // be rejected as "pattern not found".
     let mut profile = input_engine::profile::Profile::parse_toml(&toml)
         .map_err(|e| format!("неверный профиль в файле: {e}"))?;
     let lib = list_rumble_patterns().await.unwrap_or_default();
@@ -295,7 +295,7 @@ pub async fn delete_profile(name: String) -> Result<(), String> {
     }
 }
 
-/// Глобальная библиотека паттернов вибрации (фича rumble patterns).
+/// Global rumble pattern library (rumble patterns feature).
 pub async fn list_rumble_patterns() -> Result<Vec<input_engine::rumble::RumblePattern>, String> {
     match req(Request::ListRumblePatterns, Duration::from_millis(500)).await {
         Ok(resp) if resp.ok => Ok(resp.rumble_patterns.unwrap_or_default()),
@@ -366,9 +366,9 @@ pub async fn stop_rumble_preview() -> Result<(), String> {
     }
 }
 
-/// LED-конфиг устройства: демон ставит чтение в очередь сессии,
-/// поэтому при первом вызове может прийти ошибка «читается» —
-/// вызывающий код повторяет запрос через секунду.
+/// Device LED config: the daemon queues the read in the session,
+/// so the first call may return a "being read" error —
+/// the calling code retries the request after a second.
 pub async fn load_led_config(force: bool) -> Result<String, String> {
     match req(Request::GetLedConfig { force }, Duration::from_secs(2)).await {
         Ok(resp) if resp.ok => resp
@@ -381,7 +381,7 @@ pub async fn load_led_config(force: bool) -> Result<String, String> {
     }
 }
 
-/// Основной конфиг устройства (только чтение, сводка от демона).
+/// Main device config (read-only, summary from the daemon).
 pub async fn load_device_config(force: bool) -> Result<String, String> {
     match req(Request::GetDeviceConfig { force }, Duration::from_secs(2)).await {
         Ok(resp) if resp.ok => resp
@@ -394,16 +394,16 @@ pub async fn load_device_config(force: bool) -> Result<String, String> {
     }
 }
 
-/// Ожидание реального завершения записи LED в демоне.
-/// SetLed* в IPC отвечает сразу при постановке операции в очередь,
-/// а сама запись (бэкап, 50 пакетов, read-back) занимает секунды
-/// в сессии демона. До завершения GetLedConfig отдаёт ошибку
-/// «читается», после — готовую сводку при успехе или текст ошибки
-/// операции при провале (демон кладёт её в device_op_error).
-/// Сон асинхронный: поток рантайма не блокируется (аудит P2).
+/// Wait for the LED write to actually complete in the daemon.
+/// SetLed* in IPC responds immediately once the operation is queued,
+/// while the write itself (backup, 50 packets, read-back) takes seconds
+/// in the daemon session. Until it completes, GetLedConfig returns a
+/// "being read" error; afterwards — the finished summary on success or the operation's
+/// error text on failure (the daemon puts it into device_op_error).
+/// The sleep is async: the runtime thread is not blocked (audit P2).
 async fn wait_led_write_done() -> Result<(), String> {
-    // Транспортные ошибки подряд прерывают ожидание (аудит этап 4):
-    // смерть демона посреди записи раньше означала полные 60 с ожидания.
+    // Consecutive transport errors abort the wait (audit stage 4):
+    // the daemon dying mid-write previously meant a full 60 s wait.
     let mut transport_errors = 0u32;
     for _ in 0..120 {
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -437,10 +437,10 @@ async fn wait_led_write_done() -> Result<(), String> {
     Err("превышено время ожидания записи LED (60 с)".into())
 }
 
-/// Запись LED steady через демона (safety-модель: бэкап → запись →
-/// read-back → откат при несовпадении). Возвращает Ok только после
-/// фактического завершения операции в сессии демона, а не после
-/// постановки в очередь.
+/// Writing LED steady via the daemon (safety model: backup → write →
+/// read-back → rollback on mismatch). Returns Ok only after
+/// the operation actually completes in the daemon session, not after
+/// it is queued.
 pub async fn set_led_steady(rgb: [u8; 3], brightness: Option<u8>) -> Result<(), String> {
     match req(
         Request::SetLedSteady { rgb, brightness },
@@ -456,8 +456,8 @@ pub async fn set_led_steady(rgb: [u8; 3], brightness: Option<u8>) -> Result<(), 
     }
 }
 
-/// Запись LED streamlined через демона; ожидание завершения —
-/// как в set_led_steady.
+/// Writing LED streamlined via the daemon; waiting for completion —
+/// same as in set_led_steady.
 pub async fn set_led_streamlined(speed: u8, brightness: Option<u8>) -> Result<(), String> {
     match req(
         Request::SetLedStreamlined { speed, brightness },
@@ -473,9 +473,9 @@ pub async fn set_led_streamlined(speed: u8, brightness: Option<u8>) -> Result<()
     }
 }
 
-/// Аудит 2026-12-13 (P3-8): файловые операции IPC-клиента (импорт/экспорт
-/// профилей). Сокетные вызовы покрыты тестами flystation-ipc (mock-сервер)
-/// и flystation-cli (exit-коды/guard на mock-сокете).
+/// Audit 2026-12-13 (P3-8): file operations of the IPC client (profile
+/// import/export). Socket calls are covered by flystation-ipc tests (mock server)
+/// and flystation-cli (exit codes/guard on a mock socket).
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,8 +515,8 @@ mod tests {
             .expect_err("мусор не импортируется");
         assert!(err.contains("неверный профиль"), "{err}");
 
-        // Синтаксически валидный TOML, но профиль без слоёв — не проходит
-        // валидацию движка.
+        // Syntactically valid TOML, but a profile without layers does not pass
+        // the engine's validation.
         std::fs::write(&path, "name = \"x\"\ndevice = \"flydigi-v1\"\n").unwrap();
         let err = import_profile_file(path.display().to_string())
             .await

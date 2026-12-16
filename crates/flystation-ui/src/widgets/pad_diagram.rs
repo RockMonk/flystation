@@ -1,16 +1,16 @@
-//! Векторная схема Vader 4 Pro (UI 2.0, этап 6c.1): плоский векторный
-//! силуэт с грипами, вид сверху и сзади (M1–M4). Кнопки —
-//! кликабельные зоны с живыми подписями; нажатые из LiveState
-//! подсвечиваются акцентом, выбранные — кольцом, замапленные —
-//! бейджем назначения. Стики показывают живое отклонение,
-//! триггеры — живое заполнение, hat — подсветку направлений.
+//! Vector diagram of the Vader 4 Pro (UI 2.0, stage 6c.1): flat vector
+//! silhouette with grips, top view and back view (M1–M4). Buttons are
+//! clickable zones with live labels; pressed ones from LiveState
+//! are highlighted with the accent, the selected one with a ring, mapped ones
+//! with an assignment badge. Sticks show live deflection,
+//! triggers show live fill, the hat shows direction highlighting.
 //!
-//! Позиции уточнены пользователем 2026-12-05/06: C/Z на линии,
-//! параллельной A–B (ниже и чуть правее A/B, у правого грипа), сдвинуты
-//! левее; крестовина на одной высоте с правым стиком и правее левого;
-//! на виде сзади M1/M3 — правая сторона (M1 крайняя), M2/M4 — левая
-//! (M2 крайняя). Схема рисуется в системе 640×400 и масштабируется
-//! под доступный размер виджета (scale-to-fit ≤ 1, по центру).
+//! Positions refined by the user on 2026-12-05/06: C/Z on a line
+//! parallel to A–B (below and slightly right of A/B, by the right grip), shifted
+//! left; the D-pad at the same height as the right stick and right of the left one;
+//! on the back view M1/M3 are the right side (M1 outermost), M2/M4 the left
+//! (M2 outermost). The diagram is drawn in a 640×400 system and scales
+//! to the available widget size (scale-to-fit ≤ 1, centered).
 
 use crate::theme;
 use flystation_ipc::LiveState;
@@ -19,20 +19,20 @@ use iced::mouse;
 use iced::widget::canvas::{self, Event, Frame, Geometry, Path, Text};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector};
 
-/// Видимая область схемы: поля слева/справа/снизу уменьшены в 2.4 раза
-/// (замечание пользователя 2026-12-06), чтобы пад занимал больше места
-/// в карточке. Координаты кнопок остаются в исходной системе 640×400;
-/// виджет показывает окно 524×373 со смещением (58, 0).
+/// Visible area of the diagram: the left/right/bottom margins were reduced
+/// by a factor of 2.4 (user feedback 2026-12-06) so the pad takes more space
+/// in the card. Button coordinates stay in the original 640×400 system;
+/// the widget shows a 524×373 window with offset (58, 0).
 pub const PAD_WIDTH: f32 = 524.0;
 pub const PAD_HEIGHT: f32 = 373.0;
 pub const PAD_ORIGIN_X: f32 = 58.0;
 pub const PAD_ORIGIN_Y: f32 = 0.0;
-/// Центр крестовины: выровнен с правым стиком по высоте (замечание
-/// пользователя 2026-12-06) и сдвинут правее, чтобы не мешать левому стику.
+/// D-pad center: aligned in height with the right stick (user feedback
+/// 2026-12-06) and shifted right so it does not interfere with the left stick.
 pub const DPAD_CENTER: (f32, f32) = (260.0, 228.0);
 
-/// Масштаб и центрирующее смещение видимой области под bounds виджета:
-/// вписываем целиком, не увеличиваем больше 1:1, центрируем.
+/// Scale and centering offset of the visible area for the widget bounds:
+/// fit entirely, never upscale beyond 1:1, center.
 fn fit_transform(bounds: Rectangle) -> (f32, Vector) {
     let s = (bounds.width / PAD_WIDTH)
         .min(bounds.height / PAD_HEIGHT)
@@ -53,26 +53,26 @@ pub enum PadView {
     Back,
 }
 
-/// Кнопки Vader 4 Pro, отсутствующие в XInput-режиме (Xbox-раскладка):
-/// задние M1–M4, дополнительные C/Z и Capture.
+/// Vader 4 Pro buttons absent in XInput mode (Xbox layout):
+/// rear M1–M4, extra C/Z and Capture.
 pub const XINPUT_HIDDEN_BUTTONS: [&str; 8] = ["M1", "M2", "M3", "M4", "C", "Z", "CAPTURE", "FN"];
 
-/// true, если кнопка отсутствует в XInput-режиме.
+/// true if the button is absent in XInput mode.
 pub fn is_xinput_hidden(name: &str) -> bool {
     XINPUT_HIDDEN_BUTTONS.contains(&name)
 }
 
-/// Кнопки Vader 4 Pro, отсутствующие у Switch Pro Controller:
-/// задние M1–M4 и дополнительные C/Z. Capture у Switch Pro есть.
+/// Vader 4 Pro buttons absent on the Switch Pro Controller:
+/// rear M1–M4 and extra C/Z. The Switch Pro does have Capture.
 pub const SWITCH_HIDDEN_BUTTONS: [&str; 7] = ["M1", "M2", "M3", "M4", "C", "Z", "FN"];
 
-/// true, если кнопка отсутствует у Switch Pro Controller.
+/// true if the button is absent on the Switch Pro Controller.
 pub fn is_switch_hidden(name: &str) -> bool {
     SWITCH_HIDDEN_BUTTONS.contains(&name)
 }
 
-/// Живое состояние для схемы: нормализованные оси (-1..1) и
-/// триггеры (0..1), hat строкой из LiveState.
+/// Live state for the diagram: normalized axes (-1..1) and
+/// triggers (0..1), hat as a string from LiveState.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PadLive {
     pub hat: String,
@@ -98,7 +98,7 @@ impl PadLive {
     }
 }
 
-/// Позиция и радиус кликабельной зоны кнопки: (x, y, r).
+/// Position and radius of a button's clickable zone: (x, y, r).
 pub fn button_pos(name: &str, view: PadView) -> Option<(f32, f32, f32)> {
     let pos = match (view, name) {
         (PadView::Top, "LT") => (197.0, 38.0, 22.0),
@@ -111,9 +111,9 @@ pub fn button_pos(name: &str, view: PadView) -> Option<(f32, f32, f32)> {
         (PadView::Top, "START") => (359.0, 112.0, 10.0),
         (PadView::Top, "GUIDE") => (324.0, 156.0, 13.0),
         (PadView::Top, "CAPTURE") => (289.0, 156.0, 10.0),
-        // FN (V1 байт 8 бит 0, этап 3 аудита): зона под GUIDE в центре.
-        // Точное физическое место не верифицировано — зона кликабельна,
-        // подпись рисуется там же.
+        // FN (V1 byte 8 bit 0, audit stage 3): zone below GUIDE in the center.
+        // The exact physical location is not verified — the zone is clickable,
+        // the label is drawn there too.
         (PadView::Top, "FN") => (324.0, 196.0, 10.0),
         (PadView::Top, "Y") => (432.0, 112.0, 17.0),
         (PadView::Top, "X") => (396.0, 148.0, 17.0),
@@ -143,30 +143,30 @@ pub struct PadDiagram {
     pub pressed: Vec<String>,
     pub selected: Option<String>,
     pub view: PadView,
-    /// Бейджи назначений: (имя кнопки, короткая подпись действия).
+    /// Assignment badges: (button name, short action label).
     pub mapped: Vec<(String, String)>,
     pub live: Option<PadLive>,
-    /// true — режим XInput: M1–M4 и C/Z не рисуются и не кликабельны.
+    /// true — XInput mode: M1–M4 and C/Z are not drawn and not clickable.
     pub xinput: bool,
-    /// true — Switch Pro: M1–M4 и C/Z отсутствуют, есть CAPTURE.
+    /// true — Switch Pro: M1–M4 and C/Z are absent, CAPTURE exists.
     pub switch_pro: bool,
-    /// true — Sony (DS4/DualSense/Edge): C/Z и FN отсутствуют;
-    /// M1–M4 только у Edge (`sony_edge`).
+    /// true — Sony (DS4/DualSense/Edge): C/Z and FN are absent;
+    /// M1–M4 only on the Edge (`sony_edge`).
     pub sony: bool,
-    /// true — DualSense Edge: задние лепестки M1–M4 рисуются на виде сзади.
+    /// true — DualSense Edge: the rear paddles M1–M4 are drawn on the back view.
     pub sony_edge: bool,
-    /// Есть ли на входной модели C/Z (у Apex 4 их нет).
+    /// Whether the input model has C/Z (Apex 4 does not).
     pub has_cz: bool,
-    /// Цвет бейджей назначений = цвет активного слоя (Base — циан,
-    /// Shift 1–4 — палитра). Задаётся вызывающим из theme::layer_color.
+    /// Assignment badge color = active layer color (Base is cyan,
+    /// Shift 1–4 use the palette). Set by the caller from theme::layer_color.
     pub badge_color: Color,
-    /// false — только просмотр (Обзор): клики и hover игнорируются.
+    /// false — view only (Overview): clicks and hover are ignored.
     pub interactive: bool,
 }
 
 impl PadDiagram {
-    /// Курсор в координатах схемы 640×400 (обратно к fit_transform
-    /// и смещению видимой области).
+    /// Cursor in the 640×400 diagram coordinates (inverse of fit_transform
+    /// and the visible-area offset).
     fn cursor_in_pad(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Point> {
         let (s, off) = fit_transform(bounds);
         if s <= f32::EPSILON {
@@ -196,8 +196,8 @@ impl PadDiagram {
         None
     }
 
-    /// Кнопка отсутствует на устройстве: скрыта в режимах вывода,
-    /// у моделей без C/Z (Apex 4) и у Sony без лепестков.
+    /// The button is absent on the device: hidden in the output modes,
+    /// on models without C/Z (Apex 4) and on Sony without paddles.
     fn hidden_button(&self, name: &str) -> bool {
         (self.xinput && is_xinput_hidden(name))
             || (self.switch_pro && is_switch_hidden(name))
@@ -208,7 +208,7 @@ impl PadDiagram {
     }
 }
 
-/// Силуэт пада с грипами (общий для обоих видов).
+/// Pad silhouette with grips (shared by both views).
 fn body_path() -> Path {
     Path::new(|b| {
         b.move_to(Point::new(160.0, 92.0));
@@ -336,14 +336,14 @@ impl canvas::Program<String> for PadDiagram {
         };
 
         let mut frame = Frame::new(renderer, bounds.size());
-        // Видимая область 524×373 (поля обрезаны) вписывается в bounds;
-        // координаты кнопок остаются в исходной системе 640×400.
+        // The visible area 524×373 (margins trimmed) is fitted into bounds;
+        // button coordinates stay in the original 640×400 system.
         let (s, off) = fit_transform(bounds);
         frame.translate(off);
         frame.scale(s);
         frame.translate(Vector::new(-PAD_ORIGIN_X, -PAD_ORIGIN_Y));
 
-        // Силуэт корпуса.
+        // Body silhouette.
         let body_shape = body_path();
         frame.fill(&body_shape, body);
         frame.stroke(
@@ -353,7 +353,7 @@ impl canvas::Program<String> for PadDiagram {
                 .with_width(2.0),
         );
 
-        // Плечевые кнопки: LT/RT (триггеры) и LB/RB (бамперы).
+        // Shoulder buttons: LT/RT (triggers) and LB/RB (bumpers).
         for (name, rx, ry, rw, rh) in [
             ("LT", 150.0, 24.0, 95.0, 28.0),
             ("RT", 395.0, 24.0, 95.0, 28.0),
@@ -386,9 +386,9 @@ impl canvas::Program<String> for PadDiagram {
                     .with_color(cap_edge)
                     .with_width(1.5),
             );
-            // Живое заполнение триггера: пропорционально ходу даже при
-            // цифровом нажатии. В DInput бит LT/RT ставится рано, и без
-            // этого триггер выглядел просто подсвеченным целиком.
+            // Live trigger fill: proportional to travel even on a digital
+            // press. In DInput the LT/RT bit is set early, and without this
+            // the trigger would just look fully highlighted.
             if is_trigger && trigger_v > 0.01 {
                 let fill_h = (rh - 6.0) * trigger_v.clamp(0.0, 1.0);
                 let bar = Path::rounded_rectangle(
@@ -434,7 +434,7 @@ impl canvas::Program<String> for PadDiagram {
             self.draw_back(&mut frame, state, &colors);
         }
 
-        // Бейджи назначений поверх кнопок.
+        // Assignment badges on top of the buttons.
         for (name, badge) in &self.mapped {
             if (self.xinput && is_xinput_hidden(name))
                 || (self.switch_pro && is_switch_hidden(name))
@@ -464,8 +464,8 @@ impl canvas::Program<String> for PadDiagram {
             frame.fill_text(badge_text);
         }
 
-        // Hover-тултип: «A → Space» у кнопки под курсором (только
-        // просмотр в «Обзоре» не интерактивен — без тултипа).
+        // Hover tooltip: «A → Space» at the button under the cursor (the
+        // read-only view in "Overview" is not interactive — no tooltip).
         if self.interactive {
             if let Some(name) = state.as_ref() {
                 if let Some((x, y, r)) = button_pos(name, self.view) {
@@ -509,7 +509,7 @@ impl canvas::Program<String> for PadDiagram {
     }
 }
 
-/// Цвета схемы, выведенные из темы: один источник для всех элементов.
+/// Diagram colors derived from the theme: one source for all elements.
 struct PadColors {
     bg: Color,
     text: Color,
@@ -522,7 +522,7 @@ struct PadColors {
     dark: bool,
 }
 
-/// Параметры круглой кнопки на схеме.
+/// Parameters of a round button on the diagram.
 struct RoundButton<'a> {
     name: &'a str,
     x: f32,
@@ -533,7 +533,7 @@ struct RoundButton<'a> {
 
 impl PadDiagram {
     fn draw_top(&self, frame: &mut Frame, hovered: &Option<String>, c: &PadColors) {
-        // Стики: кольцо и колпачок с живым отклонением.
+        // Sticks: ring and cap with live deflection.
         for (name, ax, ay) in [("LS", 202.0, 148.0), ("RS", 372.0, 228.0)] {
             let r = if name == "LS" { 30.0 } else { 28.0 };
             let center = Point::new(ax, ay);
@@ -578,7 +578,7 @@ impl PadDiagram {
             frame.fill_text(label(name, ax, ay + r + 11.0, 10.0, c.muted));
         }
 
-        // Крестовина: hat подсвечивает активное направление.
+        // D-pad: the hat highlights the active direction.
         let (cx, cy) = DPAD_CENTER;
         let hat = self
             .live
@@ -618,7 +618,7 @@ impl PadDiagram {
         );
         frame.fill(&center_sq, c.cap);
 
-        // ABXY: узнаваемые приглушённые цвета глифов.
+        // ABXY: recognizable muted glyph colors.
         let abxy = [
             (
                 "Y",
@@ -704,7 +704,7 @@ impl PadDiagram {
             );
         }
 
-        // FN — только Flydigi V1 (не XInput/Switch Pro/Sony), под Home по центру.
+        // FN — Flydigi V1 only (not XInput/Switch Pro/Sony), below Home in the center.
         if !self.xinput && !self.switch_pro && !self.sony {
             let (x, y, r) = button_pos("FN", PadView::Top).expect("FN есть на виде сверху");
             self.draw_round_button(
@@ -722,7 +722,7 @@ impl PadDiagram {
             frame.fill_text(label("FN", x, y + r + 11.0, 8.0, c.muted));
         }
 
-        // Capture — только Switch Pro, слева от Home.
+        // Capture — Switch Pro only, left of Home.
         if self.switch_pro {
             let (x, y, r) =
                 button_pos("CAPTURE", PadView::Top).expect("CAPTURE есть на виде сверху");
@@ -741,9 +741,9 @@ impl PadDiagram {
             frame.fill_text(label("CAPTURE", x, y + r + 11.0, 8.0, c.muted));
         }
 
-        // C/Z — у правого грипа, на линии, параллельной A–B
-        // (подтверждено пользователем 2026-12-05, сдвинуты левее 06-го).
-        // В XInput-режиме, у Sony и у Apex 4 C/Z нет — не рисуем.
+        // C/Z — by the right grip, on a line parallel to A–B
+        // (confirmed by the user 2026-12-05, shifted left on the 6th).
+        // In XInput mode, on Sony and on Apex 4 there is no C/Z — do not draw.
         for name in ["C", "Z"]
             .into_iter()
             .filter(|_| !self.xinput && !self.switch_pro && !self.sony && self.has_cz)
@@ -765,12 +765,12 @@ impl PadDiagram {
     }
 
     fn draw_back(&self, frame: &mut Frame, hovered: &Option<String>, c: &PadColors) {
-        // В XInput, Switch Pro и у Sony без лепестков вида сзади нет.
+        // In XInput, Switch Pro and Sony without paddles there is no back view.
         if self.xinput || self.switch_pro || (self.sony && !self.sony_edge) {
             return;
         }
-        // Вид сзади зеркалит стороны: физические правые M1/M3 —
-        // слева на изображении, левые M2/M4 — справа; M1/M2 крайние.
+        // The back view mirrors the sides: physical right M1/M3 are
+        // on the left of the image, left M2/M4 on the right; M1/M2 outermost.
         for (name, x, y) in [
             ("M1", 240.0, 185.0),
             ("M2", 400.0, 185.0),
@@ -850,8 +850,8 @@ mod tests {
         assert!(cx > rsx && zx > rsx, "C/Z правее правого стика");
         assert!(cy > ay && zy > by, "C/Z ниже A и B");
         assert!(cx > ax && zx > bx, "C/Z правее A и B");
-        // Линия C–Z параллельна A–B: оба вектора идут вверх-вправо
-        // под 45° (dx = -dy), Z выше C.
+        // The C–Z line is parallel to A–B: both vectors go up-right
+        // at 45° (dx = -dy), Z above C.
         assert!(zy < cy, "Z выше C, как B выше A");
         assert!((zx - cx) > 0.0 && (cy - zy) > 0.0);
         assert!(((zx - cx) - (cy - zy)).abs() < 2.0, "C–Z параллельна A–B");
@@ -874,18 +874,18 @@ mod tests {
         ));
         assert!((s - 1.0).abs() < 1e-6);
         assert!(off.x.abs() < 1e-6 && off.y.abs() < 1e-6);
-        // Половинный размер — масштаб 0.5, без смещения.
+        // Half size — scale 0.5, no offset.
         let (s, off) = fit_transform(Rectangle::new(
             Point::ORIGIN,
             Size::new(PAD_WIDTH / 2.0, PAD_HEIGHT / 2.0),
         ));
         assert!((s - 0.5).abs() < 1e-6);
         assert!(off.x.abs() < 1e-6 && off.y.abs() < 1e-6);
-        // Широкие bounds: масштаб по высоте, центрирование по горизонтали.
+        // Wide bounds: scale by height, center horizontally.
         let (s, off) = fit_transform(Rectangle::new(Point::ORIGIN, Size::new(1000.0, PAD_HEIGHT)));
         assert!((s - 1.0).abs() < 1e-6);
         assert!((off.x - (1000.0 - PAD_WIDTH) / 2.0).abs() < 1e-6);
-        // Больше 1:1 не увеличиваем.
+        // Never upscale beyond 1:1.
         let (s, _) = fit_transform(Rectangle::new(Point::ORIGIN, Size::new(1280.0, 800.0)));
         assert!((s - 1.0).abs() < 1e-6);
     }
@@ -896,9 +896,9 @@ mod tests {
         let (m2x, m2y, _) = button_pos("M2", PadView::Back).unwrap();
         let (m3x, m3y, _) = button_pos("M3", PadView::Back).unwrap();
         let (m4x, m4y, _) = button_pos("M4", PadView::Back).unwrap();
-        // Правая сторона (M1/M3) на виде сзади — слева изображения.
+        // The right side (M1/M3) on the back view is on the left of the image.
         assert!(m1x < m2x && m3x < m4x && m1x < m4x && m3x < m2x);
-        // M1/M2 крайние (дальше от центра), M3/M4 внутренние.
+        // M1/M2 outermost (farther from the center), M3/M4 inner.
         assert!(m1x < m3x, "M1 крайняя правая");
         assert!(m2x > m4x, "M2 крайняя левая");
         assert_eq!(m1y, m2y, "крайние на одной высоте");

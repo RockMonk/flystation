@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
@@ -37,8 +37,8 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 udev = { version = "0.9", features = ["send"] }
 
-# Единые линты для всех крейтов: новый крейт обязан добавить
-# `[lints] workspace = true`, иначе настройки не применятся.
+# Unified lints for all crates: a new crate must add
+# `[lints] workspace = true`, otherwise the settings won't apply.
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 

@@ -1,9 +1,9 @@
-//! Панель «Виброотклик» в маппинге: настройка силы моторов и
-//! проверка вибрации на живом геймпаде через сервис
-//! (Request::Rumble → pending_rumble → RumbleMixer в сессии).
-//! Общий уровень пишется в профиль (rumble_level) и масштабирует
-//! игровую FF и комбо в микшере демона; сила моторов и длительность —
-//! только для проверки, тест применяет уровень черновика сразу.
+//! "Rumble feedback" panel in mapping: motor strength tuning and
+//! vibration testing on a live gamepad through the service
+//! (Request::Rumble → pending_rumble → RumbleMixer in the session).
+//! The overall level is written to the profile (rumble_level) and scales
+//! game FF and combos in the daemon's mixer; motor strengths and duration
+//! are for testing only — the test applies the draft level immediately.
 
 use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::theme;
@@ -21,31 +21,31 @@ pub enum RumbleMessage {
     LevelChanged(f32),
     Test,
     Stop,
-    /// Ручной ввод числа: клик по числу открывает поле, Enter применяет.
+    /// Manual number entry: clicking the number opens a field, Enter applies.
     NumberEditStarted(NumberTarget),
     NumberTextChanged(String),
     NumberSubmitted,
 }
 
-/// Состояние панели для `view`: одним параметром вместо семи,
-/// чтобы не ловить clippy `too_many_arguments`.
+/// Panel state for `view`: a single parameter instead of seven,
+/// to avoid clippy `too_many_arguments`.
 pub struct RumbleViewState<'a> {
     pub left: f32,
     pub right: f32,
     pub left_trigger: f32,
     pub right_trigger: f32,
     pub duration_ms: f32,
-    /// Общий уровень вибрации профиля, 0..=100 %.
+    /// Overall profile rumble level, 0..=100 %.
     pub level: f32,
     pub xinput: bool,
     pub switch_pro: bool,
-    /// Есть ли на входной модели отдельные моторы триггеров
-    /// (у Apex 4 / Vader 3 Pro их нет — ползунки LT/RT скрываем).
+    /// Whether the input model has separate trigger motors
+    /// (Apex 4 / Vader 3 Pro don't — the LT/RT sliders are hidden).
     pub has_trigger_rumble: bool,
     pub number_edit: Option<&'a NumberEdit>,
 }
 
-/// Число-кнопка ручного ввода для сообщений этой страницы.
+/// Manual-entry number button for this page's messages.
 fn nf<'a>(
     target: NumberTarget,
     display: String,
@@ -132,8 +132,8 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
         number_edit,
         RumbleMessage::RightChanged,
     ));
-    // В XInput отдельных моторов триггеров нет: LT идёт в левый мотор,
-    // RT — в правый, подписываем это прямо на ползунках (P1).
+    // XInput has no separate trigger motors: LT goes to the left motor,
+    // RT to the right; we label this directly on the sliders (P1).
     let lt_label: &str = if xinput || switch_pro {
         "Левый триггер LT → левый мотор"
     } else {
@@ -144,10 +144,10 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
     } else {
         "Правый триггер RT"
     };
-    // В XInput/Switch Pro отдельных моторов триггеров нет, но LT/RT при
-    // проверке добавляются к основным моторам — ползунки оставляем.
-    // У Apex 4 / Vader 3 Pro каналов триггеров нет вовсе (демон обнуляет
-    // их в V1-команде), поэтому ползунки скрываем и поясняем текстом.
+    // XInput/Switch Pro have no separate trigger motors, but during testing
+    // LT/RT are added to the main motors — keep the sliders.
+    // Apex 4 / Vader 3 Pro have no trigger channels at all (the daemon zeroes
+    // them in the V1 command), so hide the sliders and explain in text.
     let show_triggers = has_trigger_rumble || xinput || switch_pro;
     if show_triggers {
         col = col.push(motor_row(

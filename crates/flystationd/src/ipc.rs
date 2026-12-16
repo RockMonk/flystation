@@ -1,6 +1,6 @@
-//! IPC-сервер демона: Unix-сокет, один запрос — один ответ (NDJSON).
-//! Состояние демона (подключение, метрики, device info, pending rumble)
-//! хранится в SharedState и обновляется из run_session.
+//! Daemon IPC server: Unix socket, one request — one response (NDJSON).
+//! Daemon state (connection, metrics, device info, pending rumble)
+//! is kept in SharedState and updated from run_session.
 
 use flystation_ipc::{DaemonStatus, DeviceInfo, InputEvent, MotionSettings, Request, Response};
 use std::collections::VecDeque;
@@ -12,42 +12,42 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Максимальный размер одного IPC-запроса: TOML профиля с записанным
-/// макросом (до ~4000 шагов) помещается с запасом; защита от
-/// неограниченной аллокации (аудит P3).
-/// Лимит размера запроса — общий с клиентами, из flystation-ipc (P1).
+/// Maximum size of a single IPC request: a profile TOML with a recorded
+/// macro (up to ~4000 steps) fits with room to spare; protection against
+/// unbounded allocation (audit P3).
+/// The request size limit is shared with clients, from flystation-ipc (P1).
 const MAX_REQUEST_BYTES: usize = flystation_ipc::MAX_REQUEST_BYTES;
 
-/// Максимум одновременных IPC-соединений: лишние отклоняются сразу,
-/// чтобы локальный процесс не мог исчерпать потоки демона (аудит P1).
+/// Maximum simultaneous IPC connections: extras are rejected immediately
+/// so a local process cannot exhaust the daemon's threads (audit P1).
 const MAX_CONNECTIONS: usize = 16;
 
-/// Общий дедлайн чтения одного IPC-запроса (аудит 2026-12-10):
-/// сокетный таймаут 2 с на каждый fill_buf не спасал от slow-loris —
-/// клиент, присылающий по байту чаще раза в 2 с, держал соединение
-/// и слот бесконечно. Теперь всё сообщение — не дольше этого бюджета.
+/// Overall deadline for reading one IPC request (audit 2026-12-10):
+/// a 2 s socket timeout per fill_buf did not protect against slow-loris —
+/// a client sending one byte more often than every 2 s held the connection
+/// and the slot forever. Now the whole message must fit this budget.
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(5);
 
-/// TTL queued-операции с конфигом устройства (аудит 2026-12-10): операция,
-/// поставленная при отключённом паде и «отправленная» в ok-ответе,
-/// раньше выполнялась при следующем подключении спустя любое время.
-/// Теперь протухшую операцию отменяем с явной ошибкой.
+/// TTL of a queued device config operation (audit 2026-12-10): an operation
+/// queued while the pad was disconnected and "sent" in an ok response
+/// used to execute at the next connection after any amount of time.
+/// Now an expired operation is cancelled with an explicit error.
 pub const DEVICE_OP_TTL: Duration = Duration::from_secs(10);
 
-/// Кап размера файла профиля на диске при чтении/перечислении:
-/// огромный или специальный файл не должен удерживать IPC-поток.
+/// Cap on the profile file size on disk when reading/listing:
+/// a huge or special file must not hold up an IPC thread.
 const MAX_PROFILE_FILE_BYTES: u64 = 1024 * 1024;
 
-/// Сериализация записи профилей между IPC-потоками (tmp+rename внутри — атомарно).
+/// Serializes profile writes across IPC threads (tmp+rename inside — atomic).
 static PROFILE_SAVE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Кольцевой буфер событий кнопок для записи макросов: ~4096 переходов
-/// (минуты активной игры). UI опрашивает буфер каждые 100 мс во время
-/// записи, поэтому переполнение возможно только без записи.
+/// Ring buffer of button events for macro recording: ~4096 transitions
+/// (minutes of active play). The UI polls the buffer every 100 ms while
+/// recording, so overflow is only possible without recording.
 pub const INPUT_EVENT_CAP: usize = 4096;
 
-/// Mute вывода снимается сам через 10 с без продления: краш UI во время
-/// записи макроса не оставляет виртуальные устройства заглушёнными.
+/// Output mute lifts itself after 10 s without renewal: a UI crash during
+/// macro recording does not leave the virtual devices muted.
 pub const OUTPUT_MUTE_TTL_MS: u64 = 10_000;
 
 pub fn now_wall_ms() -> u64 {
@@ -57,13 +57,13 @@ pub fn now_wall_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Mute активен, пока не истёк дедлайн (настенные часы демона).
+/// Mute is active until the deadline expires (daemon wall clock).
 pub fn mute_active(until_ms: Option<u64>, now_ms: u64) -> bool {
     until_ms.map(|t| now_ms < t).unwrap_or(false)
 }
 
-/// Записать переход кнопки в кольцевой буфер сессии. Вызывается только
-/// на изменениях (не каждый кадр) — аллокации вне горячего пути.
+/// Record a button transition into the session's ring buffer. Called only
+/// on changes (not every frame) — allocations stay off the hot path.
 pub fn push_input_event(s: &mut SharedState, timestamp_ms: u64, button: &str, pressed: bool) {
     s.input_event_seq += 1;
     s.input_events.push_back(InputEvent {
@@ -78,8 +78,8 @@ pub fn push_input_event(s: &mut SharedState, timestamp_ms: u64, button: &str, pr
     }
 }
 
-/// Записать снимок аналога (стики/триггеры) в тот же буфер. Вызывается
-/// во время записи макроса с прореживанием по времени и deadband.
+/// Record an analog snapshot (sticks/triggers) into the same buffer. Called
+/// during macro recording with time-based decimation and a deadband.
 pub fn push_analog_event(
     s: &mut SharedState,
     timestamp_ms: u64,
@@ -98,7 +98,7 @@ pub fn push_analog_event(
     }
 }
 
-/// События буфера новее since_seq, в порядке возникновения.
+/// Buffer events newer than since_seq, in order of occurrence.
 fn events_since(s: &SharedState, since_seq: u64) -> Vec<InputEvent> {
     s.input_events
         .iter()
@@ -107,9 +107,9 @@ fn events_since(s: &SharedState, since_seq: u64) -> Vec<InputEvent> {
         .collect()
 }
 
-/// read_line с лимитом размера и общим дедлайном: строка длиннее cap
-/// или сообщение дольше deadline — ошибка, а не неограниченный рост
-/// буфера/удержание соединения (slow-loris, аудит 2026-12-10).
+/// read_line with a size cap and an overall deadline: a line longer than cap
+/// or a message taking longer than deadline is an error, not unbounded buffer
+/// growth / connection holding (slow-loris, audit 2026-12-10).
 fn read_line_capped(
     reader: &mut BufReader<UnixStream>,
     cap: usize,
@@ -179,11 +179,11 @@ pub struct PendingProfile {
     pub toml: String,
 }
 
-/// Операция с конфигом устройства для сессии демона (этап 6.5).
-/// IPC только ставит её в очередь — сессия выполняет чтение/запись
-/// на том же hidraw, что и ввод, чтобы не было двух владельцев HID.
-/// Чтение/запись занимают секунды, поэтому ответ IPC — сразу, а
-/// результат появляется в led_summary/device_summary/device_op_error.
+/// Device config operation for the daemon session (stage 6.5).
+/// IPC only queues it — the session performs the read/write
+/// on the same hidraw as input, so there are no two owners of the HID.
+/// Reads/writes take seconds, so the IPC response is immediate, and
+/// the result appears in led_summary/device_summary/device_op_error.
 #[derive(Debug, Clone)]
 pub enum DeviceConfigOp {
     ReadLed,
@@ -196,41 +196,41 @@ pub enum DeviceConfigOp {
         speed: u8,
         brightness: Option<u8>,
     },
-    /// Запись подсветки V1-моделей (Vader 2 / 2 Pro): LED-блоба у них нет,
-    /// патчим Basic LED в основном конфиге (транспорт — команды 235/234,
-    /// результат — в LED-слот). Ставит IPC-хендлер вместо SetLedSteady,
-    /// когда модель определена как packed-gyro.
+    /// Lighting write for V1 models (Vader 2 / 2 Pro): they have no LED blob,
+    /// we patch Basic LED in the main config (transport — commands 235/234,
+    /// result — into the LED slot). Queued by the IPC handler instead of
+    /// SetLedSteady when the model is identified as packed-gyro.
     SetLedV1Steady {
         rgb: [u8; 3],
         brightness: Option<u8>,
     },
-    /// См. SetLedV1Steady (режим streamlined: mode=1, period от скорости).
+    /// See SetLedV1Steady (streamlined mode: mode=1, period from speed).
     SetLedV1Streamlined {
         speed: u8,
         brightness: Option<u8>,
     },
-    /// Сырой LED-блоб целиком (CLI restore через демона, этап 2 аудита).
+    /// Raw LED blob in full (CLI restore via the daemon, audit stage 2).
     SetLedBlob {
         blob: Vec<u8>,
     },
-    /// Сырой основной config-блоб целиком (CLI restore/stick-curve).
+    /// Raw main config blob in full (CLI restore/stick-curve).
     SetDeviceConfig {
         blob: Vec<u8>,
     },
-    /// Аварийный откат LED-блоба из журнала намерения (device_op):
-    /// в IPC-очередь извне не ставится, только сессией при старте.
+    /// Emergency rollback of the LED blob from the intent journal (device_op):
+    /// never queued via IPC from outside, only by the session at startup.
     RollbackLed {
         backup: Vec<u8>,
     },
-    /// Аварийный откат основного конфига из журнала (см. RollbackLed).
+    /// Emergency rollback of the main config from the journal (see RollbackLed).
     RollbackDeviceConfig {
         backup: Vec<u8>,
     },
 }
 
 impl DeviceConfigOp {
-    /// LED-операция (true) или основной конфиг (false): определяет,
-    /// в какой слот результата/ошибки писать итог.
+    /// LED operation (true) or main config (false): determines
+    /// which result/error slot the outcome is written to.
     pub fn is_led(&self) -> bool {
         !matches!(
             self,
@@ -241,7 +241,7 @@ impl DeviceConfigOp {
     }
 }
 
-/// Истекла ли queued-операция по TTL (аудит 2026-12-10): now >= queued + TTL.
+/// Whether a queued operation has expired by TTL (audit 2026-12-10): now >= queued + TTL.
 pub fn device_op_expired(queued_at: Option<Instant>, now: Instant) -> bool {
     match queued_at {
         Some(at) => now.duration_since(at) >= DEVICE_OP_TTL,
@@ -253,47 +253,47 @@ pub fn device_op_expired(queued_at: Option<Instant>, now: Instant) -> bool {
 pub struct SharedState {
     pub device_connected: bool,
     pub device_path: Option<String>,
-    /// Тип подключённого устройства: "flydigi-v1" или "xinput".
+    /// Type of the connected device: "flydigi-v1" or "xinput".
     pub device_kind: String,
     pub frames_hz: u64,
-    /// Установленная частота хост-опроса (Гц); 0 — авто (нативный поток).
+    /// Configured host polling rate (Hz); 0 — auto (native stream).
     pub polling_rate_hz: u16,
     pub latency_p50_us: u64,
     pub latency_p95_us: u64,
     pub latency_max_us: u64,
     pub device_info: Option<DeviceInfo>,
     pub pending_rumble: Option<RumbleRequest>,
-    /// Превью паттерна вибрации (панель «Паттерны вибрации»): плеер
-    /// крутится в сессии до «Стоп» или завершения. None — превью нет.
+    /// Rumble pattern preview ("Rumble patterns" panel): the player
+    /// runs in the session until "Stop" or completion. None — no preview.
     pub rumble_preview: Option<input_engine::combos::ComboPlayer>,
     pub active_profile_name: Option<String>,
     pub pending_profile: Option<PendingProfile>,
     pub live_state: Option<flystation_ipc::LiveState>,
     pub pending_device_op: Option<DeviceConfigOp>,
-    /// Когда операция поставлена в очередь (TTL DEVICE_OP_TTL).
+    /// When the operation was queued (TTL DEVICE_OP_TTL).
     pub pending_device_op_queued_at: Option<Instant>,
     pub led_summary: Option<String>,
     pub device_summary: Option<String>,
-    /// Ошибки операций раздельно по типу (аудит 2026-12-10): общий слот
-    /// «съедался» первым опросившим клиентом чужой операции.
+    /// Operation errors kept separately by type (audit 2026-12-10): a shared
+    /// slot was "consumed" by the first client to poll someone else's operation.
     pub led_op_error: Option<String>,
     pub device_cfg_error: Option<String>,
     pub device_op_busy: bool,
-    /// Тип активной (выполняющейся) операции для маршрутизации ошибки
-    /// при отключении устройства посреди неё.
+    /// Type of the active (running) operation for routing the error
+    /// when the device disconnects in the middle of it.
     pub busy_device_op_is_led: bool,
-    /// Последний прочитанный сырой блоб (GetDeviceBlob).
+    /// Last raw blob read (GetDeviceBlob).
     pub led_blob: Option<Vec<u8>>,
     pub device_blob: Option<Vec<u8>>,
-    /// Кольцевой буфер переходов кнопок (запись макросов) и счётчик seq.
+    /// Ring buffer of button transitions (macro recording) and the seq counter.
     pub input_events: VecDeque<InputEvent>,
     pub input_event_seq: u64,
-    /// Дедлайн mute вывода (настенные мс); None — вывод активен.
+    /// Output mute deadline (wall-clock ms); None — output is active.
     pub output_mute_until_ms: Option<u64>,
 }
 
-/// Отменить queued-операцию с истёкшим TTL, положив ошибку в её слот.
-/// Вызывать под локом SharedState на точках постановки/подбора операции.
+/// Cancel a queued operation whose TTL has expired, putting an error in its slot.
+/// Call under the SharedState lock at the points where operations are queued/picked up.
 pub fn expire_pending_device_op(s: &mut SharedState, now: Instant) {
     if s.pending_device_op.is_some() && device_op_expired(s.pending_device_op_queued_at, now) {
         let op = s.pending_device_op.take();
@@ -309,8 +309,8 @@ pub fn expire_pending_device_op(s: &mut SharedState, now: Instant) {
     }
 }
 
-/// Гейт постановки операции: устройство должно быть подключено именно
-/// Flydigi V1 (сессия Switch/XInput операции не выполняют).
+/// Gate for queuing an operation: the connected device must specifically be
+/// a Flydigi V1 (Switch/XInput sessions do not perform operations).
 fn device_op_gate_error(s: &SharedState) -> Option<String> {
     if !s.device_connected {
         return Some("устройство не подключено: операция с конфигом недоступна".to_string());
@@ -328,8 +328,8 @@ fn device_op_gate_error(s: &SharedState) -> Option<String> {
     None
 }
 
-/// Модель V1 из последнего ответа device info. None — ответа ещё не было
-/// (или это не V1): для записи конфига это запрет, для чтения — нет.
+/// V1 model from the last device info response. None — no response yet
+/// (or it is not a V1): for config writes this is a ban, for reads it is not.
 fn v1_model_from_state(s: &SharedState) -> Option<flydigi_proto::v1::V1Model> {
     if s.device_kind != "flydigi-v1" {
         return None;
@@ -339,10 +339,10 @@ fn v1_model_from_state(s: &SharedState) -> Option<flydigi_proto::v1::V1Model> {
         .map(|i| flydigi_proto::v1::V1Model::from_device_type(i.device_type as u8))
 }
 
-/// Дополнительный гейт только для записи config/LED-блоба: у Apex 4 и
-/// Vader 3 Pro раскладка конфига не проверена на железе, поэтому им
-/// разрешено только чтение. Пока device info не получена, модель
-/// неизвестна — запись тоже отклоняем (безопаснее, чем угадывать).
+/// Additional gate only for writing the config/LED blob: the config layout
+/// of Apex 4 and Vader 3 Pro has not been verified on hardware, so they
+/// are allowed reads only. Until device info is received the model is
+/// unknown — writes are rejected too (safer than guessing).
 fn device_op_write_gate_error(s: &SharedState) -> Option<String> {
     if let Some(e) = device_op_gate_error(s) {
         return Some(e);
@@ -360,14 +360,14 @@ fn device_op_write_gate_error(s: &SharedState) -> Option<String> {
     }
 }
 
-/// Поставить операцию в очередь с отметкой времени (вызывать под локом).
+/// Queue an operation with a timestamp (call under the lock).
 fn queue_device_op(s: &mut SharedState, op: DeviceConfigOp) {
     s.pending_device_op = Some(op);
     s.pending_device_op_queued_at = Some(Instant::now());
 }
 
-/// RAII-счётчик активных IPC-соединений: декремент гарантирован даже
-/// при панике обработчика (аудит 2026-12-10).
+/// RAII counter of active IPC connections: the decrement is guaranteed even
+/// if the handler panics (audit 2026-12-10).
 struct ConnectionGuard {
     server: Arc<IpcServer>,
 }
@@ -391,8 +391,8 @@ impl IpcServer {
     pub fn bind(state: Arc<Mutex<SharedState>>) -> anyhow::Result<Self> {
         let path = flystation_ipc::socket_path();
         if let Some(parent) = path.parent() {
-            // Каталог runtime — только владельцу (0700), аудит 2026-12-10:
-            // при fallback в temp это единственный рубеж до peercred.
+            // Runtime directory — owner only (0700), audit 2026-12-10:
+            // with the fallback to temp this is the only barrier before peercred.
             std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
@@ -400,7 +400,7 @@ impl IpcServer {
         }
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
-        // Явный режим сокета 0600 вместо зависящего от umask (аудит P1).
+        // Explicit socket mode 0600 instead of relying on umask (audit P1).
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
         tracing::info!(socket = %path.display(), "IPC-сервер запущен");
@@ -412,8 +412,8 @@ impl IpcServer {
         })
     }
 
-    /// IPC живёт в отдельном потоке: главный цикл демона блокируется
-    /// в run_session на всё время сессии, и poll оттуда не вызывался бы.
+    /// IPC lives in a separate thread: the daemon's main loop is blocked
+    /// in run_session for the whole session, and poll would never be called from there.
     pub fn spawn(self) {
         let server = Arc::new(self);
         let s = server.clone();
@@ -423,8 +423,8 @@ impl IpcServer {
         });
     }
 
-    /// Каждое соединение — в отдельном потоке: медленный клиент (таймаут
-    /// чтения до 2 с) не блокирует запросы остальных клиентов (аудит P3).
+    /// Each connection gets its own thread: a slow client (read timeout
+    /// up to 2 s) does not block other clients' requests (audit P3).
     pub fn poll(self: &Arc<Self>) {
         loop {
             match self.listener.accept() {
@@ -436,7 +436,7 @@ impl IpcServer {
                     }
                     let server = self.clone();
                     std::thread::spawn(move || {
-                        // RAII: счётчик вернётся даже при панике handle.
+                        // RAII: the counter is restored even if handle panics.
                         let _guard = ConnectionGuard {
                             server: server.clone(),
                         };
@@ -453,10 +453,10 @@ impl IpcServer {
     }
 
     fn handle(&self, mut stream: UnixStream) {
-        // P1: проверяем peer credentials сокета — чужой uid не наш клиент.
-        // `UnixStream::peer_cred` на stable недоступен, читаем SO_PEERCRED
-        // напрямую через libc. Сокет и так лежит в XDG_RUNTIME_DIR (0700),
-        // это второй рубеж.
+        // P1: check the socket's peer credentials — a foreign uid is not our client.
+        // `UnixStream::peer_cred` is not available on stable, so we read SO_PEERCRED
+        // directly via libc. The socket already lives in XDG_RUNTIME_DIR (0700),
+        // this is the second barrier.
         {
             use std::os::fd::AsRawFd;
             let mut cred = libc::ucred {
@@ -474,9 +474,9 @@ impl IpcServer {
                     &mut len,
                 )
             };
-            // Аудит 2026-12-10: fail-closed. Раньше ошибка getsockopt
-            // пропускала соединение, а ошибка metadata подменяла ожидаемый
-            // uid uid'ом клиента — проверка проходила всегда при сбое.
+            // Audit 2026-12-10: fail-closed. Previously a getsockopt error
+            // let the connection through, and a metadata error replaced the
+            // expected uid with the client's uid — the check always passed on failure.
             if rc != 0 {
                 tracing::warn!(
                     error = %std::io::Error::last_os_error(),
@@ -516,8 +516,8 @@ impl IpcServer {
         };
         let response = match flystation_ipc::decode_request(&line) {
             Ok(req) => {
-                // Паника обработчика не должна оставлять poisoned lock
-                // и висячий счётчик молча: ловим, логируем, отвечаем ошибкой.
+                // A handler panic must not silently leave a poisoned lock
+                // and a dangling counter: catch it, log it, respond with an error.
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.dispatch(req)))
                 {
                     Ok(resp) => resp,
@@ -534,9 +534,9 @@ impl IpcServer {
         }
     }
 
-    /// Лок SharedState с явной ошибкой при poison вместо тихих дефолтов
-    /// (аудит 2026-12-10): паника под локом раньше превращала все `.ok()`
-    /// в молчаливые no-op/default на весь остаток жизни демона.
+    /// Lock SharedState with an explicit error on poison instead of silent defaults
+    /// (audit 2026-12-10): a panic under the lock used to turn every `.ok()`
+    /// into a silent no-op/default for the rest of the daemon's life.
     fn lock_state(&self) -> Result<std::sync::MutexGuard<'_, SharedState>, &'static str> {
         match self.state.lock() {
             Ok(guard) => Ok(guard),
@@ -602,9 +602,9 @@ impl IpcServer {
                 }
             }
             Request::ApplyProfile { toml } => {
-                // parse без валидации → разрешаем ссылки на библиотеку →
-                // validate (иначе ссылка на библиотечный паттерн отклоняется
-                // как «паттерн не найден» до разрешения).
+                // parse without validation → resolve library references →
+                // validate (otherwise a reference to a library pattern is rejected
+                // as "pattern not found" before resolution).
                 let mut profile = match input_engine::profile::Profile::parse_toml(&toml) {
                     Ok(p) => p,
                     Err(e) => return Response::error(format!("неверный профиль: {e}")),
@@ -626,8 +626,8 @@ impl IpcServer {
                 }
                 match self.state.lock() {
                     Ok(mut s) => {
-                        // Внедрённые паттерны — в применяемый TOML: движок
-                        // получает разрешённые ссылки на библиотеку.
+                        // Embedded patterns go into the applied TOML: the engine
+                        // receives resolved library references.
                         let resolved_toml = match profile.to_toml() {
                             Ok(t) => t,
                             Err(e) => {
@@ -828,8 +828,8 @@ impl IpcServer {
                 }
             },
             Request::SetDeviceBlob { led, blob } => {
-                // Поколение V1 (Vader 2/2 Pro, версия 0.1) разбирается
-                // своим парсером — новый parse_config его отклоняет.
+                // The V1 generation (Vader 2/2 Pro, version 0.1) is parsed
+                // by its own parser — the new parse_config rejects it.
                 let valid = if led {
                     flydigi_proto::config::parse_led_config(&blob).map(|_| ())
                 } else if flydigi_proto::config::is_v1_config(&blob) {
@@ -886,9 +886,9 @@ impl IpcServer {
                 match self.state.lock() {
                     Ok(mut s) => {
                         expire_pending_device_op(&mut s, Instant::now());
-                        // V1-модели (V2/V2P): LED-блоба нет — патч Basic LED
-                        // в основном конфиге; writable-гейт их не касается,
-                        // но модель должна быть определена и слот свободен.
+                        // V1 models (V2/V2P): no LED blob — patch Basic LED
+                        // in the main config; the writable gate does not apply to them,
+                        // but the model must be identified and the slot free.
                         if v1_model_from_state(&s).is_some_and(|m| m.has_packed_gyro()) {
                             if s.device_op_busy || s.pending_device_op.is_some() {
                                 Response::error("операция с устройством уже выполняется, подождите")
@@ -935,7 +935,7 @@ impl IpcServer {
                 match self.state.lock() {
                     Ok(mut s) => {
                         expire_pending_device_op(&mut s, Instant::now());
-                        // V1-модели: см. SetLedSteady выше.
+                        // V1 models: see SetLedSteady above.
                         if v1_model_from_state(&s).is_some_and(|m| m.has_packed_gyro()) {
                             if s.device_op_busy || s.pending_device_op.is_some() {
                                 Response::error("операция с устройством уже выполняется, подождите")
@@ -975,10 +975,10 @@ impl IpcServer {
                     Ok(s) => (s.pending_profile.clone(), s.device_kind.clone()),
                     Err(msg) => return Response::error(msg),
                 };
-                // Pending отдаём только если движок реально его применил:
-                // чужой, непарсящийся или невалидный профиль сессия
-                // отклоняет в пользу default для подключённого типа
-                // (validate добавлен аудитом 2026-12-13, P2-6).
+                // Pending is returned only if the engine actually applied it:
+                // a foreign, unparseable or invalid profile is rejected by the
+                // session in favor of the default for the connected kind
+                // (validate added by audit 2026-12-13, P2-6).
                 let usable = pending.and_then(|p| {
                     let profile = input_engine::profile::Profile::from_toml(&p.toml).ok()?;
                     if profile.validate().is_ok()
@@ -992,9 +992,9 @@ impl IpcServer {
                 match usable {
                     Some(p) => Response::profile(p.name, p.toml),
                     None => {
-                        // Ничего применимого нет — активен passthrough-default
-                        // для подключённого типа; UI может редактировать и
-                        // применить его (аудит P3).
+                        // Nothing applicable — the passthrough default for the
+                        // connected kind is active; the UI can edit and
+                        // apply it (audit P3).
                         let p = input_engine::profile::Profile::default_for_connected_kind(&kind);
                         match p.to_toml() {
                             Ok(toml) => Response::profile(p.name, toml),
@@ -1054,13 +1054,13 @@ impl IpcServer {
                 if let Err(e) = settings.validate() {
                     return Response::error(format!("настройки не прошли валидацию: {e}"));
                 }
-                // Одна lock-транзакция на весь read-modify-write: чтение
-                // pending, проверка типа, правка, запись файла и установка
-                // pending — без окна для параллельного ApplyProfile/
-                // SetMotionSettings (аудит 2026-12-13, P2-6). Файловый I/O
-                // под локом краткий (атомарная запись); сессия в это время
-                // ждёт lock_state в своём кадре. Порядок локов state →
-                // PROFILE_SAVE_LOCK односторонний — deadlock исключён.
+                // One lock transaction for the whole read-modify-write: reading
+                // pending, checking the kind, editing, writing the file and setting
+                // pending — no window for a concurrent ApplyProfile/
+                // SetMotionSettings (audit 2026-12-13, P2-6). File I/O
+                // under the lock is brief (atomic write); the session meanwhile
+                // waits on lock_state in its frame. The lock order state →
+                // PROFILE_SAVE_LOCK is one-way — deadlock is excluded.
                 let mut s = match self.lock_state() {
                     Ok(s) => s,
                     Err(msg) => return Response::error(msg),
@@ -1116,8 +1116,8 @@ impl IpcServer {
         }
     }
 
-    /// Активный профиль демона: последний применённый (pending хранит его
-    /// TOML и после горячей замены в сессии).
+    /// The daemon's active profile: the last applied one (pending keeps its
+    /// TOML even after a hot swap in the session).
     fn current_profile(&self) -> Result<input_engine::profile::Profile, String> {
         let pending = match self.state.lock() {
             Ok(s) => s.pending_profile.clone(),
@@ -1162,7 +1162,7 @@ impl IpcServer {
     }
 }
 
-/// Каталог пользовательских профилей: ~/.config/flystation/profiles.
+/// Directory of user profiles: ~/.config/flystation/profiles.
 pub fn profiles_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(flystation_ipc::runtime_dir)
@@ -1170,12 +1170,12 @@ pub fn profiles_dir() -> PathBuf {
         .join("profiles")
 }
 
-/// Профиль слота 1..=4. Приоритет — явное сопоставление в
-/// ~/.config/flystation/slots.toml (`slot1 = "stem"` и т.д., аудит P3:
-/// позиция в списке молча сдвигалась при добавлении профиля). Без
-/// записи/файла — fallback: позиция в отсортированном списке *.toml
-/// (обратная совместимость). Невалидный или отсутствующий профиль
-/// возвращает None, демон при этом продолжает работу.
+/// Profile for slot 1..=4. Priority — explicit mapping in
+/// ~/.config/flystation/slots.toml (`slot1 = "stem"` etc., audit P3:
+/// the position in the list silently shifted when a profile was added).
+/// Without an entry/file — fallback: position in the sorted list of *.toml
+/// (backward compatibility). An invalid or missing profile
+/// returns None, and the daemon keeps working.
 pub fn load_slot_profile(slot: usize) -> Option<PendingProfile> {
     if !(1..=4).contains(&slot) {
         return None;
@@ -1193,8 +1193,8 @@ pub fn load_slot_profile(slot: usize) -> Option<PendingProfile> {
     })
 }
 
-/// Файл профиля для слота: явный маппинг slots.toml, иначе позиция
-/// в отсортированном списке. Чистая функция от каталога — тестируема.
+/// Profile file for a slot: explicit slots.toml mapping, otherwise position
+/// in the sorted list. Pure function of the directory — testable.
 fn resolve_slot_path(dir: &std::path::Path, slot: usize) -> Option<PathBuf> {
     let slots_file = dir.parent()?.join("slots.toml");
     if let Ok(text) = std::fs::read_to_string(&slots_file) {
@@ -1219,9 +1219,9 @@ fn resolve_slot_path(dir: &std::path::Path, slot: usize) -> Option<PathBuf> {
     paths.get(slot - 1).cloned()
 }
 
-/// Атомарная запись файла: временный файл в том же каталоге → fsync →
-/// rename → fsync каталога. Падение посреди записи оставляет прежнее
-/// содержимое, а не обрезанный файл (аудит 2026-12-10).
+/// Atomic file write: temporary file in the same directory → fsync →
+/// rename → fsync of the directory. A crash mid-write leaves the previous
+/// contents, not a truncated file (audit 2026-12-10).
 fn write_file_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let file_name = path
@@ -1249,10 +1249,10 @@ fn write_file_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     write_result
 }
 
-/// Сохранить TOML профиля в каталог профилей. Если файл с таким именем
-/// профиля уже есть — перезаписывается он, иначе создаётся `<name>.toml`
-/// (в имени файла недопустимые символы заменяются на `-`).
-/// Запись атомарна и сериализована между IPC-потоками (аудит 2026-12-10).
+/// Save a profile TOML into the profiles directory. If a file with this
+/// profile name already exists, it is overwritten; otherwise `<name>.toml`
+/// is created (invalid characters in the file name are replaced with `-`).
+/// The write is atomic and serialized across IPC threads (audit 2026-12-10).
 fn save_profile_toml(name: &str, toml: &str) -> std::io::Result<()> {
     let _save_guard = match PROFILE_SAVE_LOCK.lock() {
         Ok(g) => g,
@@ -1299,10 +1299,10 @@ fn save_profile_toml(name: &str, toml: &str) -> std::io::Result<()> {
     write_file_atomic(&path, toml)
 }
 
-/// Глобальная библиотека паттернов вибрации (фича rumble patterns, этап 2).
-/// Файл `~/.config/flystation/rumble-patterns.toml`; профили ссылаются на
-/// паттерны по имени, демон разрешает ссылки при применении.
-/// Настенные миллисекунды (кроссплатформенно) — базовое время плеера превью.
+/// Global rumble pattern library (rumble patterns feature, stage 2).
+/// File `~/.config/flystation/rumble-patterns.toml`; profiles reference
+/// patterns by name, the daemon resolves references on apply.
+/// Wall-clock milliseconds (cross-platform) — the base time of the preview player.
 fn wall_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1317,8 +1317,8 @@ pub fn rumble_library_path() -> PathBuf {
         .join("rumble-patterns.toml")
 }
 
-/// Читает библиотеку; отсутствующий/невалидный файл → пустая библиотека
-/// (демон продолжает работу, как с профилями).
+/// Reads the library; a missing/invalid file → empty library
+/// (the daemon keeps working, as with profiles).
 fn load_rumble_library() -> input_engine::rumble::RumblePatternLibrary {
     let Ok(text) = std::fs::read_to_string(rumble_library_path()) else {
         return Default::default();
@@ -1336,18 +1336,18 @@ fn save_rumble_library(lib: &input_engine::rumble::RumblePatternLibrary) -> std:
     write_file_atomic(&path, &text)
 }
 
-/// Разрешает ссылки `Layer.rumble` на паттерны: встроенные в профиль
-/// определения перекрывают библиотечные по имени, недостающие берутся из
-/// глобальной библиотеки. Вызывается до validate при применении/сохранении
-/// профиля. Паттерн, не найденный ни в профиле, ни в библиотеке, остаётся
-/// неразрешённым — validate вернёт ошибку «паттерн не найден».
+/// Resolves `Layer.rumble` references to patterns: definitions embedded in
+/// the profile override library ones by name, missing ones are taken from
+/// the global library. Called before validate when applying/saving
+/// a profile. A pattern found neither in the profile nor in the library stays
+/// unresolved — validate will return a "pattern not found" error.
 pub fn resolve_profile_rumble(profile: &mut input_engine::profile::Profile) {
     let lib = load_rumble_library();
     resolve_profile_rumble_with(profile, &lib);
 }
 
-/// Чистая часть разрешения: внедряет паттерны из библиотеки для ссылок
-/// `Layer.rumble`, не определённых в самом профиле (встроенные перекрывают).
+/// Pure part of resolution: injects library patterns for `Layer.rumble`
+/// references not defined in the profile itself (embedded ones override).
 pub fn resolve_profile_rumble_with(
     profile: &mut input_engine::profile::Profile,
     lib: &input_engine::rumble::RumblePatternLibrary,
@@ -1355,9 +1355,9 @@ pub fn resolve_profile_rumble_with(
     profile.resolve_rumble_library(&lib.patterns);
 }
 
-/// Путь файла профиля по stem из ListProfiles. Stem приходит от
-/// клиента, поэтому запрещаем разделители путей и `..`: файл всегда
-/// остаётся внутри каталога профилей.
+/// Profile file path by stem from ListProfiles. The stem comes from
+/// the client, so path separators and `..` are forbidden: the file always
+/// stays inside the profiles directory.
 fn profile_file_path(stem: &str) -> Option<PathBuf> {
     if stem.is_empty() || stem.contains('/') || stem.contains('\\') || stem.contains("..") {
         return None;
@@ -1365,8 +1365,8 @@ fn profile_file_path(stem: &str) -> Option<PathBuf> {
     Some(profiles_dir().join(format!("{stem}.toml")))
 }
 
-/// Прочитать и провалидировать профиль по stem; возвращает имя
-/// профиля из его TOML и сам TOML-текст.
+/// Read and validate a profile by stem; returns the profile name
+/// from its TOML and the TOML text itself.
 fn read_profile_toml(stem: &str) -> Result<(String, String), String> {
     let path =
         profile_file_path(stem).ok_or_else(|| format!("недопустимое имя профиля: {stem}"))?;
@@ -1387,8 +1387,8 @@ fn read_profile_toml(stem: &str) -> Result<(String, String), String> {
     Ok((profile.name, toml))
 }
 
-/// Удалить файл профиля по stem. Активный профиль удалять нельзя:
-/// сначала применяется другой.
+/// Delete a profile file by stem. The active profile cannot be deleted:
+/// apply another one first.
 fn delete_profile_toml(stem: &str, active_name: Option<&str>) -> Result<(), String> {
     let (profile_name, _) = read_profile_toml(stem)?;
     if active_name == Some(profile_name.as_str()) {
@@ -1458,15 +1458,15 @@ mod tests {
         for name in ["a", "b", "c"] {
             std::fs::write(dir.join(format!("{name}.toml")), "x").unwrap();
         }
-        // Без slots.toml — позиция в отсортированном списке.
+        // Without slots.toml — position in the sorted list.
         assert_eq!(resolve_slot_path(&dir, 1), Some(dir.join("a.toml")));
         assert_eq!(resolve_slot_path(&dir, 3), Some(dir.join("c.toml")));
-        // Явный маппинг важнее позиции; добавление профиля не сдвигает слоты.
+        // Explicit mapping beats position; adding a profile does not shift slots.
         std::fs::write(base.join("slots.toml"), "slot1 = \"c\"\nslot2 = \"a\"\n").unwrap();
         std::fs::write(dir.join("0-new.toml"), "x").unwrap();
         assert_eq!(resolve_slot_path(&dir, 1), Some(dir.join("c.toml")));
         assert_eq!(resolve_slot_path(&dir, 2), Some(dir.join("a.toml")));
-        // Слот без записи — fallback на позицию.
+        // A slot without an entry — fallback to position.
         assert_eq!(resolve_slot_path(&dir, 4), Some(dir.join("c.toml")));
         std::fs::remove_dir_all(&base).ok();
     }
@@ -1494,10 +1494,10 @@ mod tests {
                 .unwrap(),
             "{\"type\":\"ping\"}"
         );
-        // Строка без newline длиннее лимита — ошибка, не рост буфера.
+        // A line without a newline longer than the limit — an error, not buffer growth.
         writer.write_all(&vec![b'x'; 2048]).unwrap();
         assert!(read_line_capped(&mut reader, 1024, deadline()).is_err());
-        // Общий дедлайн в прошлом — TimedOut даже при готовых данных.
+        // Overall deadline in the past — TimedOut even with data ready.
         writer.write_all(b"late\n").unwrap();
         let err = read_line_capped(&mut reader, 1024, Instant::now()).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
@@ -1547,7 +1547,7 @@ mod tests {
         assert_eq!(tail.len(), 1);
         assert_eq!(tail[0].button, "B");
         assert!(events_since(&s, 3).is_empty());
-        // Кольцевой буфер: старые события вытесняются, seq растёт.
+        // Ring buffer: old events are evicted, seq keeps growing.
         for i in 0..INPUT_EVENT_CAP + 10 {
             push_input_event(&mut s, 2000 + i as u64, "X", true);
         }
@@ -1583,12 +1583,12 @@ mod tests {
 
     #[test]
     fn config_write_gate_blocks_new_models_and_unknown_model() {
-        // Vader 4 Pro и неизвестные V1-устройства: запись разрешена
-        // (прежнее поведение).
+        // Vader 4 Pro and unknown V1 devices: writes allowed
+        // (previous behavior).
         assert!(device_op_write_gate_error(&state_with_device_type(Some(85))).is_none());
         assert!(device_op_write_gate_error(&state_with_device_type(Some(105))).is_none());
         assert!(device_op_write_gate_error(&state_with_device_type(Some(28))).is_none());
-        // Apex 4 и Vader 3 Pro: раскладка конфига не проверена — только чтение.
+        // Apex 4 and Vader 3 Pro: config layout not verified — reads only.
         for t in [84u16, 80, 81] {
             let s = state_with_device_type(Some(t));
             assert!(
@@ -1600,8 +1600,8 @@ mod tests {
                 "device_type={t}: чтение должно оставаться доступным"
             );
         }
-        // Vader 2 / 2 Pro: запись разрешена — полный блоб с read-back
-        // проверен на железе LED-патчем (2026-12-13).
+        // Vader 2 / 2 Pro: writes allowed — the full blob with read-back
+        // was verified on hardware via the LED patch (2026-12-13).
         for t in [22u16, 20, 21, 23] {
             let s = state_with_device_type(Some(t));
             assert!(
@@ -1609,11 +1609,11 @@ mod tests {
                 "device_type={t}: запись должна быть разрешена"
             );
         }
-        // Пока ответа device info нет, запись запрещена (модель не угадываем).
+        // Until a device info response arrives, writes are forbidden (we don't guess the model).
         let s = state_with_device_type(None);
         assert!(device_op_write_gate_error(&s).is_some());
         assert!(device_op_gate_error(&s).is_none());
-        // Не-V1 и отключённое устройство блокируются уже общим гейтом.
+        // Non-V1 and disconnected devices are already blocked by the common gate.
         let mut x = state_with_device_type(Some(85));
         x.device_kind = "xinput".to_string();
         assert!(device_op_write_gate_error(&x).is_some());
@@ -1639,7 +1639,7 @@ mod tests {
             }],
             looped: true,
         };
-        // Профиль ссылается на паттерн, но не встраивает его.
+        // The profile references a pattern but does not embed it.
         let mut p = input_engine::profile::Profile::default();
         p.layers[0].rumble.insert(
             "RB".into(),
@@ -1654,10 +1654,10 @@ mod tests {
         resolve_profile_rumble_with(&mut p, &lib);
         assert_eq!(p.rumble_patterns.len(), 1);
         assert!(p.validate().is_ok());
-        // Повторное разрешение не дублирует.
+        // Repeated resolution does not duplicate.
         resolve_profile_rumble_with(&mut p, &lib);
         assert_eq!(p.rumble_patterns.len(), 1);
-        // Встроенный паттерн перекрывает библиотечный.
+        // An embedded pattern overrides the library one.
         let mut p2 = input_engine::profile::Profile::default();
         p2.rumble_patterns.push(RumblePattern {
             name: "recoil".into(),

@@ -1,4 +1,4 @@
-//! Нормализованное состояние устройства (не зависит от раскладки конкретной модели).
+//! Normalized device state (independent of any particular model's layout).
 
 use bitflags::bitflags;
 
@@ -29,16 +29,16 @@ bitflags! {
         const DPAD_LEFT = 1 << 21;
         const DPAD_RIGHT = 1 << 22;
         const CAPTURE = 1 << 23;
-        /// V1 байт 8 бит 0 (BIT_PLUS): по PROTOCOL-V4P — «+»/gyro-toggle,
-        /// на железе не верифицирован. Сохраняем отдельным флагом, НЕ
-        /// сливая с START (START — байт 10 бит 1, подтверждён): иначе
-        /// Fn/gyro-кнопка молча жала бы Start в играх.
+        /// V1 byte 8 bit 0 (BIT_PLUS): per PROTOCOL-V4P this is "+"/gyro-toggle,
+        /// not verified on hardware. Kept as a separate flag, NOT merged
+        /// with START (START is byte 10 bit 1, confirmed): otherwise the
+        /// Fn/gyro button would silently press Start in games.
         const FN = 1 << 24;
     }
 }
 
-/// Канонические имена кнопок и их флаги — единственный источник правды
-/// для профилей, IPC-записи макросов и отладочного вывода CLI.
+/// Canonical button names and their flags — the single source of truth
+/// for profiles, IPC macro recording, and CLI debug output.
 pub const ALL_BUTTONS: [(&str, Buttons); 25] = [
     ("A", Buttons::A),
     ("B", Buttons::B),
@@ -67,7 +67,7 @@ pub const ALL_BUTTONS: [(&str, Buttons); 25] = [
     ("FN", Buttons::FN),
 ];
 
-/// Разобрать имя кнопки (каноническое или evdev-алиас) в флаг.
+/// Parse a button name (canonical or evdev alias) into a flag.
 pub fn parse_button(name: &str) -> Option<Buttons> {
     match name {
         "A" | "BTN_SOUTH" => Some(Buttons::A),
@@ -99,8 +99,8 @@ pub fn parse_button(name: &str) -> Option<Buttons> {
     }
 }
 
-/// Каноническое имя кнопки (из [`ALL_BUTTONS`]) по флагу: обратное
-/// отображение для нормализации алиасов в профиле.
+/// Canonical button name (from [`ALL_BUTTONS`]) for a flag: the reverse
+/// mapping used to normalize aliases in profiles.
 pub fn canonical_button_name(flag: Buttons) -> Option<&'static str> {
     ALL_BUTTONS
         .iter()
@@ -122,8 +122,8 @@ pub enum Hat {
 }
 
 impl Hat {
-    /// Направления крестовины как флаги кнопок: диагональ даёт два флага,
-    /// чтобы каждое направление можно было маппить отдельно.
+    /// D-pad directions as button flags: a diagonal yields two flags so
+    /// that each direction can be mapped separately.
     pub fn buttons(self) -> Buttons {
         match self {
             Self::Center => Buttons::empty(),
@@ -138,7 +138,7 @@ impl Hat {
         }
     }
 
-    /// Собрать hat из флагов направлений (выход движка после ремапа).
+    /// Build a hat from direction flags (engine output after remapping).
     pub fn from_buttons(buttons: Buttons) -> Self {
         let x = i32::from(buttons.contains(Buttons::DPAD_RIGHT))
             - i32::from(buttons.contains(Buttons::DPAD_LEFT));
@@ -147,8 +147,8 @@ impl Hat {
         Self::from_xy(x, y)
     }
 
-    /// Собрать hat из координат x (вправо +) / y (вниз +) — общий маппинг
-    /// для evdev ABS_HAT0X/Y и флагов DPAD.
+    /// Build a hat from x (right +) / y (down +) coordinates — the common
+    /// mapping for evdev ABS_HAT0X/Y and DPAD flags.
     pub fn from_xy(x: i32, y: i32) -> Self {
         match (x.signum(), y.signum()) {
             (0, -1) => Self::Up,
@@ -163,7 +163,7 @@ impl Hat {
         }
     }
 
-    /// Каноническое имя направления (совпадает с UI/IPC-представлением).
+    /// Canonical direction name (matches the UI/IPC representation).
     pub fn name(self) -> &'static str {
         match self {
             Self::Center => "Center",
@@ -178,7 +178,7 @@ impl Hat {
         }
     }
 
-    /// Координаты hat: x — вправо +, y — вниз + (как в evdev).
+    /// Hat coordinates: x — right +, y — down + (as in evdev).
     pub fn xy(self) -> (i32, i32) {
         match self {
             Self::Center => (0, 0),
@@ -195,7 +195,7 @@ impl Hat {
 }
 
 impl Hat {
-    /// Декодирует 4-битный hat (1=Up, 2=Right, 4=Down, 8=Left).
+    /// Decodes a 4-bit hat (1=Up, 2=Right, 4=Down, 8=Left).
     pub fn from_nibble(n: u8) -> Hat {
         match n & 0x0F {
             1 => Hat::Up,
@@ -227,11 +227,11 @@ pub struct DeviceState {
     pub ry: i16,
     pub lt: u8,
     pub rt: u8,
-    /// Гироскоп, °/с (масштабы per-model — калибровка, Фаза 0).
+    /// Gyroscope, °/s (per-model scales — calibration, Phase 0).
     pub gyro: [f32; 3],
-    /// Акселерометр, g.
+    /// Accelerometer, g.
     pub accel: [f32; 3],
-    /// Уровень батареи 0..5 (6 = зарядка), если известен.
+    /// Battery level 0..5 (6 = charging), if known.
     pub battery: Option<u8>,
     pub timestamp_ms: u64,
 }
@@ -255,7 +255,7 @@ impl Default for DeviceState {
     }
 }
 
-/// Нормализует 8-битный стик (центр 0x7f) в i16, как SDL.
+/// Normalizes an 8-bit stick (center 0x7f) to i16, like SDL.
 pub fn remap_stick(v: u8) -> i16 {
     ((v as i32 * 257) - 32768).clamp(-32768, 32767) as i16
 }
@@ -273,7 +273,7 @@ mod tests {
             assert_eq!(Hat::from_nibble(n).to_string(), hat.name());
             assert_eq!(Hat::from_xy(hat.xy().0, hat.xy().1), hat);
         }
-        // Сырые evdev-значения не обязаны быть -1/0/1: важен только знак.
+        // Raw evdev values need not be -1/0/1: only the sign matters.
         assert_eq!(Hat::from_xy(0, i32::MIN), Hat::Up);
         assert_eq!(Hat::from_xy(5, 7), Hat::DownRight);
     }
