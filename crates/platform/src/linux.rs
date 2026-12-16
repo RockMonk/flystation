@@ -1279,55 +1279,9 @@ impl FfTracker {
     }
 }
 
-/// Hot-path latency metrics (read → send) without allocations:
-/// a fixed sample buffer, sorting only at snapshot time (once per second),
-/// after which the buffer is reset.
-#[derive(Debug)]
-pub struct LatencyMetrics {
-    samples: [u64; 2048],
-    count: usize,
-    frames: u64,
-}
-
-impl Default for LatencyMetrics {
-    fn default() -> Self {
-        Self {
-            samples: [0; 2048],
-            count: 0,
-            frames: 0,
-        }
-    }
-}
-
-impl LatencyMetrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn observe(&mut self, d: Duration) {
-        self.frames += 1;
-        if self.count < self.samples.len() {
-            self.samples[self.count] = d.as_micros() as u64;
-            self.count += 1;
-        }
-    }
-
-    /// Returns (frames in the interval, p50 µs, p95 µs, max µs)
-    /// and resets the counters.
-    pub fn snapshot_and_reset(&mut self) -> (u64, u64, u64, u64) {
-        let hz = self.frames;
-        let (mut p50, mut p95, mut max) = (0, 0, 0);
-        if self.count > 0 {
-            self.samples[..self.count].sort_unstable();
-            p50 = self.samples[self.count / 2];
-            p95 = self.samples[self.count * 95 / 100];
-            max = self.samples[self.count - 1];
-        }
-        self.count = 0;
-        self.frames = 0;
-        (hz, p50, p95, max)
-    }
-}
+/// Hot-path latency metrics: moved to the crate root (OS-independent,
+/// shared with the Windows session); re-exported here for compatibility.
+pub use crate::LatencyMetrics;
 
 pub struct LinuxPad {
     dev: VirtualDevice,
@@ -2323,16 +2277,6 @@ mod tests {
         assert!(seen_button, "BTN_SOUTH press returned through evdev");
         assert!(seen_axis, "ABS_X value returned through evdev");
         assert!(seen_hat, "ABS_HAT0Y value returned through evdev");
-    }
-
-    #[test]
-    fn latency_metrics_report_percentiles_and_reset() {
-        let mut m = LatencyMetrics::new();
-        for us in [10, 40, 20, 30, 50] {
-            m.observe(Duration::from_micros(us));
-        }
-        assert_eq!(m.snapshot_and_reset(), (5, 30, 50, 50));
-        assert_eq!(m.snapshot_and_reset(), (0, 0, 0, 0));
     }
 
     #[test]

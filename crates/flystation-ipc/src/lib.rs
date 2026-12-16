@@ -1,7 +1,8 @@
 //! Shared FlyStation IPC contract: the daemon, CLI and UI use the same types,
 //! socket/lock paths and message format.
 //!
-//! The Linux transport is a Unix socket in XDG_RUNTIME_DIR, messages are
+//! The Linux transport is a Unix socket in XDG_RUNTIME_DIR, the Windows
+//! transport is a per-user named pipe (`pipe` module); messages are
 //! newline-delimited JSON: one request per connection, one response.
 
 use input_engine::gyro::GyroSettings;
@@ -13,15 +14,18 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::time::Instant;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::io::{BufRead, BufReader};
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
+
+#[cfg(windows)]
+pub mod pipe;
 
 pub const PROTOCOL_VERSION: u16 = 1;
 /// Maximum size of a single IPC request in bytes (P1): a shared limit
@@ -730,7 +734,54 @@ impl SingleInstance {
             })
         }
 
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            // LockFileEx instead of create_new: the OS releases the lock when
+            // the process dies, so a crashed daemon does not leave a stale
+            // lock file blocking the next start (Unix flock semantics).
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
+            use windows_sys::Win32::Storage::FileSystem::{
+                LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+            };
+            use windows_sys::Win32::System::IO::OVERLAPPED;
+            let mut file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(path)?;
+            let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+            // SAFETY: the file handle is open for write; ov is zeroed (offset 0)
+            // and lives for the call; one byte at offset 0 is locked.
+            let ok = unsafe {
+                LockFileEx(
+                    file.as_raw_handle(),
+                    LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                    0,
+                    1,
+                    0,
+                    &mut ov,
+                )
+            };
+            if ok == 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!("flystationd уже запущен (lock: {})", path.display()),
+                    ));
+                }
+                return Err(err);
+            }
+            file.set_len(0)?;
+            writeln!(file, "{}", std::process::id())?;
+            Ok(Self {
+                file,
+                path: path.to_path_buf(),
+            })
+        }
+
+        #[cfg(not(any(unix, windows)))]
         {
             let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
             writeln!(file, "{}", std::process::id())?;
@@ -750,7 +801,7 @@ impl SingleInstance {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 impl Drop for SingleInstance {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
@@ -758,7 +809,7 @@ impl Drop for SingleInstance {
 }
 
 /// Synchronous IPC request to the daemon. Used by the CLI and UI.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn request(request: &Request, timeout: Duration) -> io::Result<Response> {
     request_at(&socket_path(), request, timeout)
 }
@@ -766,7 +817,7 @@ pub fn request(request: &Request, timeout: Duration) -> io::Result<Response> {
 /// Read a single NDJSON line with a size cap and an overall deadline
 /// (audit 2026-12-10): a stream without a newline does not grow the buffer
 /// indefinitely, and `timeout` is the budget for the whole message, not each chunk.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn read_line_capped<R: BufRead>(
     reader: &mut R,
     cap: usize,
@@ -847,33 +898,69 @@ pub fn request_at(path: &Path, request: &Request, timeout: Duration) -> io::Resu
     decode_response(&line).map_err(io::Error::other)
 }
 
-#[cfg(not(unix))]
+/// Windows transport: the per-user named pipe. `path` is accepted for API
+/// compatibility; a `\\.\pipe\...` path is used as an explicit pipe name
+/// (tests), anything else maps to the default per-user endpoint.
+#[cfg(windows)]
+pub fn request_at(path: &Path, request: &Request, timeout: Duration) -> io::Result<Response> {
+    // Encode and check the size first — do not connect for a request that is
+    // known to be too large (audit 2026-12-10, P3).
+    let payload = encode_request(request).map_err(io::Error::other)?;
+    if payload.len() > MAX_REQUEST_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "IPC-запрос превышает лимит {MAX_REQUEST_BYTES} байт ({} байт): профиль слишком большой",
+                payload.len()
+            ),
+        ));
+    }
+    let raw = path.to_string_lossy();
+    let name = if raw.starts_with(r"\\.\pipe\") {
+        raw.into_owned()
+    } else {
+        pipe::pipe_name()
+    };
+    let mut stream = pipe::connect(&name, timeout)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    stream.write_all(payload.as_bytes())?;
+    let mut reader = BufReader::new(stream);
+    let budget = if timeout.is_zero() {
+        Duration::from_secs(2)
+    } else {
+        timeout
+    };
+    let line = read_line_capped(&mut reader, MAX_RESPONSE_BYTES, Instant::now() + budget)?;
+    decode_response(&line).map_err(io::Error::other)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn request(_request: &Request, _timeout: Duration) -> io::Result<Response> {
     Err(ipc_unsupported())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn request_at(_path: &Path, _request: &Request, _timeout: Duration) -> io::Result<Response> {
     Err(ipc_unsupported())
 }
 
-/// An honest error for the non-unix transport (audit 2026-12-10, stage 6): named
-/// pipes are Phase 9; the daemon does not yet work standalone on Windows.
-#[cfg(not(unix))]
+/// An honest error for unsupported transports (audit 2026-12-10, stage 6):
+/// Linux uses Unix sockets, Windows named pipes; other OSes are not ported.
+#[cfg(not(any(unix, windows)))]
 fn ipc_unsupported() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        "IPC на этой ОС не реализован (named pipes — Фаза 9): \
-         автономно на Windows FlyStation пока не поддерживается",
+        "IPC на этой ОС не реализован: автономно FlyStation поддерживается на Linux и Windows",
     )
 }
 
 pub fn daemon_available() -> bool {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         matches!(request(&Request::Ping, Duration::from_millis(200)), Ok(response) if response.ok)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         false
     }
@@ -1078,11 +1165,12 @@ mod tests {
         assert_eq!(parsed.button, "B");
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     #[test]
     fn non_unix_transport_is_honest_unsupported() {
-        // Audit 2026-12-10, stage 6: on Windows IPC is Phase 9 (named pipes),
-        // not a silent false/success.
+        // Audit 2026-12-10, stage 6: on unported OSes IPC must be an honest
+        // Unsupported, not a silent false/success. Linux (Unix sockets) and
+        // Windows (named pipes) have real transports.
         let err = request(&Request::Ping, Duration::from_millis(10)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
         assert!(!daemon_available());

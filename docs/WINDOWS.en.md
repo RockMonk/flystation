@@ -1,0 +1,104 @@
+# FlyStation on Windows — port status and instructions
+
+> Stages W0–W2 implemented (2026-12-16); live verification on Windows 11 is pending with the owner.
+> Russian original: [WINDOWS.md](./WINDOWS.md). Overall plan: [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
+
+## What is implemented (W0–W2)
+
+| Stage | Content | Status |
+|---|---|---|
+| W0 | Workspace builds for Windows (`x86_64-pc-windows-msvc`), headless GUI smoke mode `--smoke` (mock, no window), CI runs tests+clippy+smoke on windows-latest | code ready, CI verifies |
+| W1 | Daemon reads Flydigi V1 (vendor interface, usage page `0xFFA0`) via hidapi (pure-Rust `windows-native` backend), `flydigi-proto` parsing, live tester/monitor over IPC | code ready, needs live check |
+| W2 | Virtual Xbox 360 pad via **ViGEmBus**, keyboard/mouse via **SendInput** behind the PAL traits; remapping, layers, combos, gyro→mouse | code ready, needs live check |
+
+Also done in this cycle:
+- **Named-pipe IPC** (`\\.\pipe\flystation-<user>`): NDJSON, one request — one response,
+  timeouts and caps as on Linux. Security mirrors the Linux model: the pipe DACL grants access
+  to the current user only + a fail-closed client process token SID check (the SO_PEERCRED analogue).
+- **SingleInstance** on Windows via `LockFileEx` (the OS releases the lock when the process dies —
+  a crashed daemon does not leave a stale lock file).
+- **The UI launches the daemon itself** on Windows (detached: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`).
+- **Rumble**: IPC test, patterns (ComboPlayer), game FF via ViGEm notifications → mixer →
+  V1 command `0x0F` refreshed every 50 ms (Vader 2 motor auto-stop). This covers most of W3 as well.
+- Shared session helpers extracted into `session_common.rs` — Linux and Windows run the same code
+  (Linux behavior unchanged, 453 tests).
+
+## Requirements on the test PC (Windows 11 x64)
+
+1. **Rust toolchain** (stable, MSVC) — to build from source.
+2. **ViGEmBus driver** — `ViGEmBus_1.22.0_x64_x86_arm64.exe` from the
+   [official release](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0) (signed).
+   ⚠️ The ViGEm project is archived/EOL (September 2023), but the driver works on Windows 11;
+   alternatives will be evaluated at W3+.
+3. **ViGEmClient.dll** — the ViGEmBus installer does NOT install it. Options:
+   - the `packaging/windows/build-vigemclient.ps1` script (needs git + CMake + VS Build Tools);
+   - or the `ViGEmClient-x64` CI artifact from GitHub Actions (the `vigem-client` job, built from
+     the official MIT source, pinned tag `v1.16.18.0`).
+   Put the DLL **next to `flystationd.exe`** (or in PATH). MIT license — the license file ships alongside.
+4. **The Flydigi pad in DInput mode** (2.4G dongle `04b4:2412` or USB) — the V1 protocol path
+   verified on hardware in Linux. In XInput mode the pad works natively anyway.
+
+## Build and run
+
+```powershell
+cargo build --workspace --release
+# ViGEmClient.dll → target\release\ (see above)
+target\release\flystationd.exe        # daemon (console; log in %LOCALAPPDATA%\flystation\logs)
+target\release\flystation-ui.exe      # GUI; launches the daemon itself if it does not answer
+target\release\flystation-cli.exe test   # live input tester (W1)
+```
+
+Full smoke script (build + tests + GUI smoke + checklist):
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
+```
+
+Profiles/the pattern library live at the same user paths as on Linux (`dirs`); the TOML format
+is identical — profiles are portable between OSes.
+
+## Live verification checklist (owner)
+
+- [ ] W0: `smoke-test.ps1` passes (build, tests, GUI smoke).
+- [ ] W1: `flystation-cli.exe test` shows buttons/sticks/triggers/gyro of the connected pad;
+      `info` returns model/firmware/battery (the 0xEC response).
+- [ ] W2: a profile with `output_device = "xbox360"` — `joy.cpl`/a game sees the virtual Xbox 360
+      pad and it responds; Key actions type, MouseButton clicks, gyro→mouse moves the cursor.
+- [ ] Rumble: the UI "Rumble response" test and a library pattern vibrate the pad; game FF reaches it.
+- [ ] Profile hot-swap and slots work; pad reconnect restores the session.
+
+## Known W1–W2 limitations
+
+- **No HidHide yet (W4)**: in virtual modes games may see BOTH the physical DInput pad AND the
+  virtual Xbox pad (double input). For tests: native mode (`native`) or ignore the extra device
+  in the game. Physical-pad hiding arrives at W4.
+- **Config/LED writes are disabled on Windows** until verified on hardware (the IPC gate rejects
+  every config operation, including blob reads). Same safety model as unverified models on Linux.
+- **The physical mouse is not read** (Raw Input not ported): mouse→stick is skipped.
+- **XInput / Switch Pro / Sony sessions are Linux-only.** On Windows the Flydigi V1 family is read
+  (Vader 4 Pro, Vader 2/2 Pro and compatibles via dongle/USB).
+- **M1–M4/C/Z/CAPTURE buttons** are not representable in the Xbox 360 report — map them to keys/mouse.
+  GUIDE is sent via the ViGEm extension bit (0x0400) — verify on hardware.
+- **Hotplug is polling** (1 s); WM_DEVICECHANGE arrives at W5.
+- Other virtual pad standards (XboxOne/DS4/SwitchPro) return an honest `Unsupported` error.
+
+## Architecture (what maps to what)
+
+| Linux | Windows |
+|---|---|
+| hidraw read of the vendor interface | hidapi `windows-native` (hid.dll, pure Rust) |
+| uinput Xbox 360 pad | ViGEmBus via ViGEmClient.dll (runtime LoadLibrary, libloading) |
+| evdev keyboard/mouse | SendInput (evdev→VK table: `platform::win_keymap`) |
+| udev unbind (pad hiding) | HidHide — W4, not yet |
+| udev hotplug | polling — WM_DEVICECHANGE at W5 |
+| Unix-socket IPC | named pipe (`flystation_ipc::pipe`) |
+| systemd user service | daemon auto-launch from the UI; service/installer — W6 |
+
+The `DeviceState → XUSB_REPORT` conversion is the pure `platform::xusb` module (unit-tested on any
+OS): Y axes inverted (evdev down → XInput up), D-pad from hat + digital bits, analog triggers with
+a digital fallback. ViGEmClient is not thread-safe — all calls are serialized by the client mutex;
+FF notifications land in an `Arc<Mutex<Option<RumbleCommand>>>` and are taken by `poll_ff`.
+
+## Next (W3–W6)
+
+W3 — rumble/FF polish on hardware; W4 — HidHide; W5 — WM_DEVICECHANGE + IPC polish;
+W6 — installer (bundling ViGEmBus/HidHide/ViGEmClient.dll). See [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).

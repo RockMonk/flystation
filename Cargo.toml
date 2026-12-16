@@ -25,6 +25,7 @@ encoding_rs = "0.8"
 evdev = "0.13"
 hidapi = "2"
 iced = { version = "0.13", features = ["tokio", "canvas"] }
+libloading = "0.8"
 nix = { version = "0.29", features = ["fs", "poll"] }
 proptest = "1"
 serde = { version = "1", features = ["derive"] }
@@ -36,6 +37,7 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 udev = { version = "0.9", features = ["send"] }
+windows-sys = "0.59"
 
 # Unified lints for all crates: a new crate must add
 # `[lints] workspace = true`, otherwise the settings won't apply.

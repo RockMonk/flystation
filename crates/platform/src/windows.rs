@@ -1,9 +1,16 @@
-//! Windows PAL backend: ViGEmBus/SendInput/HidHide/WM_DEVICECHANGE. Implementation is Phase 9.
+//! Windows PAL backend (port stages W0–W2).
 //!
-//! For now this is an honest stub (audit 2026-12-10, stage 6): the workspace
-//! builds on Windows but cannot run standalone — every operation returns
-//! `PlatformError::Io` with `ErrorKind::Unsupported` so the caller can tell
-//! "not implemented" apart from real io errors (WouldBlock/ENODEV/EACCES).
+//! Implemented: virtual Xbox 360 pad via ViGEmBus (`vigem`), virtual
+//! keyboard/mouse via SendInput (`sendinput`). Still honest stubs returning
+//! `ErrorKind::Unsupported`: the physical mouse (Raw Input), WM_DEVICECHANGE
+//! hotplug (W5) and HidHide device hiding (W4) — see docs/WINDOWS.md.
+//!
+//! Config-blob writes to Flydigi pads stay DISABLED on Windows until verified
+//! on hardware (the daemon gates them in ipc.rs); this backend never writes
+//! device configuration.
+
+mod sendinput;
+mod vigem;
 
 use crate::{
     HotplugEvent, HotplugMonitor, OutputBackend, PhysicalMouse, PlatformError, VirtualKeyboard,
@@ -14,31 +21,37 @@ use std::io;
 fn unsupported(what: &str) -> PlatformError {
     PlatformError::Io(io::Error::new(
         io::ErrorKind::Unsupported,
-        format!("{what} на Windows пока не реализовано (Фаза 9)"),
+        format!("{what} на Windows пока не реализовано (см. docs/WINDOWS.md)"),
     ))
 }
 
 pub struct WindowsOutput;
 
 impl OutputBackend for WindowsOutput {
-    fn create_pad(&self, _model: vdev::PadModel) -> Result<Box<dyn VirtualPad>, PlatformError> {
-        Err(unsupported("виртуальный пад"))
+    fn create_pad(&self, model: vdev::PadModel) -> Result<Box<dyn VirtualPad>, PlatformError> {
+        match model {
+            vdev::PadModel::Xbox360 => Ok(Box::new(vigem::X360Pad::new()?)),
+            // DS4 via ViGEm and Switch Pro need separate report layouts;
+            // an unimplemented model is an error, never a silent Xbox360
+            // substitution (audit P2, stage 3).
+            other => Err(unsupported(&format!("виртуальный пад {other:?}"))),
+        }
     }
 
     fn create_keyboard(&self) -> Result<Box<dyn VirtualKeyboard>, PlatformError> {
-        Err(unsupported("виртуальная клавиатура"))
+        Ok(Box::new(sendinput::SendInputKeyboard))
     }
 
     fn create_mouse(&self) -> Result<Box<dyn VirtualMouse>, PlatformError> {
-        Err(unsupported("виртуальная мышь"))
+        Ok(Box::new(sendinput::SendInputMouse))
     }
 
     fn create_physical_mouse(&self) -> Result<Box<dyn PhysicalMouse>, PlatformError> {
-        Err(unsupported("физическая мышь"))
+        Err(unsupported("физическая мышь (Raw Input)"))
     }
 }
 
-/// Hotplug via WM_DEVICECHANGE — Phase 9; for now there are never any events,
+/// Hotplug via WM_DEVICECHANGE — W5; for now there are never any events,
 /// the daemon relies on polling discovery (same as Linux without udev).
 pub struct WindowsHotplug;
 
@@ -53,28 +66,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backend_stub_is_unsupported_not_other() {
+    fn unimplemented_pad_models_are_unsupported_not_other() {
         let backend = WindowsOutput;
-        let err = backend
-            .create_pad(vdev::PadModel::Xbox360)
-            .err()
-            .expect("заглушка обязана ошибаться");
-        match err {
-            PlatformError::Io(e) => assert_eq!(e.kind(), io::ErrorKind::Unsupported),
-            other => panic!("ожидали Io(Unsupported), получили {other:?}"),
+        for model in [
+            vdev::PadModel::XboxOne,
+            vdev::PadModel::DualShock4,
+            vdev::PadModel::SwitchPro,
+        ] {
+            let err = backend
+                .create_pad(model)
+                .err()
+                .expect("модель без бэкенда обязана ошибаться");
+            match err {
+                PlatformError::Io(e) => assert_eq!(e.kind(), io::ErrorKind::Unsupported),
+                other => panic!("ожидали Io(Unsupported), получили {other:?}"),
+            }
         }
-        assert!(matches!(
-            backend.create_keyboard(),
-            Err(PlatformError::Io(ref e)) if e.kind() == io::ErrorKind::Unsupported
-        ));
-        assert!(matches!(
-            backend.create_mouse(),
-            Err(PlatformError::Io(ref e)) if e.kind() == io::ErrorKind::Unsupported
-        ));
+    }
+
+    #[test]
+    fn physical_mouse_is_unsupported_until_raw_input() {
+        let backend = WindowsOutput;
         assert!(matches!(
             backend.create_physical_mouse(),
             Err(PlatformError::Io(ref e)) if e.kind() == io::ErrorKind::Unsupported
         ));
+    }
+
+    #[test]
+    fn keyboard_and_mouse_backends_create_without_hardware() {
+        let backend = WindowsOutput;
+        assert!(backend.create_keyboard().is_ok());
+        assert!(backend.create_mouse().is_ok());
     }
 
     #[test]

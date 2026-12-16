@@ -1,0 +1,295 @@
+//! Xbox 360 virtual pad via ViGEmBus (Windows port, W2).
+//!
+//! ViGEmClient.dll is loaded at runtime with libloading: no import library
+//! is needed at build time, and a machine without ViGEmBus gets an honest
+//! `ErrorKind::Unsupported` instead of a link failure. The DLL is MIT-licensed
+//! (nefarius/ViGEmClient) and must sit next to flystationd.exe or in the DLL
+//! search path — see docs/WINDOWS.md and packaging/windows.
+//!
+//! ViGEmClient is NOT thread-safe: every call is serialized by the client
+//! mutex. The rumble notification callback runs on a ViGEm worker thread and
+//! only touches its own `Arc<Mutex<..>>` slot.
+
+use crate::xusb::{state_to_xusb, XusbReport};
+use crate::{PlatformError, RumbleCommand, VirtualPad};
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex, OnceLock};
+
+type ClientHandle = *mut c_void;
+type TargetHandle = *mut c_void;
+
+const VIGEM_ERROR_NONE: u32 = 0x2000_0000;
+const VIGEM_ERROR_BUS_NOT_FOUND: u32 = 0xE000_0001;
+
+/// EVT_VIGEM_X360_NOTIFICATION (CALLBACK = stdcall; on x64 one convention).
+type NotificationFn =
+    unsafe extern "system" fn(ClientHandle, TargetHandle, u8, u8, u8, *mut c_void);
+
+/// Dynamically resolved ViGEmClient exports (cdecl on x64).
+struct Api {
+    // Keep the library alive for as long as any function pointer is used.
+    _lib: libloading::Library,
+    alloc: unsafe extern "system" fn() -> ClientHandle,
+    free: unsafe extern "system" fn(ClientHandle),
+    connect: unsafe extern "system" fn(ClientHandle) -> u32,
+    disconnect: unsafe extern "system" fn(ClientHandle),
+    target_x360_alloc: unsafe extern "system" fn() -> TargetHandle,
+    target_free: unsafe extern "system" fn(TargetHandle),
+    target_add: unsafe extern "system" fn(ClientHandle, TargetHandle) -> u32,
+    target_remove: unsafe extern "system" fn(ClientHandle, TargetHandle) -> u32,
+    x360_update: unsafe extern "system" fn(ClientHandle, TargetHandle, XusbReport) -> u32,
+    x360_register_notification:
+        unsafe extern "system" fn(ClientHandle, TargetHandle, NotificationFn, *mut c_void) -> u32,
+    x360_unregister_notification: unsafe extern "system" fn(TargetHandle),
+}
+
+// SAFETY: the raw handles inside Api are only used through the serialized
+// VigemClient calls; the Library itself is thread-safe.
+unsafe impl Send for Api {}
+unsafe impl Sync for Api {}
+
+fn load_api() -> Result<Arc<Api>, PlatformError> {
+    static API: OnceLock<Result<Arc<Api>, String>> = OnceLock::new();
+    API.get_or_init(|| unsafe {
+        // Default DLL search order: the application directory first, so a
+        // ViGEmClient.dll shipped next to flystationd.exe wins.
+        let lib = libloading::Library::new("ViGEmClient.dll").map_err(|e| {
+            format!(
+                "ViGEmClient.dll не найдена ({e}): установите драйвер ViGEmBus и положите \
+                 ViGEmClient.dll рядом с flystationd.exe (см. docs/WINDOWS.md)"
+            )
+        })?;
+        // SAFETY: each symbol is resolved with the exact signature declared
+        // in ViGEm/Client.h; the library stays alive inside Api.
+        let api = Api {
+            alloc: *lib.get(b"vigem_alloc\0").map_err(|e| e.to_string())?,
+            free: *lib.get(b"vigem_free\0").map_err(|e| e.to_string())?,
+            connect: *lib.get(b"vigem_connect\0").map_err(|e| e.to_string())?,
+            disconnect: *lib.get(b"vigem_disconnect\0").map_err(|e| e.to_string())?,
+            target_x360_alloc: *lib
+                .get(b"vigem_target_x360_alloc\0")
+                .map_err(|e| e.to_string())?,
+            target_free: *lib.get(b"vigem_target_free\0").map_err(|e| e.to_string())?,
+            target_add: *lib.get(b"vigem_target_add\0").map_err(|e| e.to_string())?,
+            target_remove: *lib
+                .get(b"vigem_target_remove\0")
+                .map_err(|e| e.to_string())?,
+            x360_update: *lib
+                .get(b"vigem_target_x360_update\0")
+                .map_err(|e| e.to_string())?,
+            x360_register_notification: *lib
+                .get(b"vigem_target_x360_register_notification\0")
+                .map_err(|e| e.to_string())?,
+            x360_unregister_notification: *lib
+                .get(b"vigem_target_x360_unregister_notification\0")
+                .map_err(|e| e.to_string())?,
+            _lib: lib,
+        };
+        Ok(Arc::new(api))
+    })
+    .clone()
+    .map_err(|msg| PlatformError::Io(std::io::Error::new(std::io::ErrorKind::Unsupported, msg)))
+}
+
+fn vigem_err(op: &str, code: u32) -> PlatformError {
+    let hint = if code == VIGEM_ERROR_BUS_NOT_FOUND {
+        " (драйвер ViGEmBus не установлен или не запущен)"
+    } else {
+        ""
+    };
+    PlatformError::Other(format!("{op}: ViGEm error 0x{code:08X}{hint}"))
+}
+
+/// One connection to the bus driver. All calls go through `lock`.
+struct VigemClient {
+    api: Arc<Api>,
+    handle: ClientHandle,
+    lock: Mutex<()>,
+}
+
+// SAFETY: the handle is a process-wide driver connection used only under
+// `lock`; ViGEmClient itself is not thread-safe, hence the serialization.
+unsafe impl Send for VigemClient {}
+unsafe impl Sync for VigemClient {}
+
+impl VigemClient {
+    fn new() -> Result<Self, PlatformError> {
+        let api = load_api()?;
+        // SAFETY: plain C API calls with valid arguments; results checked.
+        unsafe {
+            let handle = (api.alloc)();
+            if handle.is_null() {
+                return Err(PlatformError::Other("vigem_alloc вернул NULL".into()));
+            }
+            let rc = (api.connect)(handle);
+            if rc != VIGEM_ERROR_NONE {
+                (api.free)(handle);
+                return Err(vigem_err("vigem_connect", rc));
+            }
+            Ok(Self {
+                api,
+                handle,
+                lock: Mutex::new(()),
+            })
+        }
+    }
+}
+
+impl Drop for VigemClient {
+    fn drop(&mut self) {
+        let _g = self.lock.lock();
+        // SAFETY: handle is a connected client owned by this struct.
+        unsafe {
+            (self.api.disconnect)(self.handle);
+            (self.api.free)(self.handle);
+        }
+    }
+}
+
+/// Rumble notification slot shared with the ViGEm worker thread.
+type FfSlot = Arc<Mutex<Option<RumbleCommand>>>;
+
+/// SAFETY (callback contract): `user` is the FfSlot leaked via Arc::into_raw
+/// at registration. It is reclaimed only after unregister + target_remove,
+/// when no callback can run anymore, so the reference is always valid here.
+unsafe extern "system" fn on_x360_notification(
+    _client: ClientHandle,
+    _target: TargetHandle,
+    large: u8,
+    small: u8,
+    _led: u8,
+    user: *mut c_void,
+) {
+    if user.is_null() {
+        return;
+    }
+    let slot = unsafe { &*(user as *const Mutex<Option<RumbleCommand>>) };
+    if let Ok(mut g) = slot.lock() {
+        *g = Some(RumbleCommand {
+            left: (large as u16) << 8,
+            right: (small as u16) << 8,
+            left_trigger: 0,
+            right_trigger: 0,
+        });
+    }
+}
+
+pub struct X360Pad {
+    client: Arc<VigemClient>,
+    target: TargetHandle,
+    ff: FfSlot,
+    /// Last successfully sent report: identical frames are skipped, so a
+    /// 1000 Hz input stream does not ioctl the bus driver without changes.
+    last: XusbReport,
+}
+
+// SAFETY: the target handle is used only from the session thread (VirtualPad
+// is Send but not Sync); the callback side is guarded by the FfSlot mutex.
+unsafe impl Send for X360Pad {}
+
+impl X360Pad {
+    pub fn new() -> Result<Self, PlatformError> {
+        let client = Arc::new(VigemClient::new()?);
+        let api = client.api.clone();
+        let ff: FfSlot = Arc::new(Mutex::new(None));
+        // SAFETY: allocation/registration sequence with checked results; on
+        // every error path the already-acquired resources are released.
+        unsafe {
+            let target = (api.target_x360_alloc)();
+            if target.is_null() {
+                return Err(PlatformError::Other(
+                    "vigem_target_x360_alloc вернул NULL".into(),
+                ));
+            }
+            let raw = Arc::into_raw(ff.clone());
+            let rc = (api.x360_register_notification)(
+                client.handle,
+                target,
+                on_x360_notification,
+                raw as *mut c_void,
+            );
+            if rc != VIGEM_ERROR_NONE {
+                drop(Arc::from_raw(raw));
+                (api.target_free)(target);
+                return Err(vigem_err("register_notification", rc));
+            }
+            let rc = {
+                let _g = client.lock.lock();
+                (api.target_add)(client.handle, target)
+            };
+            if rc != VIGEM_ERROR_NONE {
+                (api.x360_unregister_notification)(target);
+                drop(Arc::from_raw(raw));
+                (api.target_free)(target);
+                return Err(vigem_err("vigem_target_add", rc));
+            }
+            tracing::info!("виртуальный пад Xbox 360 создан (ViGEmBus)");
+            Ok(Self {
+                client,
+                target,
+                ff,
+                last: XusbReport::default(),
+            })
+        }
+    }
+}
+
+impl VirtualPad for X360Pad {
+    fn send(&mut self, state: &flydigi_proto::state::DeviceState) -> Result<(), PlatformError> {
+        let report = state_to_xusb(state);
+        if report == self.last {
+            return Ok(());
+        }
+        let api = &self.client.api;
+        let _g = self.client.lock.lock();
+        // SAFETY: client/target are live handles owned by self; report is a
+        // plain 12-byte repr(C) value passed per the x64 ABI.
+        let rc = unsafe { (api.x360_update)(self.client.handle, self.target, report) };
+        if rc != VIGEM_ERROR_NONE {
+            // `last` is updated only on success: the next frame resends the
+            // same diff instead of losing the transition (LinuxPad semantics).
+            return Err(vigem_err("vigem_target_x360_update", rc));
+        }
+        self.last = report;
+        Ok(())
+    }
+
+    fn poll_ff(&mut self) -> Result<Option<RumbleCommand>, PlatformError> {
+        Ok(self.ff.lock().ok().and_then(|mut g| g.take()))
+    }
+}
+
+impl Drop for X360Pad {
+    fn drop(&mut self) {
+        let api = &self.client.api;
+        let _g = self.client.lock.lock();
+        // SAFETY: unregister waits for in-flight callbacks, target_remove
+        // unplugs the device; afterwards the leaked FfSlot Arc can be
+        // reclaimed safely (no callback will ever see it again).
+        unsafe {
+            (api.x360_unregister_notification)(self.target);
+            (api.target_remove)(self.client.handle, self.target);
+            (api.target_free)(self.target);
+            drop(Arc::from_raw(Arc::as_ptr(&self.ff)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_vigem_the_error_is_unsupported_not_a_panic() {
+        // CI runners have no ViGEmClient.dll. On a machine with the DLL the
+        // pad may legitimately create — skip instead of failing.
+        if load_api().is_ok() {
+            return;
+        }
+        let err = X360Pad::new().err().expect("без ViGEm пад не создаётся");
+        match err {
+            PlatformError::Io(e) => assert_eq!(e.kind(), std::io::ErrorKind::Unsupported),
+            other => panic!("ожидали Io(Unsupported), получили {other:?}"),
+        }
+    }
+}

@@ -14,5 +14,10 @@ tracing.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 
+# Pure-Rust Windows HID backend (hid.dll via windows-sys): no C library build
+# and no Windows SDK headers needed (Windows port W1).
+[target.'cfg(target_os = "windows")'.dependencies]
+hidapi = { workspace = true, features = ["windows-native"] }
+
 [lints]
 workspace = true

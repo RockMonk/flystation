@@ -16,5 +16,12 @@ libc.workspace = true
 nix.workspace = true
 udev.workspace = true
 
+[target.'cfg(target_os = "windows")'.dependencies]
+libloading.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
 [lints]
 workspace = true
