@@ -641,7 +641,16 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Apply { profile } => {
             let text = std::fs::read_to_string(&profile)?;
-            let parsed = input_engine::profile::Profile::from_toml(&text)?;
+            let mut parsed = input_engine::profile::Profile::parse_toml(&text)?;
+            // Разрешаем ссылки Layer.rumble на глобальную библиотеку паттернов
+            // до валидации (иначе «паттерн не найден» для библиотечной ссылки).
+            if let Ok(resp) =
+                flystation_ipc::request(&Request::ListRumblePatterns, Duration::from_secs(2))
+            {
+                if resp.ok {
+                    parsed.resolve_rumble_library(&resp.rumble_patterns.unwrap_or_default());
+                }
+            }
             parsed.validate().map_err(anyhow::Error::msg)?;
             match flystation_ipc::request(
                 &Request::ApplyProfile { toml: text },

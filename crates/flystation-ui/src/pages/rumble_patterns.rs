@@ -81,6 +81,32 @@ fn step_summary(step: &RumbleStep) -> String {
     }
 }
 
+/// Компактное превью последовательности шагов для просмотра библиотеки
+/// (без открытия редактора): «▮ 230 60мс → · 45мс → …».
+pub fn pattern_preview(p: &RumblePattern) -> String {
+    const MAX_SHOWN: usize = 6;
+    let mut parts: Vec<String> = Vec::new();
+    for step in p.steps.iter().take(MAX_SHOWN) {
+        parts.push(match step {
+            RumbleStep::Rumble {
+                left,
+                right,
+                duration_ms,
+                ..
+            } => format!("▮ {} {duration_ms}мс", left.max(right)),
+            RumbleStep::Pause { ms } => format!("· {ms}мс"),
+        });
+    }
+    if p.steps.len() > MAX_SHOWN {
+        parts.push(format!("… ещё {}", p.steps.len() - MAX_SHOWN));
+    }
+    if parts.is_empty() {
+        "нет шагов".to_string()
+    } else {
+        parts.join(" → ")
+    }
+}
+
 pub fn view<'a>(state: RumblePatternsViewState<'a>) -> Element<'a, RumblePatternsMessage> {
     let mut col = column![
         text("Паттерны вибрации").size(16),
@@ -108,6 +134,11 @@ pub fn view<'a>(state: RumblePatternsViewState<'a>) -> Element<'a, RumblePattern
                 .style(theme::muted_style),
         );
     }
+    col = col.push(
+        text(format!("Библиотека паттернов ({})", state.library.len()))
+            .size(14)
+            .style(theme::accent_style),
+    );
     if state.library.is_empty() {
         col = col.push(
             text("В библиотеке пока нет паттернов — создайте первый")
@@ -146,6 +177,13 @@ pub fn view<'a>(state: RumblePatternsViewState<'a>) -> Element<'a, RumblePattern
             .spacing(8)
             .align_y(iced::Alignment::Center)
             .wrap(),
+        );
+        // Превью последовательности — просмотр содержимого без открытия редактора.
+        col = col.push(
+            text(pattern_preview(p))
+                .size(11)
+                .font(theme::MONO)
+                .style(theme::muted_style),
         );
     }
 

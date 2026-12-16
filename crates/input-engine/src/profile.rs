@@ -415,6 +415,17 @@ impl Profile {
     /// алиасы источников (`BTN_SOUTH`) проходили валидацию, но движок
     /// их не видел (искал только канонические имена).
     pub fn from_toml(s: &str) -> Result<Self, ProfileError> {
+        let profile = Self::parse_toml(s)?;
+        profile.validate().map_err(ProfileError::Validation)?;
+        Ok(profile)
+    }
+
+    /// Разбор TOML без валидации: десериализация + канонизация имён кнопок +
+    /// миграция legacy stick_to_mouse. Нужен, чтобы разрешить ссылки
+    /// `Layer.rumble` на глобальную библиотеку паттернов ДО валидации
+    /// (иначе validate отклоняет ссылку как «паттерн не найден»). После
+    /// разрешения вызывающий обязан вызвать `validate`.
+    pub fn parse_toml(s: &str) -> Result<Self, ProfileError> {
         let mut profile: Profile = toml::from_str(s)?;
         profile
             .canonicalize_button_names()
@@ -422,8 +433,27 @@ impl Profile {
         // Legacy stick_to_mouse (плоский источник) → независимые
         // настройки стиков до валидации.
         profile.stick_to_mouse.migrate_legacy();
-        profile.validate().map_err(ProfileError::Validation)?;
         Ok(profile)
+    }
+
+    /// Разрешает ссылки `Layer.rumble` на паттерны из глобальной библиотеки:
+    /// недостающие определения внедряются в `rumble_patterns`, встроенные в
+    /// профиль перекрывают библиотечные по имени. Вызывается до `validate`
+    /// (демон при применении/сохранении/загрузке слота, UI перед валидацией
+    /// и сериализацией черновика). Ссылка, не найденная ни в профиле, ни в
+    /// библиотеке, остаётся неразрешённой — её отклонит `validate`.
+    pub fn resolve_rumble_library(&mut self, library: &[RumblePattern]) {
+        let needed: std::collections::BTreeSet<String> = self
+            .layers
+            .iter()
+            .flat_map(|l| l.rumble.values().map(|b| b.pattern.clone()))
+            .filter(|name| !self.rumble_patterns.iter().any(|p| &p.name == name))
+            .collect();
+        for name in needed {
+            if let Some(p) = library.iter().find(|p| p.name == name) {
+                self.rumble_patterns.push(p.clone());
+            }
+        }
     }
 
     /// Нормализовать имена кнопок-источников к каноническим из
@@ -460,6 +490,15 @@ impl Profile {
                         ));
                     }
                 }
+                let mut seen = std::collections::HashSet::new();
+                for src in layer.rumble.keys() {
+                    if !seen.insert(canon(src)) {
+                        return Err(format!(
+                            "вибрация повторяется после нормализации алиасов в слое {}: {src}",
+                            layer.name
+                        ));
+                    }
+                }
             }
             let mut map = BTreeMap::new();
             for (src, action) in std::mem::take(&mut layer.map) {
@@ -483,6 +522,17 @@ impl Profile {
                 activators.insert(key, cfg);
             }
             layer.activators = activators;
+            let mut rumble = BTreeMap::new();
+            for (src, binding) in std::mem::take(&mut layer.rumble) {
+                let key = canon(&src);
+                if rumble.contains_key(&key) {
+                    return Err(format!(
+                        "вибрация повторяется после нормализации алиасов: {src} -> {key}"
+                    ));
+                }
+                rumble.insert(key, binding);
+            }
+            layer.rumble = rumble;
             for binding in &mut layer.activator_bindings {
                 binding.button = canon(&binding.button);
             }
@@ -1199,6 +1249,44 @@ mod tests {
         assert!(Profile::from_toml(bad_deadzone).is_err());
         let empty_layer_name = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"\"\n";
         assert!(Profile::from_toml(empty_layer_name).is_err());
+    }
+
+    #[test]
+    fn rumble_library_ref_resolves_before_validate() {
+        // Регрессия: ссылка на библиотечный паттерн отклонялась как «паттерн
+        // не найден», т.к. from_toml валидировал ДО разрешения ссылок.
+        let toml = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[layers.rumble.RT]\npattern = \"recoil\"\nmode = \"while_held\"\n";
+        // Без разрешения загрузка отклоняет ссылку.
+        assert!(Profile::from_toml(toml).is_err());
+        // parse без валидации проходит; разрешение внедряет паттерн.
+        let mut p = Profile::parse_toml(toml).unwrap();
+        assert!(p.rumble_patterns.is_empty());
+        let lib = vec![RumblePattern {
+            name: "recoil".into(),
+            steps: vec![crate::rumble::RumbleStep::Rumble {
+                left: 200,
+                right: 200,
+                left_trigger: 0,
+                right_trigger: 0,
+                duration_ms: 60,
+            }],
+            looped: true,
+        }];
+        p.resolve_rumble_library(&lib);
+        assert_eq!(p.rumble_patterns.len(), 1);
+        p.validate().unwrap();
+        // Повторное разрешение не дублирует (встроенный перекрывает).
+        p.resolve_rumble_library(&lib);
+        assert_eq!(p.rumble_patterns.len(), 1);
+    }
+
+    #[test]
+    fn rumble_binding_key_canonicalized() {
+        // Алиас источника в привязке вибрации нормализуется как в map.
+        let toml = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[layers.rumble.BTN_SOUTH]\npattern = \"x\"\nmode = \"while_held\"\n";
+        let p = Profile::parse_toml(toml).unwrap();
+        assert!(p.layers[0].rumble.contains_key("A"));
+        assert!(!p.layers[0].rumble.contains_key("BTN_SOUTH"));
     }
 
     #[test]

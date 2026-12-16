@@ -268,16 +268,21 @@ pub async fn export_profile_file(path: String, toml: String) -> Result<String, S
 }
 
 pub async fn import_profile_file(path: String) -> Result<(String, String), String> {
-    tokio::task::spawn_blocking(move || {
-        let toml = std::fs::read_to_string(&path)
-            .map_err(|e| format!("не удалось прочитать файл импорта: {e}"))?;
-        let profile = input_engine::profile::Profile::from_toml(&toml)
-            .map_err(|e| format!("неверный профиль в файле: {e}"))?;
-        profile.validate()?;
-        Ok((profile.name, toml))
+    let toml = tokio::task::spawn_blocking(move || {
+        std::fs::read_to_string(&path)
+            .map_err(|e| format!("не удалось прочитать файл импорта: {e}"))
     })
     .await
-    .map_err(|e| format!("задача импорта прервана: {e}"))?
+    .map_err(|e| format!("задача импорта прервана: {e}"))??;
+    // parse без валидации → разрешаем ссылки на библиотеку паттернов →
+    // validate: импорт профиля со ссылкой на библиотечный паттерн не должен
+    // отклоняться как «паттерн не найден».
+    let mut profile = input_engine::profile::Profile::parse_toml(&toml)
+        .map_err(|e| format!("неверный профиль в файле: {e}"))?;
+    let lib = list_rumble_patterns().await.unwrap_or_default();
+    profile.resolve_rumble_library(&lib);
+    profile.validate()?;
+    Ok((profile.name, toml))
 }
 
 pub async fn delete_profile(name: String) -> Result<(), String> {

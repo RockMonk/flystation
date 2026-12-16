@@ -602,7 +602,10 @@ impl IpcServer {
                 }
             }
             Request::ApplyProfile { toml } => {
-                let mut profile = match input_engine::profile::Profile::from_toml(&toml) {
+                // parse без валидации → разрешаем ссылки на библиотеку →
+                // validate (иначе ссылка на библиотечный паттерн отклоняется
+                // как «паттерн не найден» до разрешения).
+                let mut profile = match input_engine::profile::Profile::parse_toml(&toml) {
                     Ok(p) => p,
                     Err(e) => return Response::error(format!("неверный профиль: {e}")),
                 };
@@ -643,7 +646,7 @@ impl IpcServer {
                 }
             }
             Request::SaveProfile { toml } => {
-                let mut profile = match input_engine::profile::Profile::from_toml(&toml) {
+                let mut profile = match input_engine::profile::Profile::parse_toml(&toml) {
                     Ok(p) => p,
                     Err(e) => return Response::error(format!("неверный профиль: {e}")),
                 };
@@ -1180,7 +1183,7 @@ pub fn load_slot_profile(slot: usize) -> Option<PendingProfile> {
     let dir = profiles_dir();
     let path = resolve_slot_path(&dir, slot)?;
     let toml = std::fs::read_to_string(path).ok()?;
-    let mut profile = input_engine::profile::Profile::from_toml(&toml).ok()?;
+    let mut profile = input_engine::profile::Profile::parse_toml(&toml).ok()?;
     resolve_profile_rumble(&mut profile);
     profile.validate().ok()?;
     let resolved = profile.to_toml().ok()?;
@@ -1349,17 +1352,7 @@ pub fn resolve_profile_rumble_with(
     profile: &mut input_engine::profile::Profile,
     lib: &input_engine::rumble::RumblePatternLibrary,
 ) {
-    let needed: std::collections::BTreeSet<String> = profile
-        .layers
-        .iter()
-        .flat_map(|l| l.rumble.values().map(|b| b.pattern.clone()))
-        .filter(|name| !profile.rumble_patterns.iter().any(|p| &p.name == name))
-        .collect();
-    for name in needed {
-        if let Some(p) = lib.get(&name) {
-            profile.rumble_patterns.push(p.clone());
-        }
-    }
+    profile.resolve_rumble_library(&lib.patterns);
 }
 
 /// Путь файла профиля по stem из ListProfiles. Stem приходит от
@@ -1387,8 +1380,9 @@ fn read_profile_toml(stem: &str) -> Result<(String, String), String> {
     }
     let toml = std::fs::read_to_string(&path)
         .map_err(|e| format!("не удалось прочитать профиль {stem}: {e}"))?;
-    let profile = input_engine::profile::Profile::from_toml(&toml)
+    let mut profile = input_engine::profile::Profile::parse_toml(&toml)
         .map_err(|e| format!("неверный профиль {stem}: {e}"))?;
+    resolve_profile_rumble(&mut profile);
     profile.validate()?;
     Ok((profile.name, toml))
 }
