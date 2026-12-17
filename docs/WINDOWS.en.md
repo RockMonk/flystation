@@ -1,6 +1,6 @@
 # FlyStation on Windows — port status and instructions
 
-> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) verified on hardware; W6 (installer) built and verified locally; W7a (XInput session) hardware-verified (Vader 4 Pro in XInput mode).
+> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) verified on hardware; W6 (installer) built and verified locally; W7a (XInput session) hardware-verified (Vader 4 Pro in XInput mode); W7b (Switch Pro) code ready, live verification pending.
 > Russian original: [WINDOWS.md](./WINDOWS.md). Overall plan: [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
 
 ## What is implemented (W0–W2)
@@ -164,6 +164,24 @@ The daemon reads it through the XInput API (`platform::windows::xinput`):
 xinput→xinput mode the game sees BOTH the physical and the virtual pad (double input).
 Native mode and keyboard/mouse output are unaffected.
 
+## W7b — Switch Pro session (code ready, live verification pending)
+
+In Switch mode the pad emulates a Nintendo Switch Pro Controller (`057e:2009`, HID).
+The daemon reads it via hidapi (session priority: Flydigi V1 → Switch Pro → XInput,
+same as Linux):
+
+- Initialization mirrors the Linux sequence: USB handshake/baud/no-timeout (skipped on
+  Bluetooth — no `0x81` reply), vibration and IMU enabled, player LED, stick calibration
+  from SPI (user over factory), report mode `0x30` (standard full report with IMU).
+- Input is `switch::parse_input_calibrated` (calibrated sticks, gyro/accel from IMU):
+  gyro→mouse works through the engine.
+- Rumble is HD-rumble report `0x10` with the packet counter, refreshed every 50 ms
+  (the motors auto-stop, Linux parity); game FF from the virtual pad.
+- HidHide hides `HID\VID_057E&PID_2009` in virtual modes (HidHideManager generalized
+  for the Flydigi/Switch families; crash-leftover cleanup covers both).
+- WM_DEVICECHANGE hotplug extended to `057e:2009` — instant disconnect.
+- Config/LED operations are rejected (as for all Windows sessions).
+
 ## Known W1–W4 limitations
 
 - **HidHide integrated and verified (W4)**: hiding the physical pad in virtual modes works with
@@ -175,9 +193,10 @@ Native mode and keyboard/mouse output are unaffected.
 - **Config/LED writes are disabled on Windows** until verified on hardware (the IPC gate rejects
   every config operation, including blob reads). Same safety model as unverified models on Linux.
 - **The physical mouse is not read** (Raw Input not ported): mouse→stick is skipped.
-- **Switch Pro / Sony sessions are Linux-only.** The XInput session is implemented and
-  hardware-verified (W7a); Switch Pro is W7b (in progress). On Windows the Flydigi V1
-  family (Vader 4 Pro, Vader 2/2 Pro and compatibles via dongle/USB) and XInput pads are read.
+- **Sony sessions are Linux-only.** The XInput session is hardware-verified (W7a);
+  Switch Pro is implemented (W7b, live verification pending). On Windows the Flydigi V1
+  family (Vader 4 Pro, Vader 2/2 Pro and compatibles via dongle/USB), XInput pads and
+  Switch Pro controllers are read.
 - **M1–M4/C/Z/CAPTURE buttons** are not representable in the Xbox 360 report — map them to keys/mouse.
   GUIDE is sent via the ViGEm extension bit (0x0400) — verified on hardware (2026-12-17):
   the HOME button yields wButtons=0x0400 in XInputGetStateEx.
@@ -190,6 +209,7 @@ Native mode and keyboard/mouse output are unaffected.
 | Linux | Windows |
 |---|---|
 | hidraw read of the vendor interface | hidapi `windows-native` (hid.dll, pure Rust) |
+| hidraw read of Switch Pro + init | hidapi + the same sequence (W7b) |
 | evdev read of the XInput pad (xpad) | XInput API (xinput1_4.dll, W7a) |
 | uinput Xbox 360 pad | ViGEmBus via ViGEmClient.dll (runtime LoadLibrary, libloading) |
 | evdev keyboard/mouse | SendInput (evdev→VK table: `platform::win_keymap`) |
@@ -205,6 +225,6 @@ FF notifications land in an `Arc<Mutex<Option<RumbleCommand>>>` and are taken by
 
 ## Next (W7+)
 
-W7a — XInput session (code ready, live hardware verification pending); W7b — Switch Pro
-HID session (hidapi + init/calibration, HidHide for `057e:2009`); later — Raw Input
-(physical mouse), code signing. See [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
+W7a — XInput session (hardware-verified); W7b — Switch Pro HID session (code ready,
+live verification pending); later — Raw Input (physical mouse), code signing.
+See [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).

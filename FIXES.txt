@@ -2459,3 +2459,30 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
     пределах одного polling-тика). Приоритет V1→XInput соблюдается, отключение
     завершает сессию сразу.
   Далее: W7b (Switch Pro).
+
+2026-12-18 — Windows W7b: Switch Pro сессия (код готов, живая проверка ожидается)
+Файлы:
+  - crates/flystationd/src/windows_session.rs (switch_init/switch_wait_for_reply/
+    switch_read_calibration через hidapi, run_switch_session, PadFamily в HidHideManager)
+  - crates/platform/src/windows/hotplug.rs (фильтр WM_DEVICECHANGE + 057e:2009)
+  - docs/WINDOWS.md, docs/WINDOWS.en.md, docs/NEXT_STEPS.md, docs/NEXT_STEPS.en.md
+Причина:
+  - В Switch-режиме пад эмулирует Switch Pro Controller (057e:2009, HID): discovery
+    его видел, но Windows-сессии не было (только Linux).
+Изменение:
+  - run_switch_session: hidapi-открытие, инициализация зеркалит Linux (USB handshake/
+    baud/no-timeout с BT-детекцией по отсутствию 0x81, вибрация/IMU/player LED,
+    SPI-калибровка стиков user поверх factory, режим 0x30), parse_input_calibrated
+    (стики+IMU → gyro→мышь), HD-rumble 0x10 с счётчиком и освежением 50 мс, игровой FF,
+    macro/live/metrics/slots, stall-таймаут 3 с + мгновенное отключение по hotplug.
+  - HidHideManager генерализован: PadFamily (FlydigiV1/SwitchPro), family_instance_paths/
+    is_family_instance_path; очистка остатков после краша покрывает оба семейства;
+    Switch Pro скрывается в виртуальных режимах (HID\VID_057E&PID_2009).
+  - Приоритет сессий: Flydigi V1 → Switch Pro → XInput (паритет с Linux).
+  - Hotplug-фильтр WM_DEVICECHANGE принимает и 057e:2009.
+  - Linux-код не менялся (поведение Linux не затронуто).
+Проверка: cargo test --workspace — 426 passed (+2: switch instance paths/managed cleanup,
+  switch native never hides); clippy --workspace --all-targets -D warnings: 0; fmt: 0.
+Ограничение: живая проверка на железе не выполнена — нужно переключение пада в
+  Switch-режим и перезапуск демона (разрешение владельца на цикл проверки W7 получено).
+Статус: код готов, тесты зелёные; живая проверка ожидается.
