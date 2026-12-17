@@ -2187,3 +2187,33 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
   - Горячая замена профиля подтверждена (apply gyro-live-test → default без перезапуска демона).
 Статус: W0–W2 проверены на железе. Осталось по чеклисту: вибро UI/библиотека/игровой FF (W3),
   слоты/переподключение пада, GUIDE-бит. Дальше — W3 (доводка вибрации/FF).
+
+2026-12-17 — Windows W3: живая проверка вибрации/FF на Vader 4 Pro + фикс запуска UI
+Файлы:
+  - crates/flystation-ui/src/main.rs
+  - docs/WINDOWS.md, docs/WINDOWS.en.md, docs/NEXT_STEPS.md, docs/NEXT_STEPS.en.md
+Изменения:
+  1) UI падал при создании окна на Windows: wgpu Surface::configure паниковал
+     «Requested present mode Mailbox is not in the list of supported present modes:
+     [Immediate, Fifo, FifoRelaxed]». Дефолт ICED_PRESENT_MODE=mailbox (для Wayland-resize
+     на Linux) заменён на "vsync" (wgpu AutoVsync) — wgpu сам выбирает поддерживаемый
+     vsync-режим (Mailbox где доступен, иначе Fifo). Добавлен регрессионный тест
+     default_present_mode_is_not_hard_mailbox. Smoke-режим окно/GPU не создаёт, поэтому
+     баг ловится только живым запуском.
+Проверка (живая, Windows 11 x64, Vader 4 Pro донгл 04b4:2412, ViGEmBus 1.22.0):
+  - Каналы вибрации по IPC раздельно: left=200 → только левая рукоятка; right=200 → только
+    правая; lt=200 → только левый триггер; rt=200 → только правый триггер (Vader 4 Pro
+    has_trigger_rumble=true). Все 4 канала независимы, перепутывания нет.
+  - Игровой FF end-to-end: XInputSetState(0, left=45000 right=45000) на виртуальный пад →
+    ViGEm-нотификация → микшер демона → V1 0x0F физическому паду; владелец подтвердил
+    вибрацию ~2.5 с и авто-остановку.
+  - Превью паттерна через IPC TestRumblePattern (L→R→оба триггера с паузами) — физический
+    пад отыграл последовательность корректно.
+  - UI: окно открывается (фикс present mode), «Отклик вибрации» и превью паттерна трясут пад
+    (подтверждено владельцем).
+  - Авто-переподключение: после пробуждения пада демон восстановил сессию без перезапуска
+    (998 Гц, info Vader 4 Pro fw 6933).
+  - cargo test --workspace — 404 passed (+1 UI present mode); clippy --workspace --all-targets
+    -D warnings чисто; cargo fmt --check чисто; release UI собран.
+Статус: W3 (вибрация/FF) проверен на Windows 11 + Vader 4 Pro. Осталось: слоты, GUIDE-бит,
+  W4 HidHide, W5 WM_DEVICECHANGE, W6 инсталлятор.

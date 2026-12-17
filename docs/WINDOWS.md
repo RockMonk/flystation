@@ -1,6 +1,6 @@
 # FlyStation на Windows — статус порта и инструкции
 
-> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17).
+> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17); W3 (вибрация/FF) проверен на железе.
 > Английская версия: [WINDOWS.en.md](./WINDOWS.en.md). Общий план: [NEXT_STEPS.md](./NEXT_STEPS.md).
 
 ## Что реализовано (W0–W2)
@@ -68,7 +68,7 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
       `info` отдаёт модель/прошивку/батарею (ответ 0xEC).
 - [x] W2: профиль с `output_device = "xinput"` — в `joy.cpl`/игре виден виртуальный Xbox 360 пад
       и реагирует; Key-действия печатают, MouseButton кликают, gyro→mouse двигает курсор.
-- [ ] Вибро: «Отклик вибрации» в UI и паттерн из библиотеки трясут пад; игровой FF доходит до пада.
+- [x] Вибро: «Отклик вибрации» в UI и паттерн из библиотеки трясут пад; игровой FF доходит до пада.
 - [ ] Горячая замена профиля и слоты работают; переподключение пада восстанавливает сессию.
 
 ### Результаты живой проверки (2026-12-17, Windows 11 x64, Vader 4 Pro донгл)
@@ -81,6 +81,9 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
   M1→LeftShift, M3→ЛКМ, M4→ПКМ; gyro→mouse двигает курсор (активация M1).
 - Вибрация: IPC `rumble 200 200 --secs 2` — владелец подтвердил отчётливую вибрацию обоих моторов.
 - Горячая замена профиля (`apply` без перезапуска демона) работает.
+- W3: все 4 канала вибрации раздельны (L/R рукоятки, LT/RT триггеры); игровой FF через
+  `XInputSetState` доходит до пада и авто-останавливается; превью паттерна (IPC/UI) работает.
+  Исправлен краш UI при создании окна (present mode Mailbox → AutoVsync).
 - Исправлено по итогам: порядок `target_add`/`register_notification` в ViGEm (INVALID_TARGET),
   DLL без экспортов (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin-guard), путь логов на Windows
   (`%LOCALAPPDATA%` вместо CWD), опечатка `xbox360`→`xinput` в docs/smoke.
