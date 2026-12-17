@@ -131,8 +131,10 @@ ViGEmBus/HidHide ставятся только если соответствую
 - W7a: XInput-сессия проверена вживую (Vader 4 Pro, XInput-режим через донгл): слот 0
   читается на ~413–425 Гц (p50=7 мкс), A/B/X/Y/GUIDE/LT-цифровой/стики/триггеры проходят
   end-to-end, виртуальный пад зеркалит ввод (A: 0x1000 в обоих слотах), IPC-вибрация и
-  игровой FF через виртуальный пад accepted. Найден и исправлен баг: get_user_index
-  ViGEm ≠ слот XInput → циклический перезапуск сессии; заменено на probe-отчёт.
+  игровой FF через виртуальный пад подтверждены владельцем (два срабатывания).
+  Переключение режимов XInput↔DInput: 3 перехода за ~620 мс каждый, приоритет V1→XInput.
+  Найден и исправлен баг: get_user_index ViGEm ≠ слот XInput → циклический перезапуск
+  сессии; заменено на probe-отчёт.
 - Исправлено по итогам: порядок `target_add`/`register_notification` в ViGEm (INVALID_TARGET),
   DLL без экспортов (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin-guard), путь логов на Windows
   (`%LOCALAPPDATA%` вместо CWD), опечатка `xbox360`→`xinput` в docs/smoke.
