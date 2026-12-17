@@ -10,12 +10,14 @@
 //! device configuration.
 
 pub mod hidhide;
+pub mod hotplug;
 mod sendinput;
 mod vigem;
 
+pub use hotplug::WindowsHotplug;
+
 use crate::{
-    HotplugEvent, HotplugMonitor, OutputBackend, PhysicalMouse, PlatformError, VirtualKeyboard,
-    VirtualMouse, VirtualPad,
+    OutputBackend, PhysicalMouse, PlatformError, VirtualKeyboard, VirtualMouse, VirtualPad,
 };
 use std::io;
 
@@ -52,15 +54,8 @@ impl OutputBackend for WindowsOutput {
     }
 }
 
-/// Hotplug via WM_DEVICECHANGE — W5; for now there are never any events,
-/// the daemon relies on polling discovery (same as Linux without udev).
-pub struct WindowsHotplug;
-
-impl HotplugMonitor for WindowsHotplug {
-    fn next_event(&mut self) -> Option<HotplugEvent> {
-        None
-    }
-}
+// Hotplug via WM_DEVICECHANGE (W5) — see `hotplug::WindowsHotplug`, re-exported
+// above. The daemon still polls discovery as a fallback.
 
 #[cfg(test)]
 mod tests {
@@ -99,11 +94,5 @@ mod tests {
         let backend = WindowsOutput;
         assert!(backend.create_keyboard().is_ok());
         assert!(backend.create_mouse().is_ok());
-    }
-
-    #[test]
-    fn hotplug_stub_never_fires() {
-        let mut hotplug = WindowsHotplug;
-        assert_eq!(hotplug.next_event(), None);
     }
 }

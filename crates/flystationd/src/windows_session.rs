@@ -21,7 +21,8 @@ use crate::session_common::{
     sync_output_pad,
 };
 use platform::windows::hidhide::{full_image_name_from_path, instance_path_from_hid_path, HidHide};
-use platform::{OutputBackend, VirtualKeyboard, VirtualMouse};
+use platform::windows::WindowsHotplug;
+use platform::{HotplugEvent, HotplugMonitor, OutputBackend, VirtualKeyboard, VirtualMouse};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -267,16 +268,35 @@ pub fn run_daemon() -> anyhow::Result<()> {
         })?;
     }
 
-    // Hotplug is W5 (WM_DEVICECHANGE); discovery polling only, like Linux
-    // without udev. Only the Flydigi V1 vendor session exists on Windows.
+    // W5: WM_DEVICECHANGE hotplug gives instant connect/disconnect; polling
+    // discovery stays as a fallback (same belt-and-braces as Linux udev).
+    let hotplug = Arc::new(Mutex::new(WindowsHotplug::new()));
     while !shutdown.load(Ordering::SeqCst) {
+        if let Ok(mut hp) = hotplug.lock() {
+            while let Some(ev) = hp.next_event() {
+                match &ev {
+                    HotplugEvent::Connected { vid, pid, .. } => tracing::info!(
+                        vid = format_args!("{vid:04x}"),
+                        pid = format_args!("{pid:04x}"),
+                        "устройство подключено (WM_DEVICECHANGE)"
+                    ),
+                    HotplugEvent::Disconnected { vid, pid, .. } => tracing::info!(
+                        vid = format_args!("{vid:04x}"),
+                        pid = format_args!("{pid:04x}"),
+                        "устройство отключено (WM_DEVICECHANGE)"
+                    ),
+                }
+            }
+        }
         if let Some(p) = find_vendor_path() {
-            if let Err(e) = run_session(&p, &shutdown, &shared_state) {
+            if let Err(e) = run_session(&p, &shutdown, &shared_state, &hotplug) {
                 tracing::warn!(error = %e, "сессия завершена, переподключение...");
             }
         } else {
             tracing::debug!("устройство не найдено, ожидание...");
-            std::thread::sleep(Duration::from_secs(1));
+            // Short idle tick so arrivals are picked up promptly; discovery
+            // polling remains the fallback.
+            std::thread::sleep(Duration::from_millis(100));
             continue;
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -297,8 +317,9 @@ fn run_session(
     path: &str,
     shutdown: &AtomicBool,
     shared_state: &Arc<Mutex<SharedState>>,
+    hotplug: &Arc<Mutex<WindowsHotplug>>,
 ) -> anyhow::Result<()> {
-    let result = run_session_inner(path, shutdown, shared_state);
+    let result = run_session_inner(path, shutdown, shared_state, hotplug);
     clear_session_state(shared_state);
     result
 }
@@ -307,6 +328,7 @@ fn run_session_inner(
     path: &str,
     shutdown: &AtomicBool,
     shared_state: &Arc<Mutex<SharedState>>,
+    hotplug: &Arc<Mutex<WindowsHotplug>>,
 ) -> anyhow::Result<()> {
     let api = hidapi::HidApi::new()?;
     let cpath = std::ffi::CString::new(path)
@@ -383,6 +405,16 @@ fn run_session_inner(
     let mut buf = [0u8; 64];
 
     while !shutdown.load(Ordering::SeqCst) {
+        // W5: instant disconnect via WM_DEVICECHANGE — don't wait for the 3 s
+        // stall timeout when the pad is physically unplugged.
+        if let Ok(mut hp) = hotplug.lock() {
+            while let Some(ev) = hp.next_event() {
+                if let HotplugEvent::Disconnected { .. } = ev {
+                    tracing::info!("устройство отключено (WM_DEVICECHANGE), завершение сессии");
+                    return Ok(());
+                }
+            }
+        }
         if let Some(batch) =
             apply_pending_profile(&mut engine, &mut applied_profile_toml, shared_state)
         {

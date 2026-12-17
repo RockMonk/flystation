@@ -2290,3 +2290,26 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
     слотов работает. После теста профиль возвращён в default.
   - Переподключение: после пробуждения пада демон восстановил сессию без перезапуска (W3).
 Статус: чеклист W0–W4 полностью закрыт на Windows 11 + Vader 4 Pro. Дальше — W5/W6.
+
+2026-12-17 — Windows W5: WM_DEVICECHANGE hotplug (мгновенное переподключение)
+Файлы:
+  - crates/platform/src/windows/hotplug.rs (новый), crates/platform/src/windows.rs,
+    crates/platform/Cargo.toml (features Win32_UI_WindowsAndMessaging/Graphics_Gdi/System_LibraryLoader)
+  - crates/flystationd/src/windows_session.rs (интеграция монитора в демон и сессию)
+  - docs/WINDOWS.md, docs/WINDOWS.en.md, docs/NEXT_STEPS.md, docs/NEXT_STEPS.en.md
+Изменение:
+  - WindowsHotplug (HotplugMonitor): отдельный поток с message-only окном (HWND_MESSAGE),
+    RegisterDeviceNotificationW на GUID_DEVINTERFACE_HID (DBT_DEVTYP_DEVICEINTERFACE).
+    WM_DEVICECHANGE DBT_DEVICEARRIVAL/DBT_DEVICEREMOVECOMPLETE → разбор dbcc_name, парсинг
+    VID/PID, фильтр Flydigi → HotplugEvent в канал. next_event неблокирующий; Drop шлёт
+    WM_QUIT и joinит поток. Чистый хелпер parse_vid_pid + юнит-тесты.
+  - Демон: общий Arc<Mutex<WindowsHotplug>>; idle-цикл опрашивает события + discovery каждые
+    100 мс (polling-fallback). Сессия завершается сразу по Disconnected (не ждёт stall 3 с).
+Проверка (живая, Windows 11, Vader 4 Pro донгл):
+  - Вынимание/вставка пада: WM_DEVICECHANGE события по всем 4 HID-интерфейсам; сессия
+    перезапускается за ~120 мс (passthrough через 117–121 мс после кластера событий),
+    отключение завершает сессию сразу. Ранее polling давал до 1 с задержки.
+  - cargo test --workspace — 413 passed (+2 hotplug: parse_vid_pid, старт/остановка монитора;
+    -1 stub); clippy --workspace --all-targets -D warnings чисто; fmt чисто;
+    cargo check --workspace --release чисто.
+Статус: W5 ПРОВЕРЕН на железе. Остался W6 (инсталлятор).
