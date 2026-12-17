@@ -2506,3 +2506,16 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
 Статус: W7 (W7a+W7b) ПОЛНОСТЬЮ ПРОВЕРЕН на железе. Windows-порт покрывает все режимы
   Vader 4 Pro: DInput (V1), XInput, Switch Pro (USB/BT). README/документация обновлены
   до W0–W7; релизные ассеты подлежат обновлению.
+
+2026-12-18 — Windows-релиз v0.1.1-alpha-windows обновлён (W7 + UI без консоли)
+Файлы:
+  - packaging/RELEASE_NOTES_v0.1.1-alpha-windows.md (W0–W7, три режима пада, UI без консоли)
+  - target/package/* (пересборка package.ps1 -SkipBuild + build-installer.ps1 -SkipBuild)
+Изменение:
+  - Ассеты релиза заменены свежими: FlyStation-Setup-x64.exe 16358645 байт,
+    FlyStation-windows-x64.zip 9094742 байт (бинарники с W7a/W7b + GUI-подсистемой UI).
+  - Описание релиза (EN+RU) обновлено через GitHub API (PATCH body + delete/upload ассетов,
+    токен из git credential fill); state=uploaded подтверждён.
+Проверка: GET releases/tags/v0.1.1-alpha-windows — body содержит W7a/W7b/console window,
+  оба ассета uploaded. cargo fmt/clippy/test не менялись (Rust не трогался).
+Статус: релиз актуален. Демон PID 16796 (W7b) работает, UI открыт, пад в Switch-режиме.
