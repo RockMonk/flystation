@@ -84,7 +84,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if arrival || removal {
                         if let Some(path) = broadcast_device_path(lparam) {
                             if let Some((vid, pid)) = parse_vid_pid(&path) {
-                                if flydigi_proto::discovery::is_flydigi_v1(vid, pid) {
+                                // Flydigi V1 (W5) and Switch Pro (W7b) — the
+                                // families the Windows daemon has sessions for.
+                                if flydigi_proto::discovery::is_flydigi_v1(vid, pid)
+                                    || flydigi_proto::switch::is_switch_pro(vid, pid)
+                                {
                                     let ev = if arrival {
                                         HotplugEvent::Connected { vid, pid, path }
                                     } else {

@@ -56,9 +56,9 @@ Windows 11 для живых проверок.
 8. **W7 — XInput и Switch Pro сессии на Windows** (одобрено владельцем 2026-12-17):
    W7a XInput — ГОТОВО, проверено на железе (platform::windows::xinput + xusb_to_state +
    сессия демона; probe-идентификация собственного виртуального пада вместо
-   get_user_index); W7b Switch Pro — HID-сессия через hidapi (инициализация/калибровка,
-   HidHide для 057e:2009). Ограничение: XInput-пад нельзя скрыть HidHide (не HID) —
-   двойной ввод в xinput→xinput.
+   get_user_index); W7b Switch Pro — код готов (hidapi-сессия: инициализация/калибровка,
+   HidHide для 057e:2009, hotplug), живая проверка ожидается. Ограничение: XInput-пад
+   нельзя скрыть HidHide (не HID) — двойной ввод в xinput→xinput.
 
 Риски: ViGEmBus/HidHide — сторонние драйверы (трение при установке, подпись драйверов);
 вывод Switch Pro на Windows требует иного подхода, чем uhid (ViGEmBus DS4 или кастомный

@@ -1,6 +1,6 @@
 # FlyStation на Windows — статус порта и инструкции
 
-> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17); W3 (вибрация/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) проверены на железе; W6 (инсталлятор) собран и проверен локально; W7a (XInput-сессия) проверена на железе (Vader 4 Pro в XInput-режиме).
+> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17); W3 (вибрация/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) проверены на железе; W6 (инсталлятор) собран и проверен локально; W7a (XInput-сессия) проверена на железе (Vader 4 Pro в XInput-режиме); W7b (Switch Pro) — код готов, живая проверка ожидается.
 > Английская версия: [WINDOWS.en.md](./WINDOWS.en.md). Общий план: [NEXT_STEPS.md](./NEXT_STEPS.md).
 
 ## Что реализовано (W0–W2)
@@ -166,6 +166,25 @@ ViGEmBus/HidHide ставятся только если соответствую
 в режиме xinput→xinput игра видит И физический, И виртуальный пад (двойной ввод).
 Режимы native и вывод на клавиши/мышь этим не затронуты.
 
+## W7b — Switch Pro сессия (код готов, живая проверка ожидается)
+
+В Switch-режиме пад эмулирует Nintendo Switch Pro Controller (`057e:2009`, HID).
+Демон читает его через hidapi (приоритет сессий: Flydigi V1 → Switch Pro → XInput,
+как на Linux):
+
+- Инициализация зеркалит Linux-последовательность: USB handshake/baud/no-timeout
+  (пропускается на Bluetooth — нет ответа `0x81`), включение вибрации и IMU,
+  player LED, калибровка стиков из SPI (пользовательская поверх заводской),
+  режим репортов `0x30` (стандартный полный с IMU).
+- Ввод — `switch::parse_input_calibrated` (стики с калибровкой, gyro/accel из IMU):
+  gyro→мышь работает через движок.
+- Вибрация — HD-rumble репорт `0x10` с счётчиком пакетов, освежение каждые 50 мс
+  (моторы авто-останавливаются, паритет с Linux); игровой FF с виртуального пада.
+- HidHide скрывает `HID\VID_057E&PID_2009` в виртуальных режимах (HidHideManager
+  генерализован под семейства Flydigi/Switch; очистка остатков после краша покрывает оба).
+- Hotplug WM_DEVICECHANGE расширен на `057e:2009` — мгновенное отключение.
+- Конфиг/LED-операции отклоняются (как и для остальных сессий Windows).
+
 ## Известные ограничения W1–W4
 
 - **HidHide интегрирован и проверен (W4)**: скрытие физического пада в виртуальных режимах
@@ -178,9 +197,9 @@ ViGEmBus/HidHide ставятся только если соответствую
   операции с конфигом, включая чтение блобов). Модель безопасности та же, что для непроверенных
   моделей на Linux.
 - **Физическая мышь не читается** (Raw Input не портирован): mouse→stick пропущен.
-- **Сессии Switch Pro / Sony — только Linux.** XInput-сессия реализована и проверена
-  на железе (W7a); Switch Pro — W7b (в работе). На Windows читаются Flydigi V1
-  (Vader 4 Pro, Vader 2/2 Pro и совместимые через донгл/USB) и XInput-пады.
+- **Сессии Sony — только Linux.** XInput-сессия проверена на железе (W7a); Switch Pro
+  реализована (W7b, живая проверка ожидается). На Windows читаются Flydigi V1
+  (Vader 4 Pro, Vader 2/2 Pro и совместимые через донгл/USB), XInput-пады и Switch Pro.
 - **Кнопки M1–M4/C/Z/CAPTURE** не представимы в Xbox 360-репорте — маппьте их на клавиши/мышь.
   GUIDE передаётся расширенным битом ViGEm (0x0400) — проверено на железе (2026-12-17):
   HOME-кнопка даёт wButtons=0x0400 в XInputGetStateEx.
@@ -193,6 +212,7 @@ ViGEmBus/HidHide ставятся только если соответствую
 | Linux | Windows |
 |---|---|
 | hidraw-чтение vendor-интерфейса | hidapi `windows-native` (hid.dll, чистый Rust) |
+| hidraw-чтение Switch Pro + инициализация | hidapi + та же последовательность (W7b) |
 | evdev-чтение XInput-пада (xpad) | XInput API (xinput1_4.dll, W7a) |
 | uinput Xbox 360 пад | ViGEmBus через ViGEmClient.dll (runtime LoadLibrary, libloading) |
 | evdev клавиатура/мышь | SendInput (таблица evdev→VK: `platform::win_keymap`) |
@@ -208,6 +228,6 @@ FF-нотификации приходят в `Arc<Mutex<Option<RumbleCommand>>>
 
 ## Дальше (W7+)
 
-W7a — XInput-сессия (код готов, живая проверка на железе ожидается); W7b — Switch Pro
-HID-сессия (hidapi + инициализация/калибровка, HidHide для `057e:2009`); далее — Raw Input
-(физическая мышь), подпись кода. См. [NEXT_STEPS.md](./NEXT_STEPS.md).
+W7a — XInput-сессия (проверена на железе); W7b — Switch Pro HID-сессия (код готов,
+живая проверка ожидается); далее — Raw Input (физическая мышь), подпись кода.
+См. [NEXT_STEPS.md](./NEXT_STEPS.md).
