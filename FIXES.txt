@@ -2276,3 +2276,17 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
   - cargo test --workspace — 412 passed (+1 is_flydigi_instance_path); clippy -D warnings чисто;
     fmt чисто; cargo check --workspace --release чисто.
 Статус: W4 ПРОВЕРЕН на железе. Дальше — W5 (WM_DEVICECHANGE), W6 (инсталлятор).
+
+2026-12-17 — Остатки чеклиста W2 проверены на железе: GUIDE-бит и слоты профилей
+Файлы:
+  - docs/WINDOWS.md, docs/WINDOWS.en.md (чеклист, ограничение GUIDE, результаты)
+Проверка (живая, Windows 11, Vader 4 Pro донгл, демон PID 6576):
+  - GUIDE: опрос XInputGetStateEx (ordinal 100) виртуального пада — при нажатии HOME/logo-кнопки
+    wButtons=0x0400 (DOWN/UP многократно). Расширенный бит ViGEm GUIDE доходит до игр.
+    Маппинг Buttons::GUIDE→XUSB_GUIDE покрыт юнит-тестом every_mapped_button_yields_its_bit.
+  - Слоты: настроены %APPDATA%\flystation\profiles\slot-a.toml (M1→Shift) / slot-b.toml (M1→A),
+    slots.toml (slot1=slot-a, slot2=slot-b), профиль target\slot-hotkeys.toml (BACK+START→1,
+    BACK+RB→2). Лог демона: «slot=1 profile=slot-a» и «slot=2 profile=slot-b» — горячая загрузка
+    слотов работает. После теста профиль возвращён в default.
+  - Переподключение: после пробуждения пада демон восстановил сессию без перезапуска (W3).
+Статус: чеклист W0–W4 полностью закрыт на Windows 11 + Vader 4 Pro. Дальше — W5/W6.

@@ -73,7 +73,7 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
 - [x] W2: профиль с `output_device = "xinput"` — в `joy.cpl`/игре виден виртуальный Xbox 360 пад
       и реагирует; Key-действия печатают, MouseButton кликают, gyro→mouse двигает курсор.
 - [x] Вибро: «Отклик вибрации» в UI и паттерн из библиотеки трясут пад; игровой FF доходит до пада.
-- [ ] Горячая замена профиля и слоты работают; переподключение пада восстанавливает сессию.
+- [x] Горячая замена профиля и слоты работают; переподключение пада восстанавливает сессию.
 - [x] W4: с установленным HidHide в режиме `xinput` физический пад исчезает из `joy.cpl`/игр
       (виден только виртуальный Xbox-пад), в `native` — снова виден; после остановки демона
       физический пад автоматически возвращается.
@@ -97,6 +97,9 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
   Используется persistent blacklist (session-blacklist IOCTL есть только в master, не в 1.5.230),
   с сохранением/восстановлением blacklist/active/inverse и очисткой остатков после краша.
   412 тестов, clippy/fmt чисто.
+- Остатки W2: GUIDE-бит подтверждён вживую (HOME → wButtons=0x0400, XInputGetStateEx);
+  слоты профилей работают (BACK+START → slot-a, BACK+RB → slot-b); переподключение пада
+  после пробуждения восстанавливает сессию без перезапуска демона.
 - Исправлено по итогам: порядок `target_add`/`register_notification` в ViGEm (INVALID_TARGET),
   DLL без экспортов (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin-guard), путь логов на Windows
   (`%LOCALAPPDATA%` вместо CWD), опечатка `xbox360`→`xinput` в docs/smoke.
@@ -116,7 +119,8 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
 - **Сессии XInput / Switch Pro / Sony — только Linux.** На Windows читается Flydigi V1
   (Vader 4 Pro, Vader 2/2 Pro и совместимые через донгл/USB).
 - **Кнопки M1–M4/C/Z/CAPTURE** не представимы в Xbox 360-репорте — маппьте их на клавиши/мышь.
-  GUIDE передаётся расширенным битом ViGEm (0x0400) — проверить на железе.
+  GUIDE передаётся расширенным битом ViGEm (0x0400) — проверено на железе (2026-12-17):
+  HOME-кнопка даёт wButtons=0x0400 в XInputGetStateEx.
 - **Hotplug — polling** (1 с), WM_DEVICECHANGE появится в W5.
 - Виртуальные пады других стандартов (XboxOne/DS4/SwitchPro) — честная ошибка `Unsupported`.
 
