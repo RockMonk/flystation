@@ -73,7 +73,7 @@ is identical — profiles are portable between OSes.
 - [x] W2: a profile with `output_device = "xinput"` - `joy.cpl`/a game sees the virtual Xbox 360
       pad and it responds; Key actions type, MouseButton clicks, gyro→mouse moves the cursor.
 - [x] Rumble: the UI "Rumble response" test and a library pattern vibrate the pad; game FF reaches it.
-- [ ] Profile hot-swap and slots work; pad reconnect restores the session.
+- [x] Profile hot-swap and slots work; pad reconnect restores the session.
 - [x] W4: with HidHide installed, in `xinput` mode the physical pad disappears from `joy.cpl`/games
       (only the virtual Xbox pad is visible), in `native` it is visible again; after the daemon
       stops the physical pad returns automatically.
@@ -96,6 +96,9 @@ is identical — profiles are portable between OSes.
   it (whitelist); in `native` — OPEN OK (visible); profile hot-swap toggles hiding. Uses the
   persistent blacklist (the session-blacklist IOCTLs exist only in master, not 1.5.230), saving/
   restoring blacklist/active/inverse and cleaning up crash leftovers. 412 tests, clippy/fmt clean.
+- W2 leftovers: GUIDE bit confirmed live (HOME → wButtons=0x0400, XInputGetStateEx); profile
+  slots work (BACK+START → slot-a, BACK+RB → slot-b); pad reconnect after wake restores the
+  session without restarting the daemon.
 - Fixed as a result: `target_add`/`register_notification` order in ViGEm (INVALID_TARGET),
   the no-export DLL (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin guard), the Windows log path
   (`%LOCALAPPDATA%` instead of the CWD), and the `xbox360`→`xinput` typo in docs/smoke.
@@ -114,7 +117,8 @@ is identical — profiles are portable between OSes.
 - **XInput / Switch Pro / Sony sessions are Linux-only.** On Windows the Flydigi V1 family is read
   (Vader 4 Pro, Vader 2/2 Pro and compatibles via dongle/USB).
 - **M1–M4/C/Z/CAPTURE buttons** are not representable in the Xbox 360 report — map them to keys/mouse.
-  GUIDE is sent via the ViGEm extension bit (0x0400) — verify on hardware.
+  GUIDE is sent via the ViGEm extension bit (0x0400) — verified on hardware (2026-12-17):
+  the HOME button yields wButtons=0x0400 in XInputGetStateEx.
 - **Hotplug is polling** (1 s); WM_DEVICECHANGE arrives at W5.
 - Other virtual pad standards (XboxOne/DS4/SwitchPro) return an honest `Unsupported` error.
 
