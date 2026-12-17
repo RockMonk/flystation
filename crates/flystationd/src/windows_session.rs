@@ -1,16 +1,15 @@
-//! Windows daemon session (port stages W1–W2).
+//! Windows daemon session (port stages W1–W4).
 //!
 //! Reads the Flydigi V1 vendor interface (usage page 0xFFA0) through hidapi
 //! (pure-Rust windows-native backend), reuses the flydigi-proto parsers and
 //! the input engine, and outputs through the Windows PAL: ViGEmBus Xbox 360
 //! pad + SendInput keyboard/mouse. IPC is the cross-platform server from
-//! ipc.rs over a named pipe.
+//! ipc.rs over a named pipe. Physical-pad hiding via HidHide (W4) is managed
+//! by HidHideManager below.
 //!
-//! Deliberate W1–W2 limitations (see docs/WINDOWS.md):
+//! Deliberate limitations (see docs/WINDOWS.md):
 //! - config/LED operations are rejected by the IPC gate until verified on
 //!   hardware on Windows (no DeviceOpRunner here at all);
-//! - no device hiding yet (HidHide is W4): in virtual modes games may see
-//!   both the physical DInput pad and the virtual Xbox pad;
 //! - no physical mouse (Raw Input) — mouse->stick is skipped;
 //! - Switch Pro / XInput / Sony sessions are Linux-only for now.
 
@@ -21,10 +20,151 @@ use crate::session_common::{
     record_macro_input, reject_pending_device_op, rumble_refresh_due, send_release_batch,
     sync_output_pad,
 };
+use platform::windows::hidhide::{full_image_name_from_path, instance_path_from_hid_path, HidHide};
 use platform::{OutputBackend, VirtualKeyboard, VirtualMouse};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Device instance paths of all Flydigi V1 HID interfaces currently present
+/// (the physical pad exposes several; games read the DInput ones, the daemon
+/// reads the vendor one). HidHide blacklists instance paths, not hidapi paths.
+fn flydigi_instance_paths() -> Vec<String> {
+    let Ok(devices) = flydigi_proto::discovery::list() else {
+        return Vec::new();
+    };
+    devices
+        .iter()
+        .filter(|d| flydigi_proto::discovery::is_flydigi_v1(d.vid, d.pid))
+        .filter_map(|d| instance_path_from_hid_path(&d.path))
+        .collect()
+}
+
+/// Full NT image names of the daemon and the CLI (so both can still open the
+/// hidden pad: the daemon for its session, the CLI for direct `buttons`/`rumble`).
+fn whitelist_image_names() -> Vec<String> {
+    let mut names = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(n) = full_image_name_from_path(&exe) {
+            names.push(n);
+        }
+        if let Some(dir) = exe.parent() {
+            if let Some(n) = full_image_name_from_path(&dir.join("flystation-cli.exe")) {
+                names.push(n);
+            }
+        }
+    }
+    names
+}
+
+/// Manages HidHide hiding of the physical pad according to the output mode:
+/// hidden in virtual modes (xinput/switch-pro), visible in native. Uses the
+/// process-lifetime session blacklist so a daemon crash never leaves the pad
+/// hidden, and restores the previous active/inverse state when unhiding.
+/// Without the HidHide driver it warns once and keeps the session working.
+#[derive(Default)]
+struct HidHideManager {
+    hh: Option<HidHide>,
+    hidden: bool,
+    prev_active: Option<bool>,
+    prev_inverse: Option<bool>,
+    unavailable: bool,
+}
+
+impl HidHideManager {
+    fn sync(&mut self, output_device: &str) {
+        let want_hidden = !input_engine::profile::is_native_output(output_device);
+        if self.hidden == want_hidden || self.unavailable {
+            return;
+        }
+        if self.hh.is_none() {
+            match HidHide::open() {
+                Ok(h) => self.hh = Some(h),
+                Err(e) => {
+                    self.unavailable = true;
+                    tracing::warn!(
+                        error = %e,
+                        "HidHide недоступен (W4): в виртуальных режимах игры могут видеть и физический пад; установите драйвер HidHide"
+                    );
+                    return;
+                }
+            }
+        }
+        let hh = self.hh.as_ref().expect("HidHide открыт выше");
+        if want_hidden {
+            let paths = flydigi_instance_paths();
+            if paths.is_empty() {
+                return; // пад не обнаружен — нечего скрывать
+            }
+            if let Err(e) = self.ensure_whitelist(hh) {
+                tracing::warn!(error = %e, "HidHide: не удалось обновить whitelist");
+                return;
+            }
+            if self.prev_inverse.is_none() {
+                self.prev_inverse = Some(hh.get_inverse().unwrap_or(false));
+            }
+            let _ = hh.set_inverse(false);
+            if self.prev_active.is_none() {
+                self.prev_active = Some(hh.get_active().unwrap_or(false));
+            }
+            if let Err(e) = hh.add_session_blacklist(&paths) {
+                tracing::warn!(error = %e, "HidHide: не удалось добавить session-blacklist");
+                return;
+            }
+            if let Err(e) = hh.set_active(true) {
+                tracing::warn!(error = %e, "HidHide: не удалось включить скрытие");
+                let _ = hh.clear_session_blacklist();
+                return;
+            }
+            self.hidden = true;
+            tracing::info!(
+                interfaces = paths.len(),
+                "HidHide: физический пад скрыт от игр (виртуальный режим)"
+            );
+        } else {
+            let _ = hh.clear_session_blacklist();
+            if let Some(a) = self.prev_active.take() {
+                let _ = hh.set_active(a);
+            }
+            if let Some(i) = self.prev_inverse.take() {
+                let _ = hh.set_inverse(i);
+            }
+            self.hidden = false;
+            tracing::info!("HidHide: физический пад снова виден (native-режим)");
+        }
+    }
+
+    fn ensure_whitelist(&self, hh: &HidHide) -> std::io::Result<()> {
+        let mut list = hh.get_whitelist()?;
+        let mut changed = false;
+        for name in whitelist_image_names() {
+            if !list.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
+                list.push(name);
+                changed = true;
+            }
+        }
+        if changed {
+            hh.set_whitelist(&list)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for HidHideManager {
+    fn drop(&mut self) {
+        if self.hidden {
+            if let Some(hh) = &self.hh {
+                let _ = hh.clear_session_blacklist();
+                if let Some(a) = self.prev_active {
+                    let _ = hh.set_active(a);
+                }
+                if let Some(i) = self.prev_inverse {
+                    let _ = hh.set_inverse(i);
+                }
+            }
+        }
+    }
+}
 
 pub fn run_daemon() -> anyhow::Result<()> {
     tracing::info!(
@@ -114,9 +254,9 @@ fn run_session_inner(
     // Physical mouse (mouse->stick) needs Raw Input — not ported yet; the
     // engine simply receives no mouse deltas.
     tracing::info!("физическая мышь на Windows не читается (Raw Input — следующие этапы): mouse->stick пропущен");
-    // W4 (HidHide) is not implemented: warn once per session so double input
-    // in virtual modes is not a mystery during live tests.
-    tracing::warn!("HidHide ещё не интегрирован (W4): в виртуальных режимах игры могут видеть и физический пад");
+    // W4: HidHide hides the physical pad from games in virtual modes; the
+    // manager warns once and keeps working if the driver is absent.
+    let mut hidhide = HidHideManager::default();
 
     if let Ok(mut s) = shared_state.lock() {
         s.device_connected = true;
@@ -173,6 +313,7 @@ fn run_session_inner(
             &engine.profile().output_device,
             &mut output_attempt,
         );
+        hidhide.sync(&engine.profile().output_device);
         // Config/LED operations are disabled on Windows until hardware
         // verification: drain anything queued with an explicit error.
         reject_pending_device_op(shared_state, "Windows (до проверки на железе)");
@@ -383,4 +524,24 @@ fn run_session_inner(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidhide_manager_native_never_hides() {
+        let mut m = HidHideManager::default();
+        m.sync("native");
+        assert!(!m.hidden);
+        assert!(m.hh.is_none());
+    }
+
+    #[test]
+    fn whitelist_includes_the_current_executable() {
+        let names = whitelist_image_names();
+        assert!(!names.is_empty(), "current_exe должен давать NT image name");
+        assert!(names[0].starts_with(r"\Device\"));
+    }
 }
