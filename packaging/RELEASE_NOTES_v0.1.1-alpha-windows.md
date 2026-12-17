@@ -1,7 +1,8 @@
 # FlyStation v0.1.1-alpha — Windows 11 x64
 
-Early alpha. The Windows port (stages W0–W6) is hardware-verified on Windows 11 with a
-Flydigi Vader 4 Pro (2.4G dongle and USB). 400+ automated tests; clippy/fmt clean.
+Early alpha. The Windows port (stages W0–W7) is hardware-verified on Windows 11 with a
+Flydigi Vader 4 Pro (2.4G dongle and USB; DInput, XInput and Switch Pro modes, including
+Bluetooth). 426 automated tests; clippy/fmt clean.
 The binaries are **unsigned** — Windows SmartScreen may warn. Use at your own risk.
 
 ## Downloads
@@ -17,11 +18,13 @@ The binaries are **unsigned** — Windows SmartScreen may warn. Use at your own 
 ## Requirements
 
 - Windows 11 x64.
-- Flydigi pad in **DInput mode** (2.4G dongle `04b4:2412` or USB).
+- Flydigi pad in **DInput mode** (2.4G dongle `04b4:2412` or USB), **XInput mode** or
+  **Switch mode** — all three are read by the daemon.
 - **ViGEmBus** driver for the virtual Xbox 360 pad; **HidHide** to hide the physical pad
-  from games in virtual modes (the installer handles both).
+  from games in virtual modes (the installer handles both). XInput pads cannot be hidden
+  by HidHide (they are not HID) — in xinput→xinput mode the game sees both pads.
 
-## What's in the Windows port (W0–W6)
+## What's in the Windows port (W0–W7)
 
 - **W0** — workspace builds for `x86_64-pc-windows-msvc`; headless GUI smoke; CI matrix.
 - **W1** — daemon reads Flydigi V1 via hidapi (pure-Rust `windows-native`); discovery by
@@ -35,6 +38,14 @@ The binaries are **unsigned** — Windows SmartScreen may warn. Use at your own 
 - **W5** — **WM_DEVICECHANGE** hotplug: instant connect/disconnect, ~120 ms reconnect
   (polling fallback).
 - **W6** — Inno Setup installer + portable ZIP, published as CI artifacts.
+- **W7a** — XInput session: the pad in XInput mode is an XUSB device (not HID); read via
+  `xinput1_4.dll` (`XInputGetStateEx` for the GUIDE bit), ~420 Hz, rumble via
+  `XInputSetState`, game FF; the daemon's own virtual pad is identified by a probe report.
+- **W7b** — Switch Pro session (the pad in Switch mode, USB or Bluetooth): hidapi init
+  (handshake/IMU/vibration/SPI stick calibration, report mode 0x30), calibrated sticks,
+  gyro→mouse, HD-rumble with 50 ms refresh, HidHide hiding, instant hotplug.
+- The UI runs **without a console window** (GUI subsystem); the daemon spawned by the UI
+  is windowless too.
 
 ## Third-party components
 
@@ -57,9 +68,10 @@ Full details: `docs/WINDOWS.en.md` / `docs/WINDOWS.md`.
 
 # FlyStation v0.1.1-alpha — Windows 11 x64 (русский)
 
-Ранняя альфа. Windows-порт (этапы W0–W6) проверен на железе: Windows 11 + Flydigi
-Vader 4 Pro (донгл 2.4G и USB). 400+ автотестов; clippy/fmt чистые. Бинарники
-**не подписаны** — возможен SmartScreen. Используйте на свой риск.
+Ранняя альфа. Windows-порт (этапы W0–W7) проверен на железе: Windows 11 + Flydigi
+Vader 4 Pro (донгл 2.4G и USB; режимы DInput, XInput и Switch Pro, включая Bluetooth).
+426 автотестов; clippy/fmt чистые. Бинарники **не подписаны** — возможен SmartScreen.
+Используйте на свой риск.
 
 ## Загрузка
 
@@ -74,11 +86,13 @@ Vader 4 Pro (донгл 2.4G и USB). 400+ автотестов; clippy/fmt чи
 ## Требования
 
 - Windows 11 x64.
-- Пад Flydigi в **режиме DInput** (донгл 2.4G `04b4:2412` или USB).
+- Пад Flydigi в **режиме DInput** (донгл 2.4G `04b4:2412` или USB), **XInput** или
+  **Switch** — все три режима читаются демоном.
 - Драйвер **ViGEmBus** для виртуального пада Xbox 360; **HidHide** для скрытия физического
-  пада от игр в виртуальных режимах (инсталлятор ставит оба).
+  пада от игр в виртуальных режимах (инсталлятор ставит оба). XInput-пады HidHide скрыть
+  не может (это не HID) — в режиме xinput→xinput игра видит оба пада.
 
-## Состав Windows-порта (W0–W6)
+## Состав Windows-порта (W0–W7)
 
 - **W0** — сборка под `x86_64-pc-windows-msvc`; headless GUI smoke; CI-матрица.
 - **W1** — демон читает Flydigi V1 через hidapi (чистый Rust `windows-native`); discovery
@@ -92,6 +106,13 @@ Vader 4 Pro (донгл 2.4G и USB). 400+ автотестов; clippy/fmt чи
 - **W5** — hotplug **WM_DEVICECHANGE**: мгновенное подключение/отключение, ~120 мс
   переподключение (polling-fallback).
 - **W6** — инсталлятор Inno Setup + portable ZIP, публикуются как CI-артефакты.
+- **W7a** — XInput-сессия: пад в XInput-режиме — XUSB-устройство (не HID); чтение через
+  `xinput1_4.dll` (`XInputGetStateEx` для GUIDE-бита), ~420 Гц, вибрация через
+  `XInputSetState`, игровой FF; собственный виртуальный пад определяется probe-отчётом.
+- **W7b** — Switch Pro-сессия (пад в Switch-режиме, USB или Bluetooth): hidapi-инициализация
+  (handshake/IMU/вибрация/SPI-калибровка стиков, режим 0x30), калиброванные стики,
+  gyro→мышь, HD-rumble с освежением 50 мс, скрытие HidHide, мгновенный hotplug.
+- UI работает **без консольного окна** (GUI-подсистема); демон из UI тоже без окна.
 
 ## Сторонние компоненты
 

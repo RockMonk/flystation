@@ -65,7 +65,7 @@ talk to the daemon over a Unix-socket JSON IPC.
 | **Vader 4 Pro in XInput mode** (dongle `045e:028e`, evdev/xpad) | Connection, buttons/sticks, Xbox layout, profile separation, rumble |
 | **Vader 4 Pro in Switch Pro mode over Bluetooth** (`057e:2009`) | Buttons, D-pad, sticks, HD rumble, IMU gyro→mouse (axis mapping confirmed), no double input |
 | **Flydigi Vader 2 / Vader 2 Pro** (`04b4:2412`, DeviceType 20/21/22/23) | Model detection via `0xEC` info response, packed 12-bit gyro parsing, **LED writes** (steady colors + off, hardware-verified); full config writes enabled (the write path is hardware-verified by the LED patch); **rumble** — strength + duration adjustable and sustained (hardware-verified 2026-12-15: V1 motors auto-stop, so the daemon refreshes the `0x0F` command every 50 ms while active) |
-| **Flydigi Vader 4 Pro on Windows 11** (2.4G dongle & USB, DInput) | Windows port W0–W6 hardware-verified (2026-12-17): discovery/info, virtual Xbox 360 pad (ViGEmBus), end-to-end remap, Key/MouseButton, gyro→mouse, GUIDE bit, profile slots, 4-channel rumble + game FF, HidHide physical-pad hiding, WM_DEVICECHANGE hotplug (~120 ms reconnect), installer |
+| **Flydigi Vader 4 Pro on Windows 11** (2.4G dongle & USB: DInput, XInput, Switch Pro incl. Bluetooth) | Windows port W0–W7 hardware-verified (2026-12-17/18): discovery/info, virtual Xbox 360 pad (ViGEmBus), end-to-end remap, Key/MouseButton, gyro→mouse, GUIDE bit, profile slots, 4-channel rumble + game FF, HidHide physical-pad hiding, WM_DEVICECHANGE hotplug (~120 ms reconnect), XInput session (XInputGetStateEx, ~420 Hz), Switch Pro session (init/calibration/IMU), installer; UI without a console window |
 
 ### 🧪 Experimental — implemented, NOT hardware-verified
 
@@ -80,9 +80,10 @@ talk to the daemon over a Unix-socket JSON IPC.
 ### ❌ Not implemented yet
 
 - Per-app auto-profiles and tray icon (phase 6b).
-- Windows: XInput / Switch Pro / Sony *input* sessions are Linux-only; on Windows the
-  Flydigi V1 family is read. Config/LED writes on Windows stay disabled until verified.
-  Code signing (the alpha binaries are unsigned → SmartScreen warning).
+- Windows: Sony *input* sessions are Linux-only; on Windows the Flydigi V1 family,
+  XInput pads and Switch Pro controllers are read. Config/LED writes on Windows stay
+  disabled until verified. An XInput pad cannot be hidden by HidHide (double input in
+  xinput→xinput). Code signing (the alpha binaries are unsigned → SmartScreen warning).
 - Virtual DS4 output; Sony touchpad/lightbar/battery/adaptive triggers.
 - PKGBUILD/AUR package (AppImage on Linux, Inno Setup installer + portable ZIP on Windows).
 
@@ -133,8 +134,9 @@ from [Releases](https://github.com/RockMonk/flystation/releases).
   `ViGEmClient.dll` + profiles + README. Put `ViGEmClient.dll` next to `flystationd.exe`.
 
 Requirements: Windows 11 x64; the Flydigi pad in **DInput mode** (2.4G dongle `04b4:2412`
-or USB). The virtual Xbox 360 pad needs the **ViGEmBus** driver; hiding the physical pad
-from games needs **HidHide**. The GUI auto-starts the daemon.
+or USB), **XInput mode** or **Switch mode** (all three are read by the daemon). The virtual
+Xbox 360 pad needs the **ViGEmBus** driver; hiding the physical pad from games needs
+**HidHide** (HID modes only — XInput pads cannot be hidden). The GUI auto-starts the daemon.
 
 ```powershell
 flystation-ui.exe                 # GUI (launches the daemon)
@@ -203,7 +205,7 @@ originals); the README itself is English-first with a [Russian version](./README
 - [`docs/UI_CONCEPT.en.md`](./docs/UI_CONCEPT.en.md), [`docs/UI_REDESIGN_MAP.en.md`](./docs/UI_REDESIGN_MAP.en.md) — GUI design
 - [`docs/RUMBLE_PATTERNS_PLAN.en.md`](./docs/RUMBLE_PATTERNS_PLAN.en.md) — rumble patterns design
 - [`docs/NEXT_STEPS.en.md`](./docs/NEXT_STEPS.en.md) — next steps & Windows port feasibility
-- [`docs/WINDOWS.en.md`](./docs/WINDOWS.en.md) — Windows port (W0–W6): setup, run, live-test checklist
+- [`docs/WINDOWS.en.md`](./docs/WINDOWS.en.md) — Windows port (W0–W7): setup, run, live-test checklist
 - [`RESEARCH.en.md`](./RESEARCH.en.md), [`PLAN.en.md`](./PLAN.en.md) — research & roadmap
 - [`AUDIT-2026-12-10.en.md`](./AUDIT-2026-12-10.en.md), [`AUDIT-2026-12-13.en.md`](./AUDIT-2026-12-13.en.md) — full audits
 - [`FIXES.txt`](./FIXES.txt) — changelog of every fix (Russian)

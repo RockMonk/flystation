@@ -1,6 +1,6 @@
 # FlyStation on Windows — port status and instructions
 
-> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) verified on hardware; W6 (installer) built and verified locally; W7a (XInput session) hardware-verified (Vader 4 Pro in XInput mode); W7b (Switch Pro) code ready, live verification pending.
+> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) verified on hardware; W6 (installer) built and verified locally; W7a (XInput) and W7b (Switch Pro over Bluetooth) hardware-verified.
 > Russian original: [WINDOWS.md](./WINDOWS.md). Overall plan: [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
 
 ## What is implemented (W0–W2)
@@ -133,6 +133,11 @@ is identical — profiles are portable between OSes.
   confirmed by the owner (two vibrations). XInput↔DInput mode switching: 3 transitions in
   ~620 ms each, V1→XInput priority honored. Bug found and fixed: ViGEm get_user_index ≠
   XInput slot → session restart loop; replaced with a probe report.
+- W7b: Switch Pro verified live (Vader 4 Pro in Switch mode over Bluetooth): session at
+  481 Hz, init/calibration passed, all buttons + D-pad + full-scale sticks + triggers (255)
+  + gyro (195°/s, IMU), the virtual pad mirrors input (all bits 0x0001–0x8000, |LX|=32735),
+  HidHide objectively hid the pad (non-whitelisted open → ACCESS_DENIED), IPC rumble and
+  game FF confirmed by the owner (two vibrations). 426 tests.
 - Fixed as a result: `target_add`/`register_notification` order in ViGEm (INVALID_TARGET),
   the no-export DLL (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin guard), the Windows log path
   (`%LOCALAPPDATA%` instead of the CWD), and the `xbox360`→`xinput` typo in docs/smoke.
@@ -164,7 +169,7 @@ The daemon reads it through the XInput API (`platform::windows::xinput`):
 xinput→xinput mode the game sees BOTH the physical and the virtual pad (double input).
 Native mode and keyboard/mouse output are unaffected.
 
-## W7b — Switch Pro session (code ready, live verification pending)
+## W7b — Switch Pro session (hardware-verified 2026-12-18)
 
 In Switch mode the pad emulates a Nintendo Switch Pro Controller (`057e:2009`, HID).
 The daemon reads it via hidapi (session priority: Flydigi V1 → Switch Pro → XInput,
@@ -193,10 +198,9 @@ same as Linux):
 - **Config/LED writes are disabled on Windows** until verified on hardware (the IPC gate rejects
   every config operation, including blob reads). Same safety model as unverified models on Linux.
 - **The physical mouse is not read** (Raw Input not ported): mouse→stick is skipped.
-- **Sony sessions are Linux-only.** The XInput session is hardware-verified (W7a);
-  Switch Pro is implemented (W7b, live verification pending). On Windows the Flydigi V1
-  family (Vader 4 Pro, Vader 2/2 Pro and compatibles via dongle/USB), XInput pads and
-  Switch Pro controllers are read.
+- **Sony sessions are Linux-only.** XInput (W7a) and Switch Pro (W7b) are hardware-verified.
+  On Windows the Flydigi V1 family (Vader 4 Pro, Vader 2/2 Pro and compatibles via
+  dongle/USB), XInput pads and Switch Pro controllers (incl. Bluetooth) are read.
 - **M1–M4/C/Z/CAPTURE buttons** are not representable in the Xbox 360 report — map them to keys/mouse.
   GUIDE is sent via the ViGEm extension bit (0x0400) — verified on hardware (2026-12-17):
   the HOME button yields wButtons=0x0400 in XInputGetStateEx.
@@ -223,8 +227,7 @@ OS): Y axes inverted (evdev down → XInput up), D-pad from hat + digital bits, 
 a digital fallback. ViGEmClient is not thread-safe — all calls are serialized by the client mutex;
 FF notifications land in an `Arc<Mutex<Option<RumbleCommand>>>` and are taken by `poll_ff`.
 
-## Next (W7+)
+## Next (after W7)
 
-W7a — XInput session (hardware-verified); W7b — Switch Pro HID session (code ready,
-live verification pending); later — Raw Input (physical mouse), code signing.
-See [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
+W7a/W7b are hardware-verified. Next — Raw Input (physical mouse, mouse→stick),
+code signing, Sony sessions on Windows. See [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
