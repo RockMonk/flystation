@@ -38,6 +38,7 @@ struct Api {
     target_add: unsafe extern "system" fn(ClientHandle, TargetHandle) -> u32,
     target_remove: unsafe extern "system" fn(ClientHandle, TargetHandle) -> u32,
     x360_update: unsafe extern "system" fn(ClientHandle, TargetHandle, XusbReport) -> u32,
+    x360_get_user_index: unsafe extern "system" fn(ClientHandle, TargetHandle, *mut u32) -> u32,
     x360_register_notification:
         unsafe extern "system" fn(ClientHandle, TargetHandle, NotificationFn, *mut c_void) -> u32,
     x360_unregister_notification: unsafe extern "system" fn(TargetHandle),
@@ -76,6 +77,9 @@ fn load_api() -> Result<Arc<Api>, PlatformError> {
                 .map_err(|e| e.to_string())?,
             x360_update: *lib
                 .get(b"vigem_target_x360_update\0")
+                .map_err(|e| e.to_string())?,
+            x360_get_user_index: *lib
+                .get(b"vigem_target_x360_get_user_index\0")
                 .map_err(|e| e.to_string())?,
             x360_register_notification: *lib
                 .get(b"vigem_target_x360_register_notification\0")
@@ -260,6 +264,20 @@ impl VirtualPad for X360Pad {
 
     fn poll_ff(&mut self) -> Result<Option<RumbleCommand>, PlatformError> {
         Ok(self.ff.lock().ok().and_then(|mut g| g.take()))
+    }
+
+    fn xinput_user_index(&self) -> Option<u32> {
+        let api = &self.client.api;
+        let _g = self.client.lock.lock();
+        let mut index: u32 = 0;
+        // SAFETY: live client/target handles owned by self; index is a plain
+        // out-parameter per ViGEm/Client.h.
+        let rc = unsafe { (api.x360_get_user_index)(self.client.handle, self.target, &mut index) };
+        if rc == VIGEM_ERROR_NONE {
+            Some(index)
+        } else {
+            None
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 # FlyStation на Windows — статус порта и инструкции
 
-> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17); W3 (вибрация/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) проверены на железе; W6 (инсталлятор) собран и проверен локально.
+> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17); W3 (вибрация/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) проверены на железе; W6 (инсталлятор) собран и проверен локально; W7a (XInput-сессия) — код готов, живая проверка ожидается.
 > Английская версия: [WINDOWS.en.md](./WINDOWS.en.md). Общий план: [NEXT_STEPS.md](./NEXT_STEPS.md).
 
 ## Что реализовано (W0–W2)
@@ -36,7 +36,8 @@
      официального MIT-исходника, пин коммита `b66d02d` архивного master).
    DLL положить **рядом с `flystationd.exe`** (или в PATH). Лицензия MIT — файл лицензии прилагается.
 4. **Пад Flydigi в режиме DInput** (донгл 2.4G `04b4:2412` или USB) — путь V1-протокола,
-   проверенный на железе в Linux. В режиме XInput пад и так работает нативно.
+   проверенный на железе в Linux. Режим XInput тоже поддерживается демоном (W7a, через
+   XInput API); режим Switch Pro — W7b (в работе).
 5. **Драйвер HidHide** (W4, опционально) — подписанный инсталлятор из
    [официального релиза](https://github.com/nefarius/HidHide/releases) (Nefarius Software Solutions).
    Нужен для скрытия физического пада от игр в виртуальных режимах. Без него демон работает,
@@ -131,6 +132,29 @@ ViGEmBus/HidHide ставятся только если соответствую
   DLL без экспортов (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin-guard), путь логов на Windows
   (`%LOCALAPPDATA%` вместо CWD), опечатка `xbox360`→`xinput` в docs/smoke.
 
+## W7a — XInput-сессия (код готов, живая проверка ожидается)
+
+В XInput-режиме пад — XUSB-устройство (`045e:028e`), НЕ HID: hidapi его не видит.
+Демон читает его через XInput API (`platform::windows::xinput`):
+
+- `xinput1_4.dll` грузится runtime (fallback `xinput1_3.dll`/`xinput9_1_0.dll`);
+  предпочитается `XInputGetStateEx` (ordinal 100) — только он отдаёт GUIDE-бит.
+- Скан слотов 0–3 (`XInputGetCapabilities`, subtype GAMEPAD); собственный виртуальный
+  ViGEm-пад исключается (трейт `VirtualPad::xinput_user_index` + guard раз в секунду —
+  защита от чтения собственного выхода при гонке переподключения).
+- Конверсия `XINPUT_GAMEPAD → DeviceState` — чистый `platform::xusb::xusb_to_state`
+  (инверсия осей Y, D-pad→hat+цифровые биты, цифровые LT/RT при ≥128 как на Linux).
+- Вывод — тот же движок/профили: ViGEm/SendInput; вибрация через `XInputSetState`
+  (2 мотора, триггерные каналы сворачиваются в основные), игровой FF с виртуального пада.
+- Отключение определяется по `ERROR_DEVICE_NOT_CONNECTED` (1167) / `ERROR_BAD_ARGUMENTS`
+  (160 для несуществующего слота) — сессия завершается сразу, без 3-с таймаута.
+- Приоритет сессий: Flydigi V1 (DInput) → XInput. Нет device-info/конфига (XInput их не
+  несёт), нет HidHide (XInput не HID), нет host-polling децимации.
+
+⚠️ **Ограничение**: HidHide скрывает только HID-устройства. XInput-пад скрыть нельзя —
+в режиме xinput→xinput игра видит И физический, И виртуальный пад (двойной ввод).
+Режимы native и вывод на клавиши/мышь этим не затронуты.
+
 ## Известные ограничения W1–W4
 
 - **HidHide интегрирован и проверен (W4)**: скрытие физического пада в виртуальных режимах
@@ -143,8 +167,9 @@ ViGEmBus/HidHide ставятся только если соответствую
   операции с конфигом, включая чтение блобов). Модель безопасности та же, что для непроверенных
   моделей на Linux.
 - **Физическая мышь не читается** (Raw Input не портирован): mouse→stick пропущен.
-- **Сессии XInput / Switch Pro / Sony — только Linux.** На Windows читается Flydigi V1
-  (Vader 4 Pro, Vader 2/2 Pro и совместимые через донгл/USB).
+- **Сессии Switch Pro / Sony — только Linux.** XInput-сессия реализована (W7a, живая
+  проверка ожидается); Switch Pro — W7b (в работе). На Windows читаются Flydigi V1
+  (Vader 4 Pro, Vader 2/2 Pro и совместимые через донгл/USB) и XInput-пады.
 - **Кнопки M1–M4/C/Z/CAPTURE** не представимы в Xbox 360-репорте — маппьте их на клавиши/мышь.
   GUIDE передаётся расширенным битом ViGEm (0x0400) — проверено на железе (2026-12-17):
   HOME-кнопка даёт wButtons=0x0400 в XInputGetStateEx.
@@ -157,6 +182,7 @@ ViGEmBus/HidHide ставятся только если соответствую
 | Linux | Windows |
 |---|---|
 | hidraw-чтение vendor-интерфейса | hidapi `windows-native` (hid.dll, чистый Rust) |
+| evdev-чтение XInput-пада (xpad) | XInput API (xinput1_4.dll, W7a) |
 | uinput Xbox 360 пад | ViGEmBus через ViGEmClient.dll (runtime LoadLibrary, libloading) |
 | evdev клавиатура/мышь | SendInput (таблица evdev→VK: `platform::win_keymap`) |
 | udev-отвязка (скрытие пада) | HidHide (W4), нужен установленный драйвер |
@@ -169,7 +195,8 @@ ViGEmBus/HidHide ставятся только если соответствую
 с цифровым fallback. ViGEmClient не thread-safe — все вызовы сериализованы мьютексом клиента;
 FF-нотификации приходят в `Arc<Mutex<Option<RumbleCommand>>>` и забираются `poll_ff`.
 
-## Дальше (W3–W6)
+## Дальше (W7+)
 
-W3 — доводка вибрации/FF на железе; W4 — HidHide; W5 — WM_DEVICECHANGE + полировка IPC;
-W6 — инсталлятор (ViGEmBus/HidHide/ViGEmClient.dll в комплекте). См. [NEXT_STEPS.md](./NEXT_STEPS.md).
+W7a — XInput-сессия (код готов, живая проверка на железе ожидается); W7b — Switch Pro
+HID-сессия (hidapi + инициализация/калибровка, HidHide для `057e:2009`); далее — Raw Input
+(физическая мышь), подпись кода. См. [NEXT_STEPS.md](./NEXT_STEPS.md).

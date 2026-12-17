@@ -1,17 +1,19 @@
-//! Windows daemon session (port stages W1–W4).
+//! Windows daemon session (port stages W1–W7).
 //!
 //! Reads the Flydigi V1 vendor interface (usage page 0xFFA0) through hidapi
-//! (pure-Rust windows-native backend), reuses the flydigi-proto parsers and
-//! the input engine, and outputs through the Windows PAL: ViGEmBus Xbox 360
-//! pad + SendInput keyboard/mouse. IPC is the cross-platform server from
-//! ipc.rs over a named pipe. Physical-pad hiding via HidHide (W4) is managed
-//! by HidHideManager below.
+//! (pure-Rust windows-native backend) or a physical XInput pad through the
+//! XInput API (W7a — in XInput mode the pad is XUSB, not HID), reuses the
+//! flydigi-proto parsers and the input engine, and outputs through the Windows
+//! PAL: ViGEmBus Xbox 360 pad + SendInput keyboard/mouse. IPC is the
+//! cross-platform server from ipc.rs over a named pipe. Physical-pad hiding
+//! via HidHide (W4) is managed by HidHideManager below (XInput pads cannot be
+//! hidden — they are not HID).
 //!
 //! Deliberate limitations (see docs/WINDOWS.md):
 //! - config/LED operations are rejected by the IPC gate until verified on
 //!   hardware on Windows (no DeviceOpRunner here at all);
 //! - no physical mouse (Raw Input) — mouse->stick is skipped;
-//! - Switch Pro / XInput / Sony sessions are Linux-only for now.
+//! - Switch Pro / Sony sessions are Linux-only for now (Switch Pro — W7b).
 
 use crate::ipc::{IpcServer, SharedState};
 use crate::session_common::{
@@ -291,6 +293,13 @@ pub fn run_daemon() -> anyhow::Result<()> {
         if let Some(p) = find_vendor_path() {
             if let Err(e) = run_session(&p, &shutdown, &shared_state, &hotplug) {
                 tracing::warn!(error = %e, "сессия завершена, переподключение...");
+            }
+        } else if let Some(slot) = platform::windows::xinput::find_slot(None) {
+            // W7a: XInput mode — the pad is an XUSB device, hidapi cannot see
+            // it. No session is running here, so our own virtual pad is gone
+            // and cannot be picked up by the scan.
+            if let Err(e) = run_xinput_session(slot, &shutdown, &shared_state, &hotplug) {
+                tracing::warn!(error = %e, "сессия XInput завершена, переподключение...");
             }
         } else {
             tracing::debug!("устройство не найдено, ожидание...");
@@ -632,6 +641,248 @@ fn run_session_inner(
             let (l, r, lt, rt) = current_rumble;
             hid.write(&flydigi_proto::v1::rumble_packet(l, r, lt, rt))?;
             last_rumble_sent = rumble_now;
+        }
+        if last_metrics.elapsed() >= METRICS_INTERVAL {
+            last_metrics = Instant::now();
+            publish_metrics(shared_state, &mut metrics);
+        }
+    }
+    Ok(())
+}
+
+fn run_xinput_session(
+    slot: u32,
+    shutdown: &AtomicBool,
+    shared_state: &Arc<Mutex<SharedState>>,
+    hotplug: &Arc<Mutex<WindowsHotplug>>,
+) -> anyhow::Result<()> {
+    let result = run_xinput_session_inner(slot, shutdown, shared_state, hotplug);
+    clear_session_state(shared_state);
+    result
+}
+
+/// W7a: physical pad in XInput mode (XUSB, not HID). Same engine/output path
+/// as the V1 session; input comes from XInputGetState, rumble goes to
+/// XInputSetState. No device info/config (XInput carries none), no HidHide
+/// (XInput devices cannot be hidden), no host-polling decimation.
+fn run_xinput_session_inner(
+    slot: u32,
+    shutdown: &AtomicBool,
+    shared_state: &Arc<Mutex<SharedState>>,
+    hotplug: &Arc<Mutex<WindowsHotplug>>,
+) -> anyhow::Result<()> {
+    use platform::windows::xinput;
+    let mut pad_in = xinput::XInputPad::open(slot)
+        .map_err(|e| anyhow::anyhow!("open XInput slot {slot}: {e}"))?;
+    let backend = platform::windows::WindowsOutput;
+    let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
+    let mut output_device = String::new();
+    let mut output_attempt: Option<Instant> = None;
+    let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
+        Ok(k) => Some(k),
+        Err(e) => {
+            tracing::warn!(error = %e, "виртуальная клавиатура недоступна: Key-действия профиля будут пропущены");
+            None
+        }
+    };
+    let mut mouse: Option<Box<dyn VirtualMouse>> = match backend.create_mouse() {
+        Ok(m) => Some(m),
+        Err(e) => {
+            tracing::warn!(error = %e, "виртуальная мышь недоступна: MouseButton-действия профиля будут пропущены");
+            None
+        }
+    };
+    tracing::info!("физическая мышь на Windows не читается (Raw Input — следующие этапы): mouse->stick пропущен");
+    tracing::info!("XInput-пад не скрывается HidHide (не HID): в режиме xinput→xinput игра видит и физический пад");
+
+    if let Ok(mut s) = shared_state.lock() {
+        s.device_connected = true;
+        s.device_path = Some(format!("xinput:{slot}"));
+        s.device_kind = "xinput".to_string();
+        s.device_info = None;
+        s.led_summary = None;
+        s.device_summary = None;
+        s.led_blob = None;
+        s.device_blob = None;
+        s.led_op_error = None;
+        s.device_cfg_error = None;
+    }
+    let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
+    tracing::info!(profile = %engine.profile().name, slot, "XInput passthrough активен (XInput API + ViGEm/SendInput)");
+
+    const METRICS_INTERVAL: Duration = Duration::from_secs(1);
+    const LIVE_INTERVAL: Duration = Duration::from_millis(33);
+    // Once per second: verify the slot we read is not our own virtual pad.
+    const SLOT_GUARD_INTERVAL: Duration = Duration::from_secs(1);
+    // Idle pacing: XInputGetState is cheap; the packet number deduplicates,
+    // so a short sleep loses no reports and keeps the CPU quiet.
+    const IDLE_SLEEP: Duration = Duration::from_millis(2);
+    let mut metrics = platform::LatencyMetrics::new();
+    let mut last_metrics = Instant::now();
+    let mut last_live: Option<Instant> = None;
+    let mut last_frame: Option<Instant> = None;
+    let mut last_slot_guard = Instant::now();
+    let mut ipc_rumble_until: Option<Instant> = None;
+    let mut prev_buttons = flydigi_proto::state::Buttons::empty();
+    let mut muted = false;
+    let mut was_muted = false;
+    let mut last_analog: Option<Instant> = None;
+    let mut prev_analog: Option<flystation_ipc::AnalogSample> = None;
+    let mut mixer = platform::RumbleMixer::default();
+
+    while !shutdown.load(Ordering::SeqCst) {
+        // Keep the hotplug queue fresh; XInput disconnect is detected by
+        // XInputGetState (ERROR_DEVICE_NOT_CONNECTED), not WM_DEVICECHANGE
+        // (the monitor watches the HID interface class only).
+        if let Ok(mut hp) = hotplug.lock() {
+            while hp.next_event().is_some() {}
+        }
+        if let Some(batch) =
+            apply_pending_profile(&mut engine, &mut applied_profile_toml, shared_state)
+        {
+            send_release_batch(&batch, &mut keyboard, &mut mouse, false);
+        }
+        sync_output_pad(
+            &backend,
+            &mut pad,
+            &mut output_device,
+            &engine.profile().output_device,
+            &mut output_attempt,
+        );
+        reject_pending_device_op(shared_state, "XInput");
+        // Guard: if ViGEm ever assigned our slot to the virtual pad (physical
+        // reconnect race), end the session instead of reading our own output.
+        if last_slot_guard.elapsed() >= SLOT_GUARD_INTERVAL {
+            last_slot_guard = Instant::now();
+            if let Some(p) = pad.as_ref() {
+                if p.xinput_user_index() == Some(slot) {
+                    tracing::warn!(
+                        slot,
+                        "слот XInput занят собственным виртуальным падом, перезапуск сессии"
+                    );
+                    return Ok(());
+                }
+            }
+        }
+        let read_start = Instant::now();
+        match pad_in.read() {
+            Ok(Some(mut s)) => {
+                s.timestamp_ms = crate::session_common::now_wall_ms();
+                record_macro_input(
+                    shared_state,
+                    &s,
+                    &mut prev_buttons,
+                    muted,
+                    &mut last_analog,
+                    &mut prev_analog,
+                );
+                let dt_ms = last_frame
+                    .map(|t| t.elapsed().as_secs_f32() * 1000.0)
+                    .unwrap_or(16.0);
+                last_frame = Some(Instant::now());
+                let out = engine.process_with_dt(&s, s.timestamp_ms, dt_ms);
+                if last_live
+                    .map(|t| t.elapsed() >= LIVE_INTERVAL)
+                    .unwrap_or(true)
+                {
+                    last_live = Some(Instant::now());
+                    muted = publish_live_state(
+                        shared_state,
+                        &s,
+                        &out.active_layer,
+                        muted,
+                        out.radial_menu
+                            .as_ref()
+                            .map(|snap| flystation_ipc::RadialLive {
+                                name: snap.name.clone(),
+                                labels: snap.labels.clone(),
+                                selected: snap.selected,
+                            }),
+                    );
+                }
+                if muted && !was_muted {
+                    let batch = engine.release_held();
+                    if let Some(kb) = keyboard.as_mut() {
+                        for ev in &batch.key_events {
+                            let _ = kb.send_key(&ev.code, false);
+                        }
+                    }
+                    if let Some(mouse) = mouse.as_mut() {
+                        for ev in &batch.mouse_events {
+                            let _ = mouse.send_button(&ev.button, false);
+                        }
+                    }
+                    if let Some(pad) = pad.as_mut() {
+                        pad.send(&flydigi_proto::state::DeviceState::default())?;
+                    }
+                }
+                was_muted = muted;
+                if let Some(slot_req) = out.slot_request {
+                    handle_slot_request(shared_state, slot_req);
+                }
+                if !muted {
+                    if let Some(pad) = pad.as_mut() {
+                        pad.send(&out.pad)?;
+                    }
+                    for ev in &out.rumble_events {
+                        mixer.set_combo(
+                            platform::RumbleCommand {
+                                left: (ev.left as u16) << 8,
+                                right: (ev.right as u16) << 8,
+                                left_trigger: (ev.left_trigger as u16) << 8,
+                                right_trigger: (ev.right_trigger as u16) << 8,
+                            },
+                            Instant::now() + Duration::from_millis(ev.duration_ms),
+                        );
+                    }
+                    if let Some(kb) = keyboard.as_mut() {
+                        for ev in &out.key_events {
+                            if let Err(e) = kb.send_key(&ev.code, ev.pressed) {
+                                tracing::warn!(error = %e, code = %ev.code, "не удалось отправить клавишу");
+                            }
+                        }
+                    }
+                    if let Some(mouse) = mouse.as_mut() {
+                        for ev in &out.mouse_events {
+                            if let Err(e) = mouse.send_button(&ev.button, ev.pressed) {
+                                tracing::warn!(error = %e, button = %ev.button, "не удалось отправить кнопку мыши");
+                            }
+                        }
+                        if out.mouse_move != (0, 0) {
+                            if let Err(e) = mouse.move_by(out.mouse_move.0, out.mouse_move.1) {
+                                tracing::warn!(error = %e, "не удалось двигать виртуальную мышь");
+                            }
+                        }
+                    }
+                }
+                metrics.observe(read_start.elapsed());
+            }
+            Ok(None) => std::thread::sleep(IDLE_SLEEP),
+            Err(e) if xinput::is_disconnected(&e) => {
+                tracing::info!(slot, "XInput-пад отключён, завершение сессии");
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        }
+
+        // IPC rumble + game FF from the virtual pad + combo mixing. XInput
+        // rumble persists until changed — no periodic refresh like V1.
+        poll_ipc_rumble(shared_state, &mut mixer, &mut ipc_rumble_until);
+        if let Some(cmd) = pad
+            .as_mut()
+            .and_then(|p| p.poll_ff().transpose())
+            .transpose()?
+        {
+            mixer.set_ff(cmd);
+        }
+        mixer.set_level(engine.profile().rumble_level);
+        if let Some(cmd) = mixer.poll(Instant::now()) {
+            let (l, r) = xinput::rumble_motors(cmd);
+            match pad_in.set_rumble(l, r) {
+                Ok(()) => {}
+                Err(e) if xinput::is_disconnected(&e) => return Ok(()),
+                Err(e) => return Err(e.into()),
+            }
         }
         if last_metrics.elapsed() >= METRICS_INTERVAL {
             last_metrics = Instant::now();

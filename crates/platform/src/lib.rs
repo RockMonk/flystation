@@ -244,6 +244,13 @@ pub trait VirtualPad: Send {
     fn poll_ff(&mut self) -> Result<Option<RumbleCommand>, PlatformError> {
         Ok(None)
     }
+
+    /// XInput user index (slot) of this virtual pad, if the backend exposes
+    /// one (Windows/ViGEm). The XInput input session must never read its own
+    /// output pad — it uses this to detect a stolen slot. None by default.
+    fn xinput_user_index(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// Virtual output keyboard (Phase 3: Key/Turbo/Toggle actions from the engine).
