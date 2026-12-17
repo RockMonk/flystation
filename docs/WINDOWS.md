@@ -1,6 +1,6 @@
 # FlyStation на Windows — статус порта и инструкции
 
-> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17); W3 (вибрация/FF) и W4 (HidHide) проверены на железе.
+> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17); W3 (вибрация/FF), W4 (HidHide) и W5 (WM_DEVICECHANGE hotplug) проверены на железе.
 > Английская версия: [WINDOWS.en.md](./WINDOWS.en.md). Общий план: [NEXT_STEPS.md](./NEXT_STEPS.md).
 
 ## Что реализовано (W0–W2)
@@ -100,6 +100,9 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
 - Остатки W2: GUIDE-бит подтверждён вживую (HOME → wButtons=0x0400, XInputGetStateEx);
   слоты профилей работают (BACK+START → slot-a, BACK+RB → slot-b); переподключение пада
   после пробуждения восстанавливает сессию без перезапуска демона.
+- W5: WM_DEVICECHANGE hotplug проверен вживую — вынимание/вставка пада даёт события по всем
+  4 HID-интерфейсам, сессия перезапускается за ~120 мс (вместо polling 1 с), отключение
+  завершает сессию сразу. 413 тестов, clippy/fmt чисто.
 - Исправлено по итогам: порядок `target_add`/`register_notification` в ViGEm (INVALID_TARGET),
   DLL без экспортов (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin-guard), путь логов на Windows
   (`%LOCALAPPDATA%` вместо CWD), опечатка `xbox360`→`xinput` в docs/smoke.
@@ -121,7 +124,8 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
 - **Кнопки M1–M4/C/Z/CAPTURE** не представимы в Xbox 360-репорте — маппьте их на клавиши/мышь.
   GUIDE передаётся расширенным битом ViGEm (0x0400) — проверено на железе (2026-12-17):
   HOME-кнопка даёт wButtons=0x0400 в XInputGetStateEx.
-- **Hotplug — polling** (1 с), WM_DEVICECHANGE появится в W5.
+- **Hotplug — WM_DEVICECHANGE (W5)**: мгновенные события подключения/отключения пада
+  (message-only окно + RegisterDeviceNotification на HID-интерфейсы); polling остаётся fallback.
 - Виртуальные пады других стандартов (XboxOne/DS4/SwitchPro) — честная ошибка `Unsupported`.
 
 ## Архитектура (что во что отображается)
@@ -132,7 +136,7 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
 | uinput Xbox 360 пад | ViGEmBus через ViGEmClient.dll (runtime LoadLibrary, libloading) |
 | evdev клавиатура/мышь | SendInput (таблица evdev→VK: `platform::win_keymap`) |
 | udev-отвязка (скрытие пада) | HidHide (W4), нужен установленный драйвер |
-| udev hotplug | polling — WM_DEVICECHANGE в W5 |
+| udev hotplug | WM_DEVICECHANGE (W5) + polling-fallback |
 | Unix-socket IPC | named pipe (`flystation_ipc::pipe`) |
 | systemd user service | автозапуск демоном из UI; служба/инсталлятор — W6 |
 

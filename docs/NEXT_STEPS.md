@@ -46,8 +46,9 @@ Windows 11 для живых проверок.
 5. **W4 — скрытие физического пада — ПРОВЕРЕНО на Windows 11 (2026-12-17, HidHide 1.5.230)**:
    интеграция HidHide (persistent blacklist + whitelist демона/CLI, родной vs виртуальные режимы);
    скрытие/возврат подтверждены объективно (ACCESS_DENIED vs OPEN OK).
-6. **W5 — hotplug + IPC**: named-pipe IPC и автозапуск демона из UI уже сделаны (в W1);
-   остался WM_DEVICECHANGE вместо polling.
+6. **W5 — hotplug + IPC — ПРОВЕРЕНО на Windows 11 (2026-12-17)**: named-pipe IPC и автозапуск
+   демона из UI сделаны (в W1); WM_DEVICECHANGE hotplug реализован и проверен вживую
+   (переподключение ~120 мс, polling-fallback).
 7. **W6 — упаковка**: инсталлятор с предустановкой ViGEmBus/HidHide; runtime-тесты
    в Windows CI.
 

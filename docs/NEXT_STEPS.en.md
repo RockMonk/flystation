@@ -45,8 +45,9 @@ daemon entry path", not a rewrite. The owner has a Windows 11 PC for live testin
 5. **W4 — hide physical pad — VERIFIED on Windows 11 (2026-12-17, HidHide 1.5.230)**:
    HidHide integration (persistent blacklist + daemon/CLI whitelist, native vs virtual modes);
    hiding/restore confirmed objectively (ACCESS_DENIED vs OPEN OK).
-6. **W5 — hotplug + IPC**: named-pipe IPC and daemon auto-launch from the UI are already
-   done (in W1); WM_DEVICECHANGE instead of polling remains.
+6. **W5 — hotplug + IPC — VERIFIED on Windows 11 (2026-12-17)**: named-pipe IPC and daemon
+   auto-launch from the UI done (in W1); WM_DEVICECHANGE hotplug implemented and verified live
+   (reconnect ~120 ms, polling fallback).
 7. **W6 — packaging**: installer bundling ViGEmBus/HidHide prerequisites; Windows
    CI runtime tests.
 

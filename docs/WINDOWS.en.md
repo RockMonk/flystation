@@ -1,6 +1,6 @@
 # FlyStation on Windows — port status and instructions
 
-> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF) and W4 (HidHide) verified on hardware.
+> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF), W4 (HidHide) and W5 (WM_DEVICECHANGE hotplug) verified on hardware.
 > Russian original: [WINDOWS.md](./WINDOWS.md). Overall plan: [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
 
 ## What is implemented (W0–W2)
@@ -99,6 +99,9 @@ is identical — profiles are portable between OSes.
 - W2 leftovers: GUIDE bit confirmed live (HOME → wButtons=0x0400, XInputGetStateEx); profile
   slots work (BACK+START → slot-a, BACK+RB → slot-b); pad reconnect after wake restores the
   session without restarting the daemon.
+- W5: WM_DEVICECHANGE hotplug verified live — unplug/replug fires events for all 4 HID
+  interfaces, the session restarts in ~120 ms (vs 1 s polling), disconnect ends the session
+  immediately. 413 tests, clippy/fmt clean.
 - Fixed as a result: `target_add`/`register_notification` order in ViGEm (INVALID_TARGET),
   the no-export DLL (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin guard), the Windows log path
   (`%LOCALAPPDATA%` instead of the CWD), and the `xbox360`→`xinput` typo in docs/smoke.
@@ -119,7 +122,8 @@ is identical — profiles are portable between OSes.
 - **M1–M4/C/Z/CAPTURE buttons** are not representable in the Xbox 360 report — map them to keys/mouse.
   GUIDE is sent via the ViGEm extension bit (0x0400) — verified on hardware (2026-12-17):
   the HOME button yields wButtons=0x0400 in XInputGetStateEx.
-- **Hotplug is polling** (1 s); WM_DEVICECHANGE arrives at W5.
+- **Hotplug — WM_DEVICECHANGE (W5)**: instant pad connect/disconnect events (message-only
+  window + RegisterDeviceNotification for HID interfaces); polling remains a fallback.
 - Other virtual pad standards (XboxOne/DS4/SwitchPro) return an honest `Unsupported` error.
 
 ## Architecture (what maps to what)
@@ -130,7 +134,7 @@ is identical — profiles are portable between OSes.
 | uinput Xbox 360 pad | ViGEmBus via ViGEmClient.dll (runtime LoadLibrary, libloading) |
 | evdev keyboard/mouse | SendInput (evdev→VK table: `platform::win_keymap`) |
 | udev unbind (pad hiding) | HidHide (W4), requires the installed driver |
-| udev hotplug | polling — WM_DEVICECHANGE at W5 |
+| udev hotplug | WM_DEVICECHANGE (W5) + polling fallback |
 | Unix-socket IPC | named pipe (`flystation_ipc::pipe`) |
 | systemd user service | daemon auto-launch from the UI; service/installer — W6 |
 
