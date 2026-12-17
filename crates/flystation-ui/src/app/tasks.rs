@@ -455,19 +455,10 @@ pub(crate) fn save_app_settings_task(settings: AppSettings) -> Task<Message> {
     )
 }
 
-/// Daemon log directory: XDG_STATE_HOME/flystation/logs or
-/// ~/.local/state/flystation/logs (like dirs::state_dir in the daemon).
+/// Daemon log directory: flystation_ipc::log_dir (XDG state on Linux,
+/// %LOCALAPPDATA%\flystation\logs on Windows) — same as the daemon itself.
 pub(crate) fn daemon_log_dir() -> std::path::PathBuf {
-    if let Some(state) = std::env::var_os("XDG_STATE_HOME") {
-        return std::path::PathBuf::from(state)
-            .join("flystation")
-            .join("logs");
-    }
-    home_dir()
-        .join(".local")
-        .join("state")
-        .join("flystation")
-        .join("logs")
+    flystation_ipc::log_dir().unwrap_or_else(|| std::path::PathBuf::from("flystation").join("logs"))
 }
 
 /// The last 40 lines of the newest daemon log file. File reading is

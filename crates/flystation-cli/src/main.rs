@@ -1282,14 +1282,11 @@ fn warn_backup_param_ignored(backup: &Option<PathBuf>) {
     }
 }
 
-/// Last lines of the daemon log (~/.local/state/flystation/logs).
+/// Last lines of the daemon log (flystation_ipc::log_dir: XDG state on Linux,
+/// %LOCALAPPDATA%\flystation\logs on Windows).
 fn print_logs() -> anyhow::Result<()> {
-    let state_home = std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")))
-        .ok_or_else(|| anyhow::anyhow!("не найден домашний каталог (HOME/XDG_STATE_HOME)"))?;
-    let log_dir = state_home.join("flystation").join("logs");
+    let log_dir = flystation_ipc::log_dir()
+        .ok_or_else(|| anyhow::anyhow!("не найден каталог состояния пользователя"))?;
     let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
     if let Ok(entries) = std::fs::read_dir(&log_dir) {
         for entry in entries.flatten() {

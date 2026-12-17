@@ -1,6 +1,6 @@
 # FlyStation на Windows — статус порта и инструкции
 
-> Этапы W0–W2 реализованы (2026-12-16), живая проверка на Windows 11 — за владельцем.
+> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17).
 > Английская версия: [WINDOWS.en.md](./WINDOWS.en.md). Общий план: [NEXT_STEPS.md](./NEXT_STEPS.md).
 
 ## Что реализовано (W0–W2)
@@ -8,8 +8,8 @@
 | Этап | Содержание | Статус |
 |---|---|---|
 | W0 | Workspace собирается под Windows (`x86_64-pc-windows-msvc`), GUI smoke-режим `--smoke` (мок, без окна), CI гоняет тесты+clippy+smoke на windows-latest | код готов, CI проверяет |
-| W1 | Демон читает Flydigi V1 (vendor-интерфейс, usage page `0xFFA0`) через hidapi (чистый Rust-бэкенд `windows-native`), разбор `flydigi-proto`, живой тестер/монитор через IPC | код готов, нужна живая проверка |
-| W2 | Виртуальный пад Xbox 360 через **ViGEmBus**, клавиатура/мышь через **SendInput** за PAL-трейтами; ремаппинг, слои, комбо, gyro→mouse | код готов, нужна живая проверка |
+| W1 | Демон читает Flydigi V1 (vendor-интерфейс, usage page `0xFFA0`) через hidapi (чистый Rust-бэкенд `windows-native`), разбор `flydigi-proto`, живой тестер/монитор через IPC | проверено на Windows 11 (2026-12-17) |
+| W2 | Виртуальный пад Xbox 360 через **ViGEmBus**, клавиатура/мышь через **SendInput** за PAL-трейтами; ремаппинг, слои, комбо, gyro→mouse | проверено на Windows 11 (2026-12-17) |
 
 Дополнительно сделано в этом цикле:
 - **IPC по named pipe** (`\\.\pipe\flystation-<пользователь>`): NDJSON, один запрос — один ответ,
@@ -62,14 +62,28 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
 
 ## Чеклист живой проверки (за владельцем)
 
-- [ ] W0: `smoke-test.ps1` проходит (сборка, тесты, GUI smoke).
-- [ ] W1: монитор ввода в UI (при запущенном демоне) или `flystation-cli.exe buttons`
+- [x] W0: `smoke-test.ps1` проходит (сборка, тесты, GUI smoke).
+- [x] W1: монитор ввода в UI (при запущенном демоне) или `flystation-cli.exe buttons`
       (демон остановлен) показывает кнопки/стики/триггеры/gyro подключённого пада;
       `info` отдаёт модель/прошивку/батарею (ответ 0xEC).
-- [ ] W2: профиль с `output_device = "xbox360"` — в `joy.cpl`/игре виден виртуальный Xbox 360 пад
+- [x] W2: профиль с `output_device = "xinput"` — в `joy.cpl`/игре виден виртуальный Xbox 360 пад
       и реагирует; Key-действия печатают, MouseButton кликают, gyro→mouse двигает курсор.
 - [ ] Вибро: «Отклик вибрации» в UI и паттерн из библиотеки трясут пад; игровой FF доходит до пада.
 - [ ] Горячая замена профиля и слоты работают; переподключение пада восстанавливает сессию.
+
+### Результаты живой проверки (2026-12-17, Windows 11 x64, Vader 4 Pro донгл)
+
+- W0: smoke-test.ps1 — сборка, 403 теста, clippy `-D warnings`, fmt, GUI smoke — зелёные.
+- W1: discovery по usage page `0xFFA0`; `info` → Vader 4 Pro, fw 6933, батарея 4, донгл;
+  `dump --decoded` / `buttons` стримят ввод.
+- W2: виртуальный Xbox 360 пад (ViGEmBus) виден в `joy.cpl` и XInput (index 0 CONNECTED);
+  сквозной ремап A/B/X/Y, триггеры до 255, оба стика — подтверждены опросом XInput;
+  M1→LeftShift, M3→ЛКМ, M4→ПКМ; gyro→mouse двигает курсор (активация M1).
+- Вибрация: IPC `rumble 200 200 --secs 2` — владелец подтвердил отчётливую вибрацию обоих моторов.
+- Горячая замена профиля (`apply` без перезапуска демона) работает.
+- Исправлено по итогам: порядок `target_add`/`register_notification` в ViGEm (INVALID_TARGET),
+  DLL без экспортов (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin-guard), путь логов на Windows
+  (`%LOCALAPPDATA%` вместо CWD), опечатка `xbox360`→`xinput` в docs/smoke.
 
 ## Известные ограничения W1–W2
 

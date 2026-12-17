@@ -26,13 +26,24 @@ if (-not (Test-Path $src)) {
 $head = git -C $src rev-parse HEAD
 if ($head -ne $sha) { throw "ViGEmClient master moved: expected pinned $sha, got $head" }
 
-cmake -S $src -B $build -A x64 -DViGEmClient_DLL=ON
+# The upstream CMake recipe (archived repo) never defines VIGEM_DYNAMIC /
+# VIGEM_EXPORTS for the shared target, so without these flags the DLL ends up
+# with zero exports (the official vcxproj defines both for its DLL configs).
+cmake -S $src -B $build -A x64 -DViGEmClient_DLL=ON "-DCMAKE_CXX_FLAGS=/DVIGEM_DYNAMIC /DVIGEM_EXPORTS"
 if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
 cmake --build $build --config Release --target ViGEmClientShared
 if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
 
 $dll = Join-Path $build "Release\ViGEmClient.dll"
 if (-not (Test-Path $dll)) { throw "ViGEmClient.dll not produced at $dll" }
+
+# Guard: a no-export build is useless to the daemon (libloading resolves
+# vigem_* at runtime). Fail fast instead of shipping a silent broken DLL.
+$vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+$vsPath = & $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+$dumpbin = Get-ChildItem (Join-Path $vsPath "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe") | Select-Object -First 1 -ExpandProperty FullName
+$exports = & $dumpbin /exports $dll | Out-String
+if ($exports -notmatch "vigem_alloc") { throw "ViGEmClient.dll has no vigem_alloc export (broken build)" }
 
 New-Item -ItemType Directory -Force target\release | Out-Null
 Copy-Item $dll target\release\ -Force

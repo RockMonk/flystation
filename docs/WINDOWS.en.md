@@ -1,6 +1,6 @@
 # FlyStation on Windows — port status and instructions
 
-> Stages W0–W2 implemented (2026-12-16); live verification on Windows 11 is pending with the owner.
+> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17).
 > Russian original: [WINDOWS.md](./WINDOWS.md). Overall plan: [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
 
 ## What is implemented (W0–W2)
@@ -8,8 +8,8 @@
 | Stage | Content | Status |
 |---|---|---|
 | W0 | Workspace builds for Windows (`x86_64-pc-windows-msvc`), headless GUI smoke mode `--smoke` (mock, no window), CI runs tests+clippy+smoke on windows-latest | code ready, CI verifies |
-| W1 | Daemon reads Flydigi V1 (vendor interface, usage page `0xFFA0`) via hidapi (pure-Rust `windows-native` backend), `flydigi-proto` parsing, live tester/monitor over IPC | code ready, needs live check |
-| W2 | Virtual Xbox 360 pad via **ViGEmBus**, keyboard/mouse via **SendInput** behind the PAL traits; remapping, layers, combos, gyro→mouse | code ready, needs live check |
+| W1 | Daemon reads Flydigi V1 (vendor interface, usage page `0xFFA0`) via hidapi (pure-Rust `windows-native` backend), `flydigi-proto` parsing, live tester/monitor over IPC | verified on Windows 11 (2026-12-17) |
+| W2 | Virtual Xbox 360 pad via **ViGEmBus**, keyboard/mouse via **SendInput** behind the PAL traits; remapping, layers, combos, gyro→mouse | verified on Windows 11 (2026-12-17) |
 
 Also done in this cycle:
 - **Named-pipe IPC** (`\\.\pipe\flystation-<user>`): NDJSON, one request — one response,
@@ -62,14 +62,28 @@ is identical — profiles are portable between OSes.
 
 ## Live verification checklist (owner)
 
-- [ ] W0: `smoke-test.ps1` passes (build, tests, GUI smoke).
-- [ ] W1: the UI input monitor (daemon running) or `flystation-cli.exe buttons`
+- [x] W0: `smoke-test.ps1` passes (build, tests, GUI smoke).
+- [x] W1: the UI input monitor (daemon running) or `flystation-cli.exe buttons`
       (daemon stopped) shows buttons/sticks/triggers/gyro of the connected pad;
       `info` returns model/firmware/battery (the 0xEC response).
-- [ ] W2: a profile with `output_device = "xbox360"` — `joy.cpl`/a game sees the virtual Xbox 360
+- [x] W2: a profile with `output_device = "xinput"` - `joy.cpl`/a game sees the virtual Xbox 360
       pad and it responds; Key actions type, MouseButton clicks, gyro→mouse moves the cursor.
 - [ ] Rumble: the UI "Rumble response" test and a library pattern vibrate the pad; game FF reaches it.
 - [ ] Profile hot-swap and slots work; pad reconnect restores the session.
+
+### Live verification results (2026-12-17, Windows 11 x64, Vader 4 Pro dongle)
+
+- W0: smoke-test.ps1 — build, 403 tests, clippy `-D warnings`, fmt, GUI smoke — all green.
+- W1: discovery by usage page `0xFFA0`; `info` → Vader 4 Pro, fw 6933, battery 4, dongle;
+  `dump --decoded` / `buttons` stream input.
+- W2: the virtual Xbox 360 pad (ViGEmBus) is visible in `joy.cpl` and XInput (index 0 CONNECTED);
+  end-to-end remap of A/B/X/Y, triggers up to 255 and both sticks confirmed via an XInput poll;
+  M1→LeftShift, M3→LMB, M4→RMB; gyro→mouse moves the cursor (M1 activation).
+- Rumble: IPC `rumble 200 200 --secs 2` — the owner confirmed clearly felt vibration in both motors.
+- Profile hot-swap (`apply` without restarting the daemon) works.
+- Fixed as a result: `target_add`/`register_notification` order in ViGEm (INVALID_TARGET),
+  the no-export DLL (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin guard), the Windows log path
+  (`%LOCALAPPDATA%` instead of the CWD), and the `xbox360`→`xinput` typo in docs/smoke.
 
 ## Known W1–W2 limitations
 
