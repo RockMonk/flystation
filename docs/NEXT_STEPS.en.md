@@ -53,10 +53,11 @@ daemon entry path", not a rewrite. The owner has a Windows 11 PC for live testin
    installed when the service is absent; CI job windows-package publishes the artifacts.
    Silent install/uninstall verified locally.
 8. **W7 — XInput and Switch Pro sessions on Windows** (owner-approved 2026-12-17):
-   W7a XInput — code ready (platform::windows::xinput + xusb_to_state + daemon session),
-   live hardware verification pending; W7b Switch Pro — HID session via hidapi
-   (init/calibration, HidHide for 057e:2009). Limitation: an XInput pad cannot be hidden
-   by HidHide (not HID) — double input in xinput→xinput.
+   W7a XInput — DONE, hardware-verified (platform::windows::xinput + xusb_to_state +
+   daemon session; probe-based identification of our own virtual pad instead of
+   get_user_index); W7b Switch Pro — HID session via hidapi (init/calibration, HidHide
+   for 057e:2009). Limitation: an XInput pad cannot be hidden by HidHide (not HID) —
+   double input in xinput→xinput.
 
 Risks: ViGEmBus/HidHide are third-party drivers (install friction, driver signing);
 Switch Pro output on Windows needs a different approach than uhid (ViGEmBus DS4 or

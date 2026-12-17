@@ -1,6 +1,6 @@
 # FlyStation on Windows — port status and instructions
 
-> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) verified on hardware; W6 (installer) built and verified locally; W7a (XInput session) code ready, live verification pending.
+> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) verified on hardware; W6 (installer) built and verified locally; W7a (XInput session) hardware-verified (Vader 4 Pro in XInput mode).
 > Russian original: [WINDOWS.md](./WINDOWS.md). Overall plan: [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
 
 ## What is implemented (W0–W2)
@@ -127,20 +127,29 @@ is identical — profiles are portable between OSes.
   publishes the artifacts. ViGEmBus/HidHide are installed only when the service is absent.
 - UI without a console window: `windows_subsystem = "windows"` for flystation-ui; verified
   live (Explorer-style launch → 0 new conhost, running daemon untouched). PE check in smoke.
+- W7a: XInput session verified live (Vader 4 Pro, XInput mode via dongle): slot 0 read at
+  ~413–425 Hz (p50=7 µs), A/B/X/Y/GUIDE/digital-LT/sticks/triggers end-to-end, the virtual
+  pad mirrors input (A: 0x1000 in both slots), IPC rumble and game FF via the virtual pad
+  accepted. Bug found and fixed: ViGEm get_user_index ≠ XInput slot → session restart
+  loop; replaced with a probe report.
 - Fixed as a result: `target_add`/`register_notification` order in ViGEm (INVALID_TARGET),
   the no-export DLL (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin guard), the Windows log path
   (`%LOCALAPPDATA%` instead of the CWD), and the `xbox360`→`xinput` typo in docs/smoke.
 
-## W7a — XInput session (code ready, live verification pending)
+## W7a — XInput session (hardware-verified 2026-12-17)
 
 In XInput mode the pad is an XUSB device (`045e:028e`), NOT HID: hidapi cannot see it.
 The daemon reads it through the XInput API (`platform::windows::xinput`):
 
 - `xinput1_4.dll` loaded at runtime (fallback `xinput1_3.dll`/`xinput9_1_0.dll`);
   `XInputGetStateEx` (ordinal 100) is preferred — only it reports the GUIDE bit.
-- Slot scan 0–3 (`XInputGetCapabilities`, subtype GAMEPAD); the daemon's own virtual
-  ViGEm pad is excluded (`VirtualPad::xinput_user_index` + a once-per-second guard
-  against reading our own output after a reconnect race).
+- Slot scan 0–3 (`XInputGetCapabilities`, subtype GAMEPAD). The daemon's own virtual
+  ViGEm pad is identified by a **probe report** (distinctive stick values, no buttons,
+  sent right after pad creation): whichever slot mirrors it is the virtual one.
+  ⚠️ `vigem_target_x360_get_user_index` is NOT usable for this: it returns the
+  bus-internal index (0 for the first target), not the XInput slot — with a physical
+  pad in slot 0 the virtual one lands in slot 1 while get_user_index says 0 (verified
+  live). If the probe matches the input slot (reconnect race), the session restarts.
 - Conversion `XINPUT_GAMEPAD → DeviceState` is the pure `platform::xusb::xusb_to_state`
   (Y axes inverted back, D-pad→hat+digital bits, digital LT/RT at >=128 like Linux).
 - Output is the same engine/profiles: ViGEm/SendInput; rumble via `XInputSetState`
@@ -165,8 +174,8 @@ Native mode and keyboard/mouse output are unaffected.
 - **Config/LED writes are disabled on Windows** until verified on hardware (the IPC gate rejects
   every config operation, including blob reads). Same safety model as unverified models on Linux.
 - **The physical mouse is not read** (Raw Input not ported): mouse→stick is skipped.
-- **Switch Pro / Sony sessions are Linux-only.** The XInput session is implemented (W7a,
-  live verification pending); Switch Pro is W7b (in progress). On Windows the Flydigi V1
+- **Switch Pro / Sony sessions are Linux-only.** The XInput session is implemented and
+  hardware-verified (W7a); Switch Pro is W7b (in progress). On Windows the Flydigi V1
   family (Vader 4 Pro, Vader 2/2 Pro and compatibles via dongle/USB) and XInput pads are read.
 - **M1–M4/C/Z/CAPTURE buttons** are not representable in the Xbox 360 report — map them to keys/mouse.
   GUIDE is sent via the ViGEm extension bit (0x0400) — verified on hardware (2026-12-17):

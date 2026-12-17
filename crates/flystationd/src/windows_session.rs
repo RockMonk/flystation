@@ -650,6 +650,41 @@ fn run_session_inner(
     Ok(())
 }
 
+/// Identify the XInput slot of our own virtual pad: send a distinctive
+/// stick-only probe (no buttons — nothing gets "pressed" in games), find the
+/// slot that mirrors it, restore the neutral state. ViGEm's get_user_index
+/// cannot be used: it returns the bus-internal index, which collides with a
+/// physical pad's slot (live W7a: physical slot 0, virtual slot 1, index 0).
+/// Runs once per virtual-pad creation; None if the probe was not seen yet
+/// (retried on the next loop iteration).
+fn probe_virtual_slot(pad: &mut dyn platform::VirtualPad) -> Option<u32> {
+    use platform::windows::xinput;
+    let probe = flydigi_proto::state::DeviceState {
+        lx: 31337,
+        ly: -31337,
+        rx: -31337,
+        ry: 31337,
+        ..Default::default()
+    };
+    let want = platform::xusb::state_to_xusb(&probe);
+    pad.send(&probe).ok()?;
+    let mut found = None;
+    for _ in 0..10 {
+        for s in 0..xinput::XUSER_MAX_COUNT {
+            if xinput::peek_report(s) == Some(want) {
+                found = Some(s);
+                break;
+            }
+        }
+        if found.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let _ = pad.send(&flydigi_proto::state::DeviceState::default());
+    found
+}
+
 fn run_xinput_session(
     slot: u32,
     shutdown: &AtomicBool,
@@ -712,8 +747,6 @@ fn run_xinput_session_inner(
 
     const METRICS_INTERVAL: Duration = Duration::from_secs(1);
     const LIVE_INTERVAL: Duration = Duration::from_millis(33);
-    // Once per second: verify the slot we read is not our own virtual pad.
-    const SLOT_GUARD_INTERVAL: Duration = Duration::from_secs(1);
     // Idle pacing: XInputGetState is cheap; the packet number deduplicates,
     // so a short sleep loses no reports and keeps the CPU quiet.
     const IDLE_SLEEP: Duration = Duration::from_millis(2);
@@ -721,7 +754,9 @@ fn run_xinput_session_inner(
     let mut last_metrics = Instant::now();
     let mut last_live: Option<Instant> = None;
     let mut last_frame: Option<Instant> = None;
-    let mut last_slot_guard = Instant::now();
+    // XInput slot of our own virtual pad, discovered by a probe right after
+    // creation (ViGEm get_user_index is unreliable — see xinput.rs docs).
+    let mut virtual_slot: Option<u32> = None;
     let mut ipc_rumble_until: Option<Instant> = None;
     let mut prev_buttons = flydigi_proto::state::Buttons::empty();
     let mut muted = false;
@@ -750,12 +785,13 @@ fn run_xinput_session_inner(
             &mut output_attempt,
         );
         reject_pending_device_op(shared_state, "XInput");
-        // Guard: if ViGEm ever assigned our slot to the virtual pad (physical
-        // reconnect race), end the session instead of reading our own output.
-        if last_slot_guard.elapsed() >= SLOT_GUARD_INTERVAL {
-            last_slot_guard = Instant::now();
-            if let Some(p) = pad.as_ref() {
-                if p.xinput_user_index() == Some(slot) {
+        // Guard: discover which slot our own virtual pad occupies (once per
+        // creation). If it ever lands on the slot we read (physical reconnect
+        // race), end the session instead of reading our own output.
+        if let Some(p) = pad.as_mut() {
+            if virtual_slot.is_none() {
+                virtual_slot = probe_virtual_slot(p.as_mut());
+                if virtual_slot == Some(slot) {
                     tracing::warn!(
                         slot,
                         "слот XInput занят собственным виртуальным падом, перезапуск сессии"
@@ -763,6 +799,8 @@ fn run_xinput_session_inner(
                     return Ok(());
                 }
             }
+        } else {
+            virtual_slot = None;
         }
         let read_start = Instant::now();
         match pad_in.read() {
