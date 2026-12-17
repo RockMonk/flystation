@@ -76,6 +76,26 @@ pub fn lock_path() -> PathBuf {
     runtime_dir().join(LOCK_FILE_NAME)
 }
 
+/// Per-user state directory for logs. On Linux this is XDG_STATE_HOME
+/// (dirs::state_dir); on Windows dirs::state_dir() is None, so use
+/// %LOCALAPPDATA% (dirs::data_local_dir) instead of falling back to the CWD.
+pub fn state_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        dirs::data_local_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        dirs::state_dir()
+    }
+}
+
+/// Daemon log directory shared by the daemon, CLI `logs` and the UI log view,
+/// so all three always agree on where the logs live.
+pub fn log_dir() -> Option<PathBuf> {
+    state_dir().map(|dir| dir.join("flystation").join("logs"))
+}
+
 /// Allowed host polling rates of the gamepad by the daemon (Hz); 0 means auto
 /// (the device stream's native rate). Flydigi itself does not change its
 /// stream rate: the daemon imposes the limit by decimating the stream.
@@ -986,6 +1006,17 @@ mod tests {
         let response = Response::error("test error");
         let line = encode_response(&response).unwrap();
         assert_eq!(decode_response(&line).unwrap(), response);
+    }
+
+    #[test]
+    fn log_dir_is_under_the_user_state_directory() {
+        if let Some(dir) = log_dir() {
+            assert!(dir.ends_with(Path::new("flystation").join("logs")));
+            #[cfg(windows)]
+            if let Some(local) = dirs::data_local_dir() {
+                assert_eq!(dir, local.join("flystation").join("logs"));
+            }
+        }
     }
 
     #[test]

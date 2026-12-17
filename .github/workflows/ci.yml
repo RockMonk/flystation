@@ -73,8 +73,15 @@ jobs:
           $sha = git rev-parse HEAD
           if ($sha -ne "b66d02d57e32cc8595369c53418b843e958649b4") { throw "ViGEmClient master moved: expected pinned b66d02d, got $sha" }
           cd ..
-          cmake -S vigem-src -B vigem-build -A x64 -DViGEmClient_DLL=ON
+          # VIGEM_DYNAMIC/VIGEM_EXPORTS: the upstream CMake recipe omits them
+          # for the shared target; without them the DLL has zero exports.
+          cmake -S vigem-src -B vigem-build -A x64 -DViGEmClient_DLL=ON "-DCMAKE_CXX_FLAGS=/DVIGEM_DYNAMIC /DVIGEM_EXPORTS"
           cmake --build vigem-build --config Release --target ViGEmClientShared
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+          $dumpbin = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1 -ExpandProperty FullName
+          $exports = & $dumpbin /exports vigem-build/Release/ViGEmClient.dll | Out-String
+          if ($exports -notmatch 'vigem_alloc') { throw "ViGEmClient.dll has no vigem_alloc export" }
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item vigem-build/Release/ViGEmClient.dll dist/
           Copy-Item vigem-src/LICENSE dist/ViGEmClient-LICENSE.txt

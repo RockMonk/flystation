@@ -36,10 +36,7 @@ pub fn init() -> anyhow::Result<WorkerGuard> {
 }
 
 fn log_dir() -> PathBuf {
-    dirs::state_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("flystation")
-        .join("logs")
+    flystation_ipc::log_dir().unwrap_or_else(|| PathBuf::from(".").join("flystation").join("logs"))
 }
 
 /// Delete old daily logs, keeping the `keep` newest. The name suffix is

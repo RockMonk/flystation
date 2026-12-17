@@ -2141,3 +2141,49 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
   - Документация: docs/WINDOWS.md + .en.md (требования ViGEmBus/ViGEmClient.dll, сборка/запуск, чеклист живой проверки, ограничения W1–W2: нет HidHide/W4, нет Raw Input, сессии XInput/Switch/Sony только Linux); NEXT_STEPS RU/EN обновлены (W0–W2 готовы); README ссылки. packaging/windows/smoke-test.ps1 + build-vigemclient.ps1.
   Проверка: cargo fmt --check OK; clippy --workspace --all-targets -D warnings ЧИСТО на обоих таргетах (linux-gnu и windows-msvc); cargo test --workspace — 453 passed (+14: xusb 8, win_keymap 6; Windows-only тесты pipe/vigem исполняются в CI). Живой регресс Linux: демон перезапущен на Vader 2 (донгл 04b4:2412) — discovery по usage page (hidraw6), 0xEC определил модель Vader 2, метрики льются (session_common), rumble через IPC принят. CI windows-latest: named-pipe тесты ПРОШЛИ на реальной Windows (roundtrip+same-user, NotFound без демона, таймаут чтения, второй accept); фиксы по итогам первого прогона: PATH-тест daemon_launch через std::env::join_paths (разделитель ОС), ViGEmClient пин на коммит b66d02d архивного master (старые теги без CMake-сборки). ViGEmBus EOL (архив сентябрь 2023) noted в доках — драйвер 1.22.0 работает на Win11.
   ИТОГ CI (run 49856346498, коммит ac1d723): ВСЕ джобы зелёные — windows-latest: нативная сборка, clippy -D warnings чисто, 401 тест passed (pipe 4, platform-windows 8, session_common 5, windows-гейт конфига 1, UI 118 incl. daemon_launch), GUI smoke OK; vigem-client: ViGEmClient.dll собран из пин-коммита b66d02d (артефакт ViGEmClient-x64); ubuntu 453 теста; deny/audit чисто. Живая проверка W1/W2 на Windows 11 с падом — за владельцем (чеклист в docs/WINDOWS.md).
+
+2026-12-17 — Живая проверка Windows-порта W0–W2 на Windows 11 + фиксы по её итогам
+Файлы:
+  - packaging/windows/build-vigemclient.ps1, .github/workflows/ci.yml
+  - crates/platform/src/windows/vigem.rs
+  - crates/flystation-ipc/src/lib.rs, crates/flystationd/src/logging.rs,
+    crates/flystation-cli/src/main.rs, crates/flystation-ui/src/app/tasks.rs
+  - docs/WINDOWS.md, docs/WINDOWS.en.md, packaging/windows/smoke-test.ps1
+Изменения:
+  1) ViGEmClient.dll без экспортов: upstream CMake (архивный master b66d02d) не задаёт
+     VIGEM_DYNAMIC/VIGEM_EXPORTS для shared-таргета — DLL собиралась с нулём экспортов, и
+     libloading не находил vigem_*. Добавлены -DCMAKE_CXX_FLAGS=/DVIGEM_DYNAMIC /DVIGEM_EXPORTS
+     в локальный скрипт и CI job vigem-client + guard через dumpbin /exports (проверка vigem_alloc),
+     чтобы битая DLL не уходила в артефакт молча.
+  2) W2 INVALID_TARGET (0xE0000003): X360Pad::new() регистрировал notification ДО target_add;
+     ViGEmClient отклоняет таргет с SerialNo==0 (SerialNo присваивается только в target_add,
+     ViGEmClient.cpp:772). Порядок исправлен: target_add → register_notification; пути очистки
+     ошибок приведены в соответствие (target_remove+target_free при сбое регистрации). Добавлен
+     регрессионный тест x360_pad_creates_updates_and_drops_when_bus_available (создаёт/обновляет/
+     удаляет пад при наличии ViGEmBus; пропускается без DLL/драйвера).
+  3) Логи на Windows писались в .\flystation\logs (CWD): dirs::state_dir() на Windows = None.
+     Введён общий flystation_ipc::log_dir() (Windows → %LOCALAPPDATA%\flystation\logs через
+     dirs::data_local_dir; Linux → XDG state). Демон (logging.rs), CLI logs и UI daemon_log_dir
+     переведены на него — все три компонента согласованы. Добавлен тест
+     log_dir_is_under_the_user_state_directory.
+  4) Docs/smoke: исправлена опечатка output_device "xbox360" → "xinput" (WINDOWS.md/.en.md,
+     smoke-test.ps1); статус W0–W2 обновлён на «проверено на Windows 11 (2026-12-17)», чеклист
+     W0/W1/W2 отмечен, добавлены результаты живой проверки.
+Проверка (живая, Windows 11 x64, Vader 4 Pro донгл 04b4:2412, ViGEmBus 1.22.0):
+  - cargo test --workspace — 403 passed (+2: vigem регрессия, log_dir); clippy --workspace
+    --all-targets -D warnings чисто; cargo fmt --check чисто; release-сборка OK.
+  - W1: discovery находит vendor iface 0xFFA0; info → model=Vader 4 Pro fw=6933 battery=4
+    connection=dongle; dump --decoded и buttons стримят/декодируют ввод.
+  - W2: виртуальный Xbox 360 пад создан (USB\VID_045E&PID_028E\01), XInput index 0 CONNECTED;
+    сквозной ремап подтверждён опросом XInput: A=0x1000 B=0x2000 X=0x4000 Y=0x8000, LT/RT до 255,
+    оба стика полный круг с возвратом в 0. M1→LeftShift, M3→ЛКМ, M4→ПКМ зафиксированы
+    GetAsyncKeyState (DOWN/UP). Gyro→mouse (временный профиль, активация M1): курсор смещён
+    наклонами пада. joy.cpl: видны оба пада, свойства виртуального открываются. Вибрация
+    (IPC rumble 200/200 2с) — владелец подтвердил отчётливую вибрацию. Лог демона чистый,
+    WARN register_notification исчез; сессия 1000 Гц, p50=1мкс p95=2мкс.
+  - Фикс логов подтверждён после перезапуска: CLI logs показывает
+    C:\Users\RockMonk\AppData\Local\flystation\logs\flystation.log.2026-12-17; устаревший
+    .\flystation\logs удалён.
+  - Горячая замена профиля подтверждена (apply gyro-live-test → default без перезапуска демона).
+Статус: W0–W2 проверены на железе. Осталось по чеклисту: вибро UI/библиотека/игровой FF (W3),
+  слоты/переподключение пада, GUIDE-бит. Дальше — W3 (доводка вибрации/FF).

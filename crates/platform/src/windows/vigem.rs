@@ -201,6 +201,18 @@ impl X360Pad {
                     "vigem_target_x360_alloc вернул NULL".into(),
                 ));
             }
+            // Plug the device in BEFORE registering the notification: the bus
+            // assigns target->SerialNo only in vigem_target_add, and
+            // register_notification rejects a target with SerialNo == 0 via
+            // VIGEM_ERROR_INVALID_TARGET (0xE0000003).
+            let rc = {
+                let _g = client.lock.lock();
+                (api.target_add)(client.handle, target)
+            };
+            if rc != VIGEM_ERROR_NONE {
+                (api.target_free)(target);
+                return Err(vigem_err("vigem_target_add", rc));
+            }
             let raw = Arc::into_raw(ff.clone());
             let rc = (api.x360_register_notification)(
                 client.handle,
@@ -210,18 +222,10 @@ impl X360Pad {
             );
             if rc != VIGEM_ERROR_NONE {
                 drop(Arc::from_raw(raw));
+                let _g = client.lock.lock();
+                (api.target_remove)(client.handle, target);
                 (api.target_free)(target);
                 return Err(vigem_err("register_notification", rc));
-            }
-            let rc = {
-                let _g = client.lock.lock();
-                (api.target_add)(client.handle, target)
-            };
-            if rc != VIGEM_ERROR_NONE {
-                (api.x360_unregister_notification)(target);
-                drop(Arc::from_raw(raw));
-                (api.target_free)(target);
-                return Err(vigem_err("vigem_target_add", rc));
             }
             tracing::info!("виртуальный пад Xbox 360 создан (ViGEmBus)");
             Ok(Self {
@@ -291,5 +295,31 @@ mod tests {
             PlatformError::Io(e) => assert_eq!(e.kind(), std::io::ErrorKind::Unsupported),
             other => panic!("ожидали Io(Unsupported), получили {other:?}"),
         }
+    }
+
+    #[test]
+    fn x360_pad_creates_updates_and_drops_when_bus_available() {
+        // Regression: register_notification must run AFTER target_add, else
+        // ViGEm rejects the unattached target with INVALID_TARGET (0xE0000003).
+        // Needs the ViGEmBus driver; skip where the DLL or the driver is absent
+        // (CI runners), but exercise the full create/update/drop path on hardware.
+        if load_api().is_err() {
+            return;
+        }
+        let mut pad = match X360Pad::new() {
+            Ok(p) => p,
+            Err(e) => {
+                let msg = format!("{e:?}");
+                assert!(
+                    msg.contains("0xE0000001") || msg.contains("Unsupported"),
+                    "ожидали отсутствие драйвера ViGEmBus, получили {msg}"
+                );
+                return;
+            }
+        };
+        let state = flydigi_proto::state::DeviceState::default();
+        pad.send(&state).expect("обновление виртуального пада");
+        let _ = pad.poll_ff();
+        drop(pad);
     }
 }
