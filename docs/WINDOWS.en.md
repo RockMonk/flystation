@@ -1,6 +1,6 @@
 # FlyStation on Windows — port status and instructions
 
-> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) verified on hardware; W6 (installer) built and verified locally.
+> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) verified on hardware; W6 (installer) built and verified locally; W7a (XInput session) code ready, live verification pending.
 > Russian original: [WINDOWS.md](./WINDOWS.md). Overall plan: [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
 
 ## What is implemented (W0–W2)
@@ -36,7 +36,8 @@ Also done in this cycle:
      the official MIT source, pinned commit `b66d02d` of the archived master).
    Put the DLL **next to `flystationd.exe`** (or in PATH). MIT license — the license file ships alongside.
 4. **The Flydigi pad in DInput mode** (2.4G dongle `04b4:2412` or USB) — the V1 protocol path
-   verified on hardware in Linux. In XInput mode the pad works natively anyway.
+   verified on hardware in Linux. XInput mode is also read by the daemon (W7a, via the
+   XInput API); Switch Pro mode is W7b (in progress).
 5. **HidHide driver** (W4, optional) — the signed installer from the
    [official release](https://github.com/nefarius/HidHide/releases) (Nefarius Software Solutions).
    Needed to hide the physical pad from games in virtual modes. Without it the daemon works
@@ -130,6 +131,29 @@ is identical — profiles are portable between OSes.
   the no-export DLL (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin guard), the Windows log path
   (`%LOCALAPPDATA%` instead of the CWD), and the `xbox360`→`xinput` typo in docs/smoke.
 
+## W7a — XInput session (code ready, live verification pending)
+
+In XInput mode the pad is an XUSB device (`045e:028e`), NOT HID: hidapi cannot see it.
+The daemon reads it through the XInput API (`platform::windows::xinput`):
+
+- `xinput1_4.dll` loaded at runtime (fallback `xinput1_3.dll`/`xinput9_1_0.dll`);
+  `XInputGetStateEx` (ordinal 100) is preferred — only it reports the GUIDE bit.
+- Slot scan 0–3 (`XInputGetCapabilities`, subtype GAMEPAD); the daemon's own virtual
+  ViGEm pad is excluded (`VirtualPad::xinput_user_index` + a once-per-second guard
+  against reading our own output after a reconnect race).
+- Conversion `XINPUT_GAMEPAD → DeviceState` is the pure `platform::xusb::xusb_to_state`
+  (Y axes inverted back, D-pad→hat+digital bits, digital LT/RT at >=128 like Linux).
+- Output is the same engine/profiles: ViGEm/SendInput; rumble via `XInputSetState`
+  (2 motors, trigger channels fold into the main ones), game FF from the virtual pad.
+- Disconnect is detected via `ERROR_DEVICE_NOT_CONNECTED` (1167) / `ERROR_BAD_ARGUMENTS`
+  (160 for a non-existent slot) — the session ends immediately, no 3 s stall timeout.
+- Session priority: Flydigi V1 (DInput) → XInput. No device info/config (XInput carries
+  none), no HidHide (XInput is not HID), no host-polling decimation.
+
+⚠️ **Limitation**: HidHide hides HID devices only. An XInput pad cannot be hidden — in
+xinput→xinput mode the game sees BOTH the physical and the virtual pad (double input).
+Native mode and keyboard/mouse output are unaffected.
+
 ## Known W1–W4 limitations
 
 - **HidHide integrated and verified (W4)**: hiding the physical pad in virtual modes works with
@@ -141,8 +165,9 @@ is identical — profiles are portable between OSes.
 - **Config/LED writes are disabled on Windows** until verified on hardware (the IPC gate rejects
   every config operation, including blob reads). Same safety model as unverified models on Linux.
 - **The physical mouse is not read** (Raw Input not ported): mouse→stick is skipped.
-- **XInput / Switch Pro / Sony sessions are Linux-only.** On Windows the Flydigi V1 family is read
-  (Vader 4 Pro, Vader 2/2 Pro and compatibles via dongle/USB).
+- **Switch Pro / Sony sessions are Linux-only.** The XInput session is implemented (W7a,
+  live verification pending); Switch Pro is W7b (in progress). On Windows the Flydigi V1
+  family (Vader 4 Pro, Vader 2/2 Pro and compatibles via dongle/USB) and XInput pads are read.
 - **M1–M4/C/Z/CAPTURE buttons** are not representable in the Xbox 360 report — map them to keys/mouse.
   GUIDE is sent via the ViGEm extension bit (0x0400) — verified on hardware (2026-12-17):
   the HOME button yields wButtons=0x0400 in XInputGetStateEx.
@@ -155,6 +180,7 @@ is identical — profiles are portable between OSes.
 | Linux | Windows |
 |---|---|
 | hidraw read of the vendor interface | hidapi `windows-native` (hid.dll, pure Rust) |
+| evdev read of the XInput pad (xpad) | XInput API (xinput1_4.dll, W7a) |
 | uinput Xbox 360 pad | ViGEmBus via ViGEmClient.dll (runtime LoadLibrary, libloading) |
 | evdev keyboard/mouse | SendInput (evdev→VK table: `platform::win_keymap`) |
 | udev unbind (pad hiding) | HidHide (W4), requires the installed driver |
@@ -167,7 +193,8 @@ OS): Y axes inverted (evdev down → XInput up), D-pad from hat + digital bits, 
 a digital fallback. ViGEmClient is not thread-safe — all calls are serialized by the client mutex;
 FF notifications land in an `Arc<Mutex<Option<RumbleCommand>>>` and are taken by `poll_ff`.
 
-## Next (W3–W6)
+## Next (W7+)
 
-W3 — rumble/FF polish on hardware; W4 — HidHide; W5 — WM_DEVICECHANGE + IPC polish;
-W6 — installer (bundling ViGEmBus/HidHide/ViGEmClient.dll). See [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
+W7a — XInput session (code ready, live hardware verification pending); W7b — Switch Pro
+HID session (hidapi + init/calibration, HidHide for `057e:2009`); later — Raw Input
+(physical mouse), code signing. See [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).

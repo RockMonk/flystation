@@ -6,7 +6,7 @@
 //! ViGEmClient SDK (`include/ViGEm/Common.h`), which is identical to
 //! `XINPUT_GAMEPAD`.
 
-use flydigi_proto::state::{Buttons, DeviceState};
+use flydigi_proto::state::{Buttons, DeviceState, Hat};
 
 // XUSB_BUTTON bits (ViGEm/Common.h). GUIDE (0x0400) is a ViGEm extension:
 // the stock XINPUT_GAMEPAD has no guide bit, ViGEmBus forwards it.
@@ -109,6 +109,40 @@ pub fn state_to_xusb(s: &DeviceState) -> XusbReport {
         thumb_rx: s.rx,
         thumb_ry: invert_axis(s.ry),
     }
+}
+
+/// Inverse of [`state_to_xusb`]: an XUSB/XINPUT_GAMEPAD report → engine state
+/// (Windows XInput input session, W7a). Y axes are inverted back (XUSB thumbs
+/// grow upwards, flydigi/evdev downwards), D-pad bits become the hat plus the
+/// digital DPAD_* flags, and analog triggers synthesize LT_DIGITAL/RT_DIGITAL
+/// at >= 128 — XInput has no digital triggers, same convention as the Linux
+/// evdev XInput session. Extra Flydigi buttons (M1–M4, C/Z, ...), gyro and
+/// battery stay empty: XInput does not carry them.
+pub fn xusb_to_state(r: &XusbReport) -> DeviceState {
+    let mut s = DeviceState::default();
+    for (flag, bit) in BUTTON_BITS {
+        if r.buttons & bit != 0 {
+            s.buttons.insert(flag);
+        }
+    }
+    let dx =
+        i32::from(r.buttons & XUSB_DPAD_RIGHT != 0) - i32::from(r.buttons & XUSB_DPAD_LEFT != 0);
+    let dy = i32::from(r.buttons & XUSB_DPAD_DOWN != 0) - i32::from(r.buttons & XUSB_DPAD_UP != 0);
+    s.hat = Hat::from_xy(dx, dy);
+    s.buttons.insert(s.hat.buttons());
+    s.lx = r.thumb_lx;
+    s.ly = invert_axis(r.thumb_ly);
+    s.rx = r.thumb_rx;
+    s.ry = invert_axis(r.thumb_ry);
+    s.lt = r.left_trigger;
+    s.rt = r.right_trigger;
+    if s.lt >= 128 {
+        s.buttons.insert(Buttons::LT_DIGITAL);
+    }
+    if s.rt >= 128 {
+        s.buttons.insert(Buttons::RT_DIGITAL);
+    }
+    s
 }
 
 #[cfg(test)]
@@ -240,5 +274,149 @@ mod tests {
         // before the shorts (2+1+1 = 4, already aligned).
         assert_eq!(std::mem::size_of::<XusbReport>(), 12);
         assert_eq!(std::mem::align_of::<XusbReport>(), 2);
+    }
+
+    #[test]
+    fn xusb_to_state_default_is_zero() {
+        assert_eq!(
+            xusb_to_state(&XusbReport::default()),
+            DeviceState::default()
+        );
+    }
+
+    #[test]
+    fn xusb_to_state_maps_every_button_bit_including_guide() {
+        for (flag, bit) in BUTTON_BITS {
+            let r = XusbReport {
+                buttons: bit,
+                ..Default::default()
+            };
+            let s = xusb_to_state(&r);
+            assert!(s.buttons.contains(flag), "{flag:?}");
+        }
+        // Unknown bits are ignored, not panicked on.
+        let r = XusbReport {
+            buttons: 0x0800,
+            ..Default::default()
+        };
+        assert_eq!(xusb_to_state(&r).buttons, Buttons::empty());
+    }
+
+    #[test]
+    fn xusb_to_state_dpad_bits_become_hat_and_flags() {
+        let cases = [
+            (XUSB_DPAD_UP, Hat::Up),
+            (XUSB_DPAD_DOWN, Hat::Down),
+            (XUSB_DPAD_LEFT, Hat::Left),
+            (XUSB_DPAD_RIGHT, Hat::Right),
+            (XUSB_DPAD_UP | XUSB_DPAD_RIGHT, Hat::UpRight),
+            (XUSB_DPAD_DOWN | XUSB_DPAD_LEFT, Hat::DownLeft),
+        ];
+        for (bits, hat) in cases {
+            let r = XusbReport {
+                buttons: bits,
+                ..Default::default()
+            };
+            let s = xusb_to_state(&r);
+            assert_eq!(s.hat, hat, "{bits:#06x}");
+            assert_eq!(
+                s.buttons
+                    & (Buttons::DPAD_UP
+                        | Buttons::DPAD_DOWN
+                        | Buttons::DPAD_LEFT
+                        | Buttons::DPAD_RIGHT),
+                hat.buttons()
+            );
+        }
+    }
+
+    #[test]
+    fn xusb_to_state_inverts_y_axes() {
+        let r = XusbReport {
+            thumb_lx: 1000,
+            thumb_ly: 2000,
+            thumb_rx: -3000,
+            thumb_ry: -32767,
+            ..Default::default()
+        };
+        let s = xusb_to_state(&r);
+        assert_eq!((s.lx, s.ly, s.rx, s.ry), (1000, -2000, -3000, 32767));
+        // The -32768 edge clamps like state_to_xusb (no overflow).
+        let edge = XusbReport {
+            thumb_ly: -32768,
+            thumb_ry: -32768,
+            ..Default::default()
+        };
+        let s = xusb_to_state(&edge);
+        assert_eq!((s.ly, s.ry), (32767, 32767));
+    }
+
+    #[test]
+    fn xusb_to_state_synthesizes_digital_triggers_at_half_travel() {
+        let r = XusbReport {
+            left_trigger: 128,
+            right_trigger: 127,
+            ..Default::default()
+        };
+        let s = xusb_to_state(&r);
+        assert_eq!((s.lt, s.rt), (128, 127));
+        assert!(s.buttons.contains(Buttons::LT_DIGITAL));
+        assert!(!s.buttons.contains(Buttons::RT_DIGITAL));
+        let full = XusbReport {
+            left_trigger: 255,
+            right_trigger: 255,
+            ..Default::default()
+        };
+        let s = xusb_to_state(&full);
+        assert!(s
+            .buttons
+            .contains(Buttons::LT_DIGITAL | Buttons::RT_DIGITAL));
+    }
+
+    #[test]
+    fn xusb_state_roundtrip() {
+        // state_to_xusb(xusb_to_state(r)) == r for reports built from known
+        // bits/values (the -32768 axis edge is intentionally asymmetric).
+        let r = XusbReport {
+            buttons: XUSB_A
+                | XUSB_Y
+                | XUSB_LEFT_SHOULDER
+                | XUSB_START
+                | XUSB_GUIDE
+                | XUSB_DPAD_UP
+                | XUSB_DPAD_RIGHT,
+            left_trigger: 200,
+            right_trigger: 30,
+            thumb_lx: 1000,
+            thumb_ly: -2000,
+            thumb_rx: -3000,
+            thumb_ry: 4000,
+        };
+        assert_eq!(state_to_xusb(&xusb_to_state(&r)), r);
+        // And the other direction for a representative engine state (the hat
+        // implies the digital DPAD flags after the roundtrip).
+        let s = DeviceState {
+            buttons: Buttons::B
+                | Buttons::LS
+                | Buttons::BACK
+                | Buttons::DPAD_DOWN
+                | Buttons::DPAD_LEFT,
+            hat: Hat::DownLeft,
+            lx: -12345,
+            ly: 6789,
+            rx: 32767,
+            ry: -1,
+            lt: 42,
+            rt: 250,
+            ..Default::default()
+        };
+        let back = xusb_to_state(&state_to_xusb(&s));
+        assert_eq!(back.buttons, s.buttons | Buttons::RT_DIGITAL);
+        assert_eq!(back.hat, s.hat);
+        assert_eq!(
+            (back.lx, back.ly, back.rx, back.ry),
+            (s.lx, s.ly, s.rx, s.ry)
+        );
+        assert_eq!((back.lt, back.rt), (s.lt, s.rt));
     }
 }

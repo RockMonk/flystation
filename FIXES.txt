@@ -2386,3 +2386,37 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
 Ограничение: сессии XInput/Switch Pro на Windows по-прежнему не реализованы (демон читает
   только Flydigi V1 HID) — это отдельный этап W7, план предложен владельцу.
 Статус: исправлено и проверено вживую.
+
+2026-12-17 — Windows W7a: XInput-сессия (пад в XInput-режиме не виделся демоном)
+Файлы:
+  - crates/platform/src/windows/xinput.rs (новый)
+  - crates/platform/src/xusb.rs (xusb_to_state + тесты)
+  - crates/platform/src/lib.rs (VirtualPad::xinput_user_index)
+  - crates/platform/src/windows.rs, crates/platform/src/windows/vigem.rs
+  - crates/flystationd/src/windows_session.rs (run_xinput_session)
+  - docs/WINDOWS.md, docs/WINDOWS.en.md, docs/NEXT_STEPS.md, docs/NEXT_STEPS.en.md
+Причина:
+  - В XInput-режиме пад — XUSB-устройство (045e:028e), НЕ HID: hidapi/discovery его
+    не видят, Windows-демон читал только Flydigi V1 (usage page 0xFFA0).
+Изменение:
+  - platform::windows::xinput: runtime-загрузка xinput1_4.dll (fallback 1_3/9_1_0),
+    XInputGetStateEx (ordinal 100, GUIDE-бит) с fallback на XInputGetState,
+    XInputSetState, XInputGetCapabilities; скан слотов 0–3 (subtype GAMEPAD);
+    read() дедуплицирует по dwPacketNumber; отключение = 1167/160 → ErrorKind::NotConnected.
+  - xusb::xusb_to_state — чистая инверсия state_to_xusb (оси Y, D-pad→hat+биты,
+    цифровые LT/RT при >=128 как в Linux XInputState); round-trip тесты.
+  - VirtualPad::xinput_user_index (default None) + X360Pad через
+    vigem_target_x360_get_user_index: сессия не читает собственный виртуальный пад
+    (guard раз в секунду против гонки переподключения).
+  - windows_session: приоритет V1 → XInput; сессия XInput — тот же движок/профили/
+    ViGEm/SendInput, вибрация XInputSetState (триггеры сворачиваются в основные моторы),
+    игровой FF, macro/live/metrics/slots; HidHide не применяется (XInput не HID),
+    host-polling децимация не применяется.
+  - Нюанс ABI: GetStateEx для слота вне диапазона возвращает 160 (ERROR_BAD_ARGUMENTS),
+    не 1167 — оба кода трактуются как «пад в слоте отсутствует».
+Проверка: cargo test --workspace — 424 passed (+11: 6 xusb, 5 xinput);
+  clippy --workspace --all-targets -D warnings: 0; cargo fmt --check: 0.
+Ограничение: живая проверка на железе ещё не выполнена (нужен перезапуск демона и
+  переключение пада в XInput-режим — запрошено разрешение владельца). HidHide не
+  скрывает XInput-пады: в xinput→xinput игра видит два пада (задокументировано).
+Статус: код готов, тесты зелёные; живая проверка ожидается.

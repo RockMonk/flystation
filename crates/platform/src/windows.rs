@@ -1,9 +1,10 @@
-//! Windows PAL backend (port stages W0–W4).
+//! Windows PAL backend (port stages W0–W7).
 //!
 //! Implemented: virtual Xbox 360 pad via ViGEmBus (`vigem`), virtual
 //! keyboard/mouse via SendInput (`sendinput`), physical-pad hiding via HidHide
-//! (`hidhide`, W4). Still honest stubs returning `ErrorKind::Unsupported`: the
-//! physical mouse (Raw Input) and WM_DEVICECHANGE hotplug (W5) — see docs/WINDOWS.md.
+//! (`hidhide`, W4), WM_DEVICECHANGE hotplug (`hotplug`, W5), physical XInput
+//! pad input (`xinput`, W7a). Still an honest stub returning
+//! `ErrorKind::Unsupported`: the physical mouse (Raw Input) — see docs/WINDOWS.md.
 //!
 //! Config-blob writes to Flydigi pads stay DISABLED on Windows until verified
 //! on hardware (the daemon gates them in ipc.rs); this backend never writes
@@ -13,6 +14,7 @@ pub mod hidhide;
 pub mod hotplug;
 mod sendinput;
 mod vigem;
+pub mod xinput;
 
 pub use hotplug::WindowsHotplug;
 
