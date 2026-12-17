@@ -1,6 +1,6 @@
 # FlyStation на Windows — статус порта и инструкции
 
-> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17); W3 (вибрация/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) проверены на железе; W6 (инсталлятор) собран и проверен локально; W7a (XInput-сессия) проверена на железе (Vader 4 Pro в XInput-режиме); W7b (Switch Pro) — код готов, живая проверка ожидается.
+> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17); W3 (вибрация/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) проверены на железе; W6 (инсталлятор) собран и проверен локально; W7a (XInput) и W7b (Switch Pro по Bluetooth) проверены на железе.
 > Английская версия: [WINDOWS.en.md](./WINDOWS.en.md). Общий план: [NEXT_STEPS.md](./NEXT_STEPS.md).
 
 ## Что реализовано (W0–W2)
@@ -135,6 +135,11 @@ ViGEmBus/HidHide ставятся только если соответствую
   Переключение режимов XInput↔DInput: 3 перехода за ~620 мс каждый, приоритет V1→XInput.
   Найден и исправлен баг: get_user_index ViGEm ≠ слот XInput → циклический перезапуск
   сессии; заменено на probe-отчёт.
+- W7b: Switch Pro проверен вживую (Vader 4 Pro в Switch-режиме по Bluetooth): сессия
+  481 Гц, инициализация/калибровка прошли, все кнопки + D-pad + стики (полный масштаб) +
+  триггеры (255) + gyro (195°/с, IMU), виртуальный пад зеркалит ввод (все биты 0x0001–0x8000,
+  |LX|=32735), HidHide объективно скрыл пад (не-whitelisted open → ACCESS_DENIED),
+  IPC-вибрация и игровой FF подтверждены владельцем (два срабатывания). 426 тестов.
 - Исправлено по итогам: порядок `target_add`/`register_notification` в ViGEm (INVALID_TARGET),
   DLL без экспортов (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin-guard), путь логов на Windows
   (`%LOCALAPPDATA%` вместо CWD), опечатка `xbox360`→`xinput` в docs/smoke.
@@ -166,7 +171,7 @@ ViGEmBus/HidHide ставятся только если соответствую
 в режиме xinput→xinput игра видит И физический, И виртуальный пад (двойной ввод).
 Режимы native и вывод на клавиши/мышь этим не затронуты.
 
-## W7b — Switch Pro сессия (код готов, живая проверка ожидается)
+## W7b — Switch Pro сессия (проверено на железе 2026-12-18)
 
 В Switch-режиме пад эмулирует Nintendo Switch Pro Controller (`057e:2009`, HID).
 Демон читает его через hidapi (приоритет сессий: Flydigi V1 → Switch Pro → XInput,
@@ -197,9 +202,9 @@ ViGEmBus/HidHide ставятся только если соответствую
   операции с конфигом, включая чтение блобов). Модель безопасности та же, что для непроверенных
   моделей на Linux.
 - **Физическая мышь не читается** (Raw Input не портирован): mouse→stick пропущен.
-- **Сессии Sony — только Linux.** XInput-сессия проверена на железе (W7a); Switch Pro
-  реализована (W7b, живая проверка ожидается). На Windows читаются Flydigi V1
-  (Vader 4 Pro, Vader 2/2 Pro и совместимые через донгл/USB), XInput-пады и Switch Pro.
+- **Сессии Sony — только Linux.** XInput (W7a) и Switch Pro (W7b) проверены на железе.
+  На Windows читаются Flydigi V1 (Vader 4 Pro, Vader 2/2 Pro и совместимые через
+  донгл/USB), XInput-пады и Switch Pro (в т.ч. по Bluetooth).
 - **Кнопки M1–M4/C/Z/CAPTURE** не представимы в Xbox 360-репорте — маппьте их на клавиши/мышь.
   GUIDE передаётся расширенным битом ViGEm (0x0400) — проверено на железе (2026-12-17):
   HOME-кнопка даёт wButtons=0x0400 в XInputGetStateEx.
@@ -226,8 +231,7 @@ ViGEmBus/HidHide ставятся только если соответствую
 с цифровым fallback. ViGEmClient не thread-safe — все вызовы сериализованы мьютексом клиента;
 FF-нотификации приходят в `Arc<Mutex<Option<RumbleCommand>>>` и забираются `poll_ff`.
 
-## Дальше (W7+)
+## Дальше (после W7)
 
-W7a — XInput-сессия (проверена на железе); W7b — Switch Pro HID-сессия (код готов,
-живая проверка ожидается); далее — Raw Input (физическая мышь), подпись кода.
-См. [NEXT_STEPS.md](./NEXT_STEPS.md).
+W7a/W7b проверены на железе. Далее — Raw Input (физическая мышь, mouse→stick),
+подпись кода, Sony-сессии на Windows. См. [NEXT_STEPS.md](./NEXT_STEPS.md).

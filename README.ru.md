@@ -69,7 +69,7 @@
 | **Vader 4 Pro в XInput-режиме** (донгл `045e:028e`, evdev/xpad) | Подключение, кнопки/стики, Xbox-раскладка, разделение профилей, вибрация |
 | **Vader 4 Pro в режиме Switch Pro по Bluetooth** (`057e:2009`) | Кнопки, крестовина, стики, HD-вибрация, IMU gyro→мышь (карта осей подтверждена), двойного ввода нет |
 | **Flydigi Vader 2 / Vader 2 Pro** (`04b4:2412`, DeviceType 20/21/22/23) | Определение модели по ответу `0xEC`, упакованный 12-битный gyro, **запись подсветки** (steady-цвета и выключение, проверено на железе); запись основного конфига разрешена (путь записи проверен LED-патчем); **вибрация** — сила и длительность регулируются, непрерывная (проверено на железе 2026-12-15: моторы V1 авто-останавливаются, демон освежает команду `0x0F` каждые 50 мс, пока вибрация активна) |
-| **Flydigi Vader 4 Pro на Windows 11** (донгл 2.4G и USB, DInput) | Windows-порт W0–W6 проверен на железе (2026-12-17): discovery/info, виртуальный пад Xbox 360 (ViGEmBus), сквозной ремап, Key/MouseButton, gyro→мышь, GUIDE-бит, слоты профилей, 4-канальная вибрация + игровой FF, скрытие физического пада (HidHide), hotplug WM_DEVICECHANGE (~120 мс), инсталлятор |
+| **Flydigi Vader 4 Pro на Windows 11** (донгл 2.4G и USB: DInput, XInput, Switch Pro в т.ч. Bluetooth) | Windows-порт W0–W7 проверен на железе (2026-12-17/18): discovery/info, виртуальный пад Xbox 360 (ViGEmBus), сквозной ремап, Key/MouseButton, gyro→мышь, GUIDE-бит, слоты профилей, 4-канальная вибрация + игровой FF, скрытие физического пада (HidHide), hotplug WM_DEVICECHANGE (~120 мс), XInput-сессия (XInputGetStateEx, ~420 Гц), Switch Pro-сессия (инициализация/калибровка/IMU), инсталлятор; UI без консольного окна |
 
 ### 🧪 Experimental — реализовано, но НЕ проверено на железе
 
@@ -84,9 +84,10 @@
 ### ❌ Ещё не реализовано
 
 - Per-app автопрофили и tray-иконка (фаза 6b).
-- Windows: сессии ввода XInput / Switch Pro / Sony — только Linux; на Windows читается
-  семейство Flydigi V1. Запись конфига/LED на Windows отключена до проверки на железе.
-  Подпись кода (альфа-бинарники не подписаны → предупреждение SmartScreen).
+- Windows: сессии ввода Sony — только Linux; на Windows читаются семейство Flydigi V1,
+  XInput-пады и Switch Pro. Запись конфига/LED на Windows отключена до проверки на железе.
+  XInput-пад нельзя скрыть HidHide (двойной ввод в xinput→xinput). Подпись кода
+  (альфа-бинарники не подписаны → предупреждение SmartScreen).
 - Виртуальный DS4-выход; тачпад/lightbar/батарея/адаптивные триггеры Sony.
 - PKGBUILD/AUR (на Linux — AppImage, на Windows — инсталлятор Inno Setup + portable ZIP).
 
@@ -135,8 +136,9 @@ sudo udevadm control --reload && sudo udevadm trigger
   `ViGEmClient.dll` + профили + README. `ViGEmClient.dll` положить рядом с `flystationd.exe`.
 
 Требования: Windows 11 x64; пад Flydigi в **режиме DInput** (донгл 2.4G `04b4:2412`
-или USB). Виртуальный пад Xbox 360 требует драйвер **ViGEmBus**; скрытие физического
-пада от игр — **HidHide**. GUI сам запускает демон.
+или USB), **XInput** или **Switch** (все три режима читаются демоном). Виртуальный пад
+Xbox 360 требует драйвер **ViGEmBus**; скрытие физического пада от игр — **HidHide**
+(только HID-режимы — XInput-пады скрыть нельзя). GUI сам запускает демон.
 
 ```powershell
 flystation-ui.exe                 # GUI (запускает демон)
@@ -198,7 +200,7 @@ CI: GitHub Actions, матрица **ubuntu + windows** (fmt/clippy/test) плю
 - [`docs/PROFILES.md`](./docs/PROFILES.md) — справочник TOML-профилей
 - [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md) — двойной ввод, native, права
 - [`docs/DEVICE_SUPPORT_RESEARCH.md`](./docs/DEVICE_SUPPORT_RESEARCH.md) — исследование протоколов
-- [`docs/WINDOWS.md`](./docs/WINDOWS.md) — Windows-порт (W0–W6): установка, запуск, чеклист живой проверки
+- [`docs/WINDOWS.md`](./docs/WINDOWS.md) — Windows-порт (W0–W7): установка, запуск, чеклист живой проверки
 - [`docs/NEXT_STEPS.md`](./docs/NEXT_STEPS.md) — план развития и оценка Windows-порта
 - [`RESEARCH.md`](./RESEARCH.md), [`PLAN.md`](./PLAN.md) — исходное исследование и roadmap
 - [`FIXES.txt`](./FIXES.txt) — журнал всех исправлений
