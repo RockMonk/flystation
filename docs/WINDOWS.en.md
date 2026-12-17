@@ -1,6 +1,6 @@
 # FlyStation on Windows — port status and instructions
 
-> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF) verified on hardware.
+> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF) and W4 (HidHide) verified on hardware.
 > Russian original: [WINDOWS.md](./WINDOWS.md). Overall plan: [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
 
 ## What is implemented (W0–W2)
@@ -74,7 +74,7 @@ is identical — profiles are portable between OSes.
       pad and it responds; Key actions type, MouseButton clicks, gyro→mouse moves the cursor.
 - [x] Rumble: the UI "Rumble response" test and a library pattern vibrate the pad; game FF reaches it.
 - [ ] Profile hot-swap and slots work; pad reconnect restores the session.
-- [ ] W4: with HidHide installed, in `xinput` mode the physical pad disappears from `joy.cpl`/games
+- [x] W4: with HidHide installed, in `xinput` mode the physical pad disappears from `joy.cpl`/games
       (only the virtual Xbox pad is visible), in `native` it is visible again; after the daemon
       stops the physical pad returns automatically.
 
@@ -91,20 +91,23 @@ is identical — profiles are portable between OSes.
 - W3: all 4 rumble channels are independent (L/R grips, LT/RT triggers); game FF via
   `XInputSetState` reaches the pad and auto-stops; pattern preview (IPC/UI) works.
   Fixed a UI crash on window creation (present mode Mailbox → AutoVsync).
-- W4: HidHide integration implemented (session blacklist + daemon/CLI whitelist, active/inverse
-  restored on native/exit); 411 tests, clippy/fmt clean. Live verification awaits the HidHide
-  driver install on the test PC.
+- W4: HidHide integration verified on hardware (HidHide 1.5.230). In `xinput` a non-whitelisted
+  process gets ACCESS_DENIED opening the physical HID device (pad hidden) while the daemon reads
+  it (whitelist); in `native` — OPEN OK (visible); profile hot-swap toggles hiding. Uses the
+  persistent blacklist (the session-blacklist IOCTLs exist only in master, not 1.5.230), saving/
+  restoring blacklist/active/inverse and cleaning up crash leftovers. 412 tests, clippy/fmt clean.
 - Fixed as a result: `target_add`/`register_notification` order in ViGEm (INVALID_TARGET),
   the no-export DLL (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin guard), the Windows log path
   (`%LOCALAPPDATA%` instead of the CWD), and the `xbox360`→`xinput` typo in docs/smoke.
 
 ## Known W1–W4 limitations
 
-- **HidHide integrated (W4), but the driver is required**: hiding the physical pad in virtual
-  modes only works with HidHide installed (see requirements). Without the driver the daemon
-  warns and keeps working — games may see BOTH the physical DInput pad AND the virtual Xbox
-  pad (double input). Hiding uses the session blacklist: when the daemon exits (even crashes)
-  the pad automatically becomes visible again.
+- **HidHide integrated and verified (W4)**: hiding the physical pad in virtual modes works with
+  HidHide installed (see requirements). Without the driver the daemon warns and keeps working —
+  games may see BOTH the physical DInput pad AND the virtual Xbox pad (double input). Uses the
+  persistent blacklist, restored on native/graceful exit. ⚠️ On a force-kill (TerminateProcess)
+  Drop does not run — the pad stays hidden until the next daemon start, which cleans Flydigi
+  leftovers from the blacklist.
 - **Config/LED writes are disabled on Windows** until verified on hardware (the IPC gate rejects
   every config operation, including blob reads). Same safety model as unverified models on Linux.
 - **The physical mouse is not read** (Raw Input not ported): mouse→stick is skipped.

@@ -57,18 +57,33 @@ fn whitelist_image_names() -> Vec<String> {
     names
 }
 
+/// Whether a device instance path belongs to a Flydigi V1 pad (the ones we hide).
+fn is_flydigi_instance_path(path: &str) -> bool {
+    let up = path.to_ascii_uppercase();
+    up.starts_with(r"HID\VID_04B4&PID_2412") || up.starts_with(r"HID\VID_37D7&")
+}
+
 /// Manages HidHide hiding of the physical pad according to the output mode:
-/// hidden in virtual modes (xinput/switch-pro), visible in native. Uses the
-/// process-lifetime session blacklist so a daemon crash never leaves the pad
-/// hidden, and restores the previous active/inverse state when unhiding.
-/// Without the HidHide driver it warns once and keeps the session working.
+/// hidden in virtual modes (xinput/switch-pro), visible in native.
+///
+/// Uses the PERSISTENT blacklist (SET_BLACKLIST): the process-lifetime
+/// session-blacklist IOCTLs exist only in HidHide master, not in the released
+/// 1.5.230 driver (they return ERROR_INVALID_PARAMETER). To stay crash-safe the
+/// manager saves the previous blacklist/active/inverse and restores them on
+/// native/drop, and strips stale Flydigi entries a previous crashed run may
+/// have left. Errors back off instead of spamming the hot loop. Without the
+/// HidHide driver it warns once and keeps the session working.
 #[derive(Default)]
 struct HidHideManager {
     hh: Option<HidHide>,
     hidden: bool,
     prev_active: Option<bool>,
     prev_inverse: Option<bool>,
+    prev_blacklist: Option<Vec<String>>,
     unavailable: bool,
+    cleaned: bool,
+    failures: u32,
+    next_retry: Option<Instant>,
 }
 
 impl HidHideManager {
@@ -76,6 +91,11 @@ impl HidHideManager {
         let want_hidden = !input_engine::profile::is_native_output(output_device);
         if self.hidden == want_hidden || self.unavailable {
             return;
+        }
+        if let Some(t) = self.next_retry {
+            if Instant::now() < t {
+                return;
+            }
         }
         if self.hh.is_none() {
             match HidHide::open() {
@@ -90,39 +110,73 @@ impl HidHideManager {
                 }
             }
         }
-        let hh = self.hh.as_ref().expect("HidHide открыт выше");
+        // One-time cleanup of Flydigi entries a previous crashed run may have
+        // left in the persistent blacklist, so the pad is visible again.
+        if !self.cleaned {
+            self.cleaned = true;
+            if let Err(e) = Self::cleanup_stale(self.hh.as_ref().unwrap()) {
+                return self.fail(e);
+            }
+        }
         if want_hidden {
             let paths = flydigi_instance_paths();
             if paths.is_empty() {
-                return; // пад не обнаружен — нечего скрывать
-            }
-            if let Err(e) = self.ensure_whitelist(hh) {
-                tracing::warn!(error = %e, "HidHide: не удалось обновить whitelist");
+                // Pad not present yet — retry shortly, not every frame.
+                self.next_retry = Some(Instant::now() + Duration::from_secs(1));
                 return;
+            }
+            if let Err(e) = self.ensure_whitelist() {
+                return self.fail(e);
             }
             if self.prev_inverse.is_none() {
-                self.prev_inverse = Some(hh.get_inverse().unwrap_or(false));
+                self.prev_inverse = Some(self.hh.as_ref().unwrap().get_inverse().unwrap_or(false));
             }
-            let _ = hh.set_inverse(false);
+            let _ = self.hh.as_ref().unwrap().set_inverse(false);
             if self.prev_active.is_none() {
-                self.prev_active = Some(hh.get_active().unwrap_or(false));
+                self.prev_active = Some(self.hh.as_ref().unwrap().get_active().unwrap_or(false));
             }
-            if let Err(e) = hh.add_session_blacklist(&paths) {
-                tracing::warn!(error = %e, "HidHide: не удалось добавить session-blacklist");
-                return;
+            if self.prev_blacklist.is_none() {
+                let cur = self
+                    .hh
+                    .as_ref()
+                    .unwrap()
+                    .get_blacklist()
+                    .unwrap_or_default();
+                self.prev_blacklist = Some(
+                    cur.into_iter()
+                        .filter(|p| !is_flydigi_instance_path(p))
+                        .collect(),
+                );
             }
-            if let Err(e) = hh.set_active(true) {
-                tracing::warn!(error = %e, "HidHide: не удалось включить скрытие");
-                let _ = hh.clear_session_blacklist();
-                return;
+            let mut new = self.prev_blacklist.clone().unwrap_or_default();
+            for p in &paths {
+                if !new.iter().any(|x| x.eq_ignore_ascii_case(p)) {
+                    new.push(p.clone());
+                }
+            }
+            if let Err(e) = self.hh.as_ref().unwrap().set_blacklist(&new) {
+                return self.fail(e);
+            }
+            if let Err(e) = self.hh.as_ref().unwrap().set_active(true) {
+                let _ = self
+                    .hh
+                    .as_ref()
+                    .unwrap()
+                    .set_blacklist(&self.prev_blacklist.clone().unwrap_or_default());
+                return self.fail(e);
             }
             self.hidden = true;
+            self.failures = 0;
+            self.next_retry = None;
             tracing::info!(
                 interfaces = paths.len(),
                 "HidHide: физический пад скрыт от игр (виртуальный режим)"
             );
         } else {
-            let _ = hh.clear_session_blacklist();
+            let hh = self.hh.as_ref().unwrap();
+            if let Some(b) = self.prev_blacklist.take() {
+                let _ = hh.set_blacklist(&b);
+            }
             if let Some(a) = self.prev_active.take() {
                 let _ = hh.set_active(a);
             }
@@ -130,11 +184,38 @@ impl HidHideManager {
                 let _ = hh.set_inverse(i);
             }
             self.hidden = false;
+            self.failures = 0;
+            self.next_retry = None;
             tracing::info!("HidHide: физический пад снова виден (native-режим)");
         }
     }
 
-    fn ensure_whitelist(&self, hh: &HidHide) -> std::io::Result<()> {
+    fn fail(&mut self, e: std::io::Error) {
+        self.failures = self.failures.saturating_add(1);
+        let secs = 5u64
+            .saturating_mul(2u64.saturating_pow(self.failures.min(6)))
+            .min(60);
+        self.next_retry = Some(Instant::now() + Duration::from_secs(secs));
+        if self.failures == 1 {
+            tracing::warn!(error = %e, "HidHide: операция не удалась, повтор с паузой");
+        }
+    }
+
+    fn cleanup_stale(hh: &HidHide) -> std::io::Result<()> {
+        let list = hh.get_blacklist()?;
+        let clean: Vec<String> = list
+            .iter()
+            .filter(|p| !is_flydigi_instance_path(p))
+            .cloned()
+            .collect();
+        if clean.len() != list.len() {
+            hh.set_blacklist(&clean)?;
+        }
+        Ok(())
+    }
+
+    fn ensure_whitelist(&self) -> std::io::Result<()> {
+        let hh = self.hh.as_ref().unwrap();
         let mut list = hh.get_whitelist()?;
         let mut changed = false;
         for name in whitelist_image_names() {
@@ -154,7 +235,9 @@ impl Drop for HidHideManager {
     fn drop(&mut self) {
         if self.hidden {
             if let Some(hh) = &self.hh {
-                let _ = hh.clear_session_blacklist();
+                if let Some(b) = &self.prev_blacklist {
+                    let _ = hh.set_blacklist(b);
+                }
                 if let Some(a) = self.prev_active {
                     let _ = hh.set_active(a);
                 }
@@ -543,5 +626,15 @@ mod tests {
         let names = whitelist_image_names();
         assert!(!names.is_empty(), "current_exe должен давать NT image name");
         assert!(names[0].starts_with(r"\Device\"));
+    }
+
+    #[test]
+    fn flydigi_instance_paths_recognized() {
+        assert!(is_flydigi_instance_path(
+            r"HID\VID_04B4&PID_2412&MI_02\8&abc&0&0000"
+        ));
+        assert!(is_flydigi_instance_path(r"HID\VID_37D7&PID_3001&MI_00\x"));
+        assert!(!is_flydigi_instance_path(r"HID\VID_045E&PID_028E\01"));
+        assert!(!is_flydigi_instance_path(r"USB\VID_04B4&PID_2412\x"));
     }
 }
