@@ -5,6 +5,12 @@
 //! app, pages and ipc_client modules. The daemon is the sole owner of the device
 //! and profiles, the UI is a thin IPC client.
 
+// Windows: GUI subsystem — no console window when launched from Explorer,
+// the Start menu or the installer autostart. The daemon is already spawned
+// with CREATE_NO_WINDOW (daemon_launch.rs); the CLI stays a console app.
+// Regression guard: packaging/windows/smoke-test.ps1 checks the PE subsystem.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod adapter;
 mod app;
 #[cfg(any(unix, windows))]

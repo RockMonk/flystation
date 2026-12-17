@@ -40,6 +40,20 @@ Write-Host "==> build (release)"
 cargo build --workspace --release
 if ($LASTEXITCODE -ne 0) { throw "build failed" }
 
+Write-Host "==> PE subsystem (UI must be GUI: no console window)"
+# Subsystem field of the PE optional header (offset 68 for both PE32 and PE32+):
+# 2 = IMAGE_SUBSYSTEM_WINDOWS_GUI, 3 = IMAGE_SUBSYSTEM_WINDOWS_CUI (console).
+function Get-PESubsystem([string]$ExePath) {
+    $b = [System.IO.File]::ReadAllBytes($ExePath)
+    $pe = [BitConverter]::ToInt32($b, 0x3C)
+    return [BitConverter]::ToInt16($b, $pe + 24 + 68)
+}
+$uiSub = Get-PESubsystem "target\release\flystation-ui.exe"
+if ($uiSub -ne 2) { throw "flystation-ui.exe PE subsystem is $uiSub, expected 2 (GUI, no console window)" }
+$cliSub = Get-PESubsystem "target\release\flystation-cli.exe"
+if ($cliSub -ne 3) { throw "flystation-cli.exe PE subsystem is $cliSub, expected 3 (console)" }
+Write-Host "    flystation-ui.exe: GUI (2), flystation-cli.exe: console (3) - OK"
+
 Write-Host "==> tests"
 cargo test --workspace
 if ($LASTEXITCODE -ne 0) { throw "tests failed" }
