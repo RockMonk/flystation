@@ -69,8 +69,7 @@ fn main() -> iced::Result {
     // Render on the same GPU as the compositor. iced_wgpu without antialiasing
     // requests LowPower: on dual-GPU (RX 6800 + integrated 610M, monitor
     // on the discrete card) this picks the integrated GPU — every frame is copied between
-    // GPUs, and window resize on Wayland becomes sluggish. Mailbox instead of Fifo: frames are not
-    // blocked on vblank during synchronous Wayland resize. The env is read
+    // GPUs, and window resize on Wayland becomes sluggish. The env is read
     // by wgpu/iced_wgpu when the compositor is created; we do not overwrite
     // user-provided values. Set before starting the runtime (threads are not
     // created yet).
@@ -78,7 +77,7 @@ fn main() -> iced::Result {
         std::env::set_var("WGPU_POWER_PREF", "high");
     }
     if std::env::var_os("ICED_PRESENT_MODE").is_none() {
-        std::env::set_var("ICED_PRESENT_MODE", "mailbox");
+        std::env::set_var("ICED_PRESENT_MODE", default_present_mode());
     }
     // Window per the redesign mockup: starts at 1440×900, minimum 1024×720.
     // Inter/JetBrains Mono fonts are embedded in the binary (assets/fonts, OFL).
@@ -94,4 +93,25 @@ fn main() -> iced::Result {
             ..iced::window::Settings::default()
         })
         .run()
+}
+
+/// Default iced present mode. `vsync` maps to wgpu AutoVsync, which picks a
+/// supported vsync mode (Mailbox where available, Fifo otherwise). A hard
+/// `mailbox` panics on GPUs/drivers that don't support it (e.g. some Windows
+/// setups expose only Immediate/Fifo/FifoRelaxed) — regression from live W3.
+fn default_present_mode() -> &'static str {
+    "vsync"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_present_mode;
+
+    #[test]
+    fn default_present_mode_is_not_hard_mailbox() {
+        // Mailbox is unsupported on some Windows GPUs and panics in
+        // Surface::configure; AutoVsync ("vsync") falls back to Fifo.
+        assert_eq!(default_present_mode(), "vsync");
+        assert_ne!(default_present_mode(), "mailbox");
+    }
 }

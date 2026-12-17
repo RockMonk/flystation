@@ -39,8 +39,9 @@ daemon entry path", not a rewrite. The owner has a Windows 11 PC for live testin
 3. **W2 — virtual output — DONE (code)**: ViGEmBus Xbox 360 pad (ViGEmClient.dll,
    runtime-loaded) + SendInput keyboard/mouse behind the PAL traits; end-to-end remapping.
    Details: [WINDOWS.en.md](./WINDOWS.en.md).
-4. **W3 — rumble & FF**: the base path already works (ViGEm notifications → mixer → V1 0x0F
-   refreshed every 50 ms); hardware polish/verification remains.
+4. **W3 — rumble & FF — VERIFIED on Windows 11 (2026-12-17, Vader 4 Pro)**: the base path
+   (ViGEm notifications → mixer → V1 0x0F refreshed every 50 ms) confirmed on hardware; the 4
+   channels are independent, game FF reaches the pad and auto-stops, pattern preview/UI work.
 5. **W4 — hide physical pad**: HidHide integration (native vs virtual modes).
 6. **W5 — hotplug + IPC**: named-pipe IPC and daemon auto-launch from the UI are already
    done (in W1); WM_DEVICECHANGE instead of polling remains.

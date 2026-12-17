@@ -1,6 +1,6 @@
 # FlyStation on Windows — port status and instructions
 
-> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17).
+> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF) verified on hardware.
 > Russian original: [WINDOWS.md](./WINDOWS.md). Overall plan: [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
 
 ## What is implemented (W0–W2)
@@ -68,7 +68,7 @@ is identical — profiles are portable between OSes.
       `info` returns model/firmware/battery (the 0xEC response).
 - [x] W2: a profile with `output_device = "xinput"` - `joy.cpl`/a game sees the virtual Xbox 360
       pad and it responds; Key actions type, MouseButton clicks, gyro→mouse moves the cursor.
-- [ ] Rumble: the UI "Rumble response" test and a library pattern vibrate the pad; game FF reaches it.
+- [x] Rumble: the UI "Rumble response" test and a library pattern vibrate the pad; game FF reaches it.
 - [ ] Profile hot-swap and slots work; pad reconnect restores the session.
 
 ### Live verification results (2026-12-17, Windows 11 x64, Vader 4 Pro dongle)
@@ -81,6 +81,9 @@ is identical — profiles are portable between OSes.
   M1→LeftShift, M3→LMB, M4→RMB; gyro→mouse moves the cursor (M1 activation).
 - Rumble: IPC `rumble 200 200 --secs 2` — the owner confirmed clearly felt vibration in both motors.
 - Profile hot-swap (`apply` without restarting the daemon) works.
+- W3: all 4 rumble channels are independent (L/R grips, LT/RT triggers); game FF via
+  `XInputSetState` reaches the pad and auto-stops; pattern preview (IPC/UI) works.
+  Fixed a UI crash on window creation (present mode Mailbox → AutoVsync).
 - Fixed as a result: `target_add`/`register_notification` order in ViGEm (INVALID_TARGET),
   the no-export DLL (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin guard), the Windows log path
   (`%LOCALAPPDATA%` instead of the CWD), and the `xbox360`→`xinput` typo in docs/smoke.
