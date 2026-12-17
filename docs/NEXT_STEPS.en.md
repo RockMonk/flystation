@@ -48,8 +48,10 @@ daemon entry path", not a rewrite. The owner has a Windows 11 PC for live testin
 6. **W5 — hotplug + IPC — VERIFIED on Windows 11 (2026-12-17)**: named-pipe IPC and daemon
    auto-launch from the UI done (in W1); WM_DEVICECHANGE hotplug implemented and verified live
    (reconnect ~120 ms, polling fallback).
-7. **W6 — packaging**: installer bundling ViGEmBus/HidHide prerequisites; Windows
-   CI runtime tests.
+7. **W6 — packaging — DONE (2026-12-17)**: Inno Setup installer + portable ZIP
+   (packaging/windows/package.ps1, build-installer.ps1, flystation.iss); ViGEmBus/HidHide
+   installed when the service is absent; CI job windows-package publishes the artifacts.
+   Silent install/uninstall verified locally.
 
 Risks: ViGEmBus/HidHide are third-party drivers (install friction, driver signing);
 Switch Pro output on Windows needs a different approach than uhid (ViGEmBus DS4 or

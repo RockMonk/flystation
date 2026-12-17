@@ -1,6 +1,6 @@
 # FlyStation на Windows — статус порта и инструкции
 
-> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17); W3 (вибрация/FF), W4 (HidHide) и W5 (WM_DEVICECHANGE hotplug) проверены на железе.
+> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17); W3 (вибрация/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) проверены на железе; W6 (инсталлятор) собран и проверен локально.
 > Английская версия: [WINDOWS.en.md](./WINDOWS.en.md). Общий план: [NEXT_STEPS.md](./NEXT_STEPS.md).
 
 ## Что реализовано (W0–W2)
@@ -61,6 +61,20 @@ target\release\flystation-cli.exe buttons   # живой тестер кнопо
 powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
 ```
 
+### Инсталлятор и portable-пакет (W6)
+
+```powershell
+# portable ZIP (бинарники + ViGEmClient.dll + профили + README):
+powershell -ExecutionPolicy Bypass -File packaging\windows\package.ps1
+# инсталлятор Inno Setup (ZIP + Setup.exe; драйверы ViGEmBus/HidHide скачиваются):
+powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1
+```
+Результат в `target\package\`: `FlyStation-windows-x64.zip` и `FlyStation-Setup-x64.exe`.
+Инсталлятор ставит в `%ProgramFiles%\FlyStation`, ярлык в Пуске, опционально автозапуск;
+ViGEmBus/HidHide ставятся только если соответствующая служба отсутствует. CI job
+`windows-package` публикует оба артефакта. Бинарники не подписаны (alpha) — возможно
+предупреждение SmartScreen.
+
 Профили/библиотека паттернов живут в тех же путях, что и на Linux (`dirs`: конфигурационная
 директория пользователя); формат TOML идентичен — профили переносимы между ОС.
 
@@ -103,6 +117,9 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
 - W5: WM_DEVICECHANGE hotplug проверен вживую — вынимание/вставка пада даёт события по всем
   4 HID-интерфейсам, сессия перезапускается за ~120 мс (вместо polling 1 с), отключение
   завершает сессию сразу. 413 тестов, clippy/fmt чисто.
+- W6: инсталлятор Inno Setup + portable ZIP собраны и проверены локально (тихая установка
+  /VERYSILENT → файлы в %ProgramFiles%\FlyStation, uninstall чисто); CI job windows-package
+  публикует артефакты. Драйверы ViGEmBus/HidHide ставятся только при отсутствии службы.
 - Исправлено по итогам: порядок `target_add`/`register_notification` в ViGEm (INVALID_TARGET),
   DLL без экспортов (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin-guard), путь логов на Windows
   (`%LOCALAPPDATA%` вместо CWD), опечатка `xbox360`→`xinput` в docs/smoke.
@@ -138,7 +155,7 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
 | udev-отвязка (скрытие пада) | HidHide (W4), нужен установленный драйвер |
 | udev hotplug | WM_DEVICECHANGE (W5) + polling-fallback |
 | Unix-socket IPC | named pipe (`flystation_ipc::pipe`) |
-| systemd user service | автозапуск демоном из UI; служба/инсталлятор — W6 |
+| systemd user service | автозапуск демоном из UI; инсталлятор Inno Setup (W6) |
 
 Конверсия `DeviceState → XUSB_REPORT` — чистый модуль `platform::xusb` (тестируется на любой ОС):
 оси Y инвертированы (evdev вниз → XInput вверх), D-pad из hat+цифровых битов, триггеры аналоговые

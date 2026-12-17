@@ -90,6 +90,49 @@ jobs:
           name: ViGEmClient-x64
           path: dist/
 
+  # W6: portable ZIP + Inno Setup installer for Windows. Builds the release
+  # binaries and ViGEmClient.dll, stages the portable package, downloads the
+  # signed ViGEmBus/HidHide installers and compiles the setup program.
+  windows-package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.98.1
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Build ViGEmClient.dll (pinned master commit)
+        run: |
+          git clone --depth 1 https://github.com/nefarius/ViGEmClient vigem-src
+          cd vigem-src
+          $sha = git rev-parse HEAD
+          if ($sha -ne "b66d02d57e32cc8595369c53418b843e958649b4") { throw "ViGEmClient master moved: expected pinned b66d02d, got $sha" }
+          cd ..
+          cmake -S vigem-src -B vigem-build -A x64 -DViGEmClient_DLL=ON "-DCMAKE_CXX_FLAGS=/DVIGEM_DYNAMIC /DVIGEM_EXPORTS"
+          cmake --build vigem-build --config Release --target ViGEmClientShared
+          New-Item -ItemType Directory -Force target\release | Out-Null
+          Copy-Item vigem-build/Release/ViGEmClient.dll target\release\
+          Copy-Item vigem-src/LICENSE target\release\ViGEmClient-LICENSE.txt
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build portable ZIP + installer
+        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: FlyStation-windows-x64-portable
+          path: target/package/FlyStation-windows-x64.zip
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: FlyStation-Setup-x64
+          path: target/package/FlyStation-Setup-x64.exe
+
   audit:
     runs-on: ubuntu-latest
     steps:
