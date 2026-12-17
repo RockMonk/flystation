@@ -48,9 +48,14 @@ Also done in this cycle:
 cargo build --workspace --release
 # ViGEmClient.dll → target\release\ (see above)
 target\release\flystationd.exe        # daemon (console; log in %LOCALAPPDATA%\flystation\logs)
-target\release\flystation-ui.exe      # GUI; launches the daemon itself if it does not answer
+target\release\flystation-ui.exe      # GUI, no console window; launches the daemon itself if it does not answer
 target\release\flystation-cli.exe buttons   # live button tester (W1, daemon stopped)
 ```
+
+The UI is built as a Windows GUI-subsystem binary (`windows_subsystem = "windows"`): no
+console window when launched from a shortcut/Explorer/autostart. The daemon spawned by the
+UI is also windowless (`CREATE_NO_WINDOW`); run manually from a terminal it stays a console
+app (Ctrl+C, stderr log). The smoke script checks the PE subsystem (UI=2 GUI, CLI=3 console).
 
 The UI input monitor works over IPC with the daemon running;
 `flystation-cli.exe dump --decoded` decodes raw reports, `buttons` is the interactive
@@ -119,6 +124,8 @@ is identical — profiles are portable between OSes.
 - W6: Inno Setup installer + portable ZIP built and verified locally (silent install
   /VERYSILENT → files in %ProgramFiles%\FlyStation, clean uninstall); CI job windows-package
   publishes the artifacts. ViGEmBus/HidHide are installed only when the service is absent.
+- UI without a console window: `windows_subsystem = "windows"` for flystation-ui; verified
+  live (Explorer-style launch → 0 new conhost, running daemon untouched). PE check in smoke.
 - Fixed as a result: `target_add`/`register_notification` order in ViGEm (INVALID_TARGET),
   the no-export DLL (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin guard), the Windows log path
   (`%LOCALAPPDATA%` instead of the CWD), and the `xbox360`→`xinput` typo in docs/smoke.

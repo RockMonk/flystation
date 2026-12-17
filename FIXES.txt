@@ -2360,3 +2360,29 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
     v0.1.1-alpha (состав W0–W6, загрузка, требования, сторонние компоненты).
 Проверка: cargo fmt --check / clippy -D warnings чисто (Rust не менялся).
 Статус: Windows-релиз v0.1.1-alpha публикуется через GitHub API (ассеты Setup.exe + ZIP).
+
+2026-12-17 — UI без консольного окна (жалоба владельца: при запуске UI появлялся терминал)
+Файлы:
+  - crates/flystation-ui/src/main.rs
+  - packaging/windows/smoke-test.ps1
+  - docs/WINDOWS.md, docs/WINDOWS.en.md
+Причина:
+  - flystation-ui.exe собирался как console-подсистема (по умолчанию для bin-крейта):
+    запуск из ярлыка/Explorer/автозапуска выделял консольное окно. Демон из UI уже
+    запускался с CREATE_NO_WINDOW, автозапуск инсталлятора ведёт на flystation-ui.exe.
+Изменение:
+  - main.rs: #![cfg_attr(windows, windows_subsystem = "windows")] — GUI-подсистема,
+    консоль не создаётся. CLI остаётся консольным; демон при ручном запуске из терминала
+    тоже (Ctrl+C/stderr), из UI — без окна.
+  - smoke-test.ps1: регрессионная проверка PE-подсистемы (Subsystem в optional header,
+    смещение 68): flystation-ui.exe == 2 (GUI), flystation-cli.exe == 3 (console).
+Проверка (Windows 11, вживую):
+  - cargo build --release -p flystation-ui (демон PID 432 не пересобирался и не перезапускался).
+  - PE: ui=2 (GUI), cli=3, daemon=3 — как задумано.
+  - Start-Process flystation-ui.exe (как из Explorer) → процесс жив 6 с, 0 новых conhost
+    (консольного окна нет), демон PID 432 не задет; UI закрыт.
+  - cargo test --workspace: 413 passed; clippy --workspace --all-targets -D warnings: 0;
+    cargo fmt --check: 0.
+Ограничение: сессии XInput/Switch Pro на Windows по-прежнему не реализованы (демон читает
+  только Flydigi V1 HID) — это отдельный этап W7, план предложен владельцу.
+Статус: исправлено и проверено вживую.

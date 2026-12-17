@@ -48,9 +48,14 @@
 cargo build --workspace --release
 # ViGEmClient.dll → target\release\ (см. выше)
 target\release\flystationd.exe        # демон (консоль; лог в %LOCALAPPDATA%\flystation\logs)
-target\release\flystation-ui.exe      # GUI; сам запустит демон, если тот не отвечает
+target\release\flystation-ui.exe      # GUI без консольного окна; сам запустит демон, если тот не отвечает
 target\release\flystation-cli.exe buttons   # живой тестер кнопок (W1, демон остановлен)
 ```
+
+UI собран как GUI-подсистема Windows (`windows_subsystem = "windows"`): при запуске из
+ярлыка/Explorer/автозапуска консольное окно не появляется. Демон, запущенный из UI, тоже
+без окна (`CREATE_NO_WINDOW`); вручную из терминала демон остаётся консольным (Ctrl+C,
+лог в stderr). Smoke-скрипт проверяет PE-подсистему бинарников (UI=2 GUI, CLI=3 console).
 
 Монитор ввода в UI (вкладки «Обзор»/тестер) работает через IPC при запущенном демоне;
 `flystation-cli.exe dump --decoded` — сырой разбор репортов, `buttons` — интерактивная
@@ -120,6 +125,8 @@ ViGEmBus/HidHide ставятся только если соответствую
 - W6: инсталлятор Inno Setup + portable ZIP собраны и проверены локально (тихая установка
   /VERYSILENT → файлы в %ProgramFiles%\FlyStation, uninstall чисто); CI job windows-package
   публикует артефакты. Драйверы ViGEmBus/HidHide ставятся только при отсутствии службы.
+- UI без консольного окна: `windows_subsystem = "windows"` для flystation-ui; проверено
+  вживую (запуск как из Explorer → 0 новых conhost, демон не задет). PE-проверка в smoke.
 - Исправлено по итогам: порядок `target_add`/`register_notification` в ViGEm (INVALID_TARGET),
   DLL без экспортов (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin-guard), путь логов на Windows
   (`%LOCALAPPDATA%` вместо CWD), опечатка `xbox360`→`xinput` в docs/smoke.
