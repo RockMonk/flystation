@@ -130,8 +130,9 @@ is identical — profiles are portable between OSes.
 - W7a: XInput session verified live (Vader 4 Pro, XInput mode via dongle): slot 0 read at
   ~413–425 Hz (p50=7 µs), A/B/X/Y/GUIDE/digital-LT/sticks/triggers end-to-end, the virtual
   pad mirrors input (A: 0x1000 in both slots), IPC rumble and game FF via the virtual pad
-  accepted. Bug found and fixed: ViGEm get_user_index ≠ XInput slot → session restart
-  loop; replaced with a probe report.
+  confirmed by the owner (two vibrations). XInput↔DInput mode switching: 3 transitions in
+  ~620 ms each, V1→XInput priority honored. Bug found and fixed: ViGEm get_user_index ≠
+  XInput slot → session restart loop; replaced with a probe report.
 - Fixed as a result: `target_add`/`register_notification` order in ViGEm (INVALID_TARGET),
   the no-export DLL (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin guard), the Windows log path
   (`%LOCALAPPDATA%` instead of the CWD), and the `xbox360`→`xinput` typo in docs/smoke.
