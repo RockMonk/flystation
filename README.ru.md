@@ -3,14 +3,14 @@
 [![CI](https://github.com/RockMonk/flystation/actions/workflows/ci.yml/badge.svg)](https://github.com/RockMonk/flystation/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-Нативная альтернатива **Flydigi Space Station + reWASD** для **Linux** на **Rust**:
-ремаппер и конфигуратор геймпадов Flydigi. UI — **iced**, архитектура расширяема
-на другие устройства и спроектирована под будущий порт на Windows.
+Нативная альтернатива **Flydigi Space Station + reWASD** для **Linux и Windows** на
+**Rust**: ремаппер и конфигуратор геймпадов Flydigi. UI — **iced**, архитектура
+расширяема на другие устройства.
 
 **[English version](./README.md)**
 
 > ## ⚠️ Ранняя альфа — v0.1.1-alpha
-> Это **ранняя альфа-версия**. Ядро покрыто **439 автоматическими тестами**
+> Это **ранняя альфа-версия**. Ядро покрыто **400+ автоматическими тестами**
 > (unit, property-based, фаззинг, интеграционные на mock-IPC) и работает на реальном
 > железе, но на железе проверены только часть путей устройств (честная таблица
 > статусов ниже). Возможны шероховатости. Запись конфигурации устройства всегда
@@ -69,6 +69,7 @@
 | **Vader 4 Pro в XInput-режиме** (донгл `045e:028e`, evdev/xpad) | Подключение, кнопки/стики, Xbox-раскладка, разделение профилей, вибрация |
 | **Vader 4 Pro в режиме Switch Pro по Bluetooth** (`057e:2009`) | Кнопки, крестовина, стики, HD-вибрация, IMU gyro→мышь (карта осей подтверждена), двойного ввода нет |
 | **Flydigi Vader 2 / Vader 2 Pro** (`04b4:2412`, DeviceType 20/21/22/23) | Определение модели по ответу `0xEC`, упакованный 12-битный gyro, **запись подсветки** (steady-цвета и выключение, проверено на железе); запись основного конфига разрешена (путь записи проверен LED-патчем); **вибрация** — сила и длительность регулируются, непрерывная (проверено на железе 2026-12-15: моторы V1 авто-останавливаются, демон освежает команду `0x0F` каждые 50 мс, пока вибрация активна) |
+| **Flydigi Vader 4 Pro на Windows 11** (донгл 2.4G и USB, DInput) | Windows-порт W0–W6 проверен на железе (2026-12-17): discovery/info, виртуальный пад Xbox 360 (ViGEmBus), сквозной ремап, Key/MouseButton, gyro→мышь, GUIDE-бит, слоты профилей, 4-канальная вибрация + игровой FF, скрытие физического пада (HidHide), hotplug WM_DEVICECHANGE (~120 мс), инсталлятор |
 
 ### 🧪 Experimental — реализовано, но НЕ проверено на железе
 
@@ -83,10 +84,11 @@
 ### ❌ Ещё не реализовано
 
 - Per-app автопрофили и tray-иконка (фаза 6b).
-- Порт на Windows (фаза 9) — PAL-слой заглушка с явными ошибками; workspace
-  собирается на Windows, но демон там автономно не работает.
+- Windows: сессии ввода XInput / Switch Pro / Sony — только Linux; на Windows читается
+  семейство Flydigi V1. Запись конфига/LED на Windows отключена до проверки на железе.
+  Подпись кода (альфа-бинарники не подписаны → предупреждение SmartScreen).
 - Виртуальный DS4-выход; тачпад/lightbar/батарея/адаптивные триггеры Sony.
-- PKGBUILD/AUR (текущий формат распространения — AppImage).
+- PKGBUILD/AUR (на Linux — AppImage, на Windows — инсталлятор Inno Setup + portable ZIP).
 
 ## Скачать и запустить (AppImage, ранняя альфа)
 
@@ -120,6 +122,35 @@ sudo udevadm control --reload && sudo udevadm trigger
 системе (клавиатура/мышь при этом работают). После установки environment.d
 нужен перелогин. Подробности — [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md).
 
+## Скачать и запустить (Windows 11 x64, ранняя альфа)
+
+`FlyStation-Setup-x64.exe` (инсталлятор) или `FlyStation-windows-x64.zip` (portable) —
+в [Releases](https://github.com/RockMonk/flystation/releases).
+
+- **Инсталлятор** (Inno Setup): ставит в `%ProgramFiles%\FlyStation`, ярлык в Пуске,
+  опциональный автозапуск, uninstall. Содержит `ViGEmClient.dll` и ставит драйвер
+  **ViGEmBus** (нужен для виртуального пада) и **HidHide** (опционально, скрытие
+  физического пада) только если соответствующая служба отсутствует.
+- **Portable ZIP**: `flystationd.exe` / `flystation-ui.exe` / `flystation-cli.exe` +
+  `ViGEmClient.dll` + профили + README. `ViGEmClient.dll` положить рядом с `flystationd.exe`.
+
+Требования: Windows 11 x64; пад Flydigi в **режиме DInput** (донгл 2.4G `04b4:2412`
+или USB). Виртуальный пад Xbox 360 требует драйвер **ViGEmBus**; скрытие физического
+пада от игр — **HidHide**. GUI сам запускает демон.
+
+```powershell
+flystation-ui.exe                 # GUI (запускает демон)
+flystation-cli.exe info           # информация об устройстве
+flystation-cli.exe status         # статус демона
+```
+
+Сборка пакетов из исходников: `packaging\windows\package.ps1` (portable ZIP) и
+`packaging\windows\build-installer.ps1` (инсталлятор Inno Setup; нужен Inno Setup 6).
+Подробности установки/запуска/чеклист: [`docs/WINDOWS.md`](./docs/WINDOWS.md).
+
+> Windows-бинарники **не подписаны** (ранняя альфа) — возможен SmartScreen.
+> Запись конфига/LED на Windows отключена до проверки на железе.
+
 ## Сборка из исходников
 
 Linux-зависимости: `libudev`, `libxkbcommon`, `wayland`, `pkg-config`
@@ -128,7 +159,7 @@ Toolchain запинен в `rust-toolchain.toml` (1.98.1).
 
 ```bash
 cargo build --workspace
-cargo test --workspace            # 439 тестов
+cargo test --workspace            # 400+ тестов
 cargo clippy --workspace --all-targets -- -D warnings
 
 cargo run -p flystationd          # демон
@@ -150,9 +181,9 @@ Cargo workspace; ядро без ОС-зависимостей, всё ОС-сп
 | `flydigi-proto` | протоколы V1/Switch/XInput/Sony, discovery (hidapi), `DeviceState` |
 | `input-engine` | чистый детерминированный движок маппинга (тестируемые часы, горячий путь без аллокаций) |
 | `vdev` | модели виртуальных устройств / коды клавиш |
-| `platform` | PAL: Linux (evdev/uinput/uhid/udev) / заглушка Windows (фаза 9) |
-| `flystationd` | демон + логирование (tracing); автономно только на Linux |
-| `flystation-ipc` | IPC-протокол демона (Unix-сокет, NDJSON; лимиты, peercred, дедлайны) |
+| `platform` | PAL: Linux (evdev/uinput/uhid/udev) / Windows (hidapi, ViGEmBus, SendInput, HidHide, WM_DEVICECHANGE) |
+| `flystationd` | демон + логирование (tracing); Linux и Windows |
+| `flystation-ipc` | IPC-протокол демона (Unix-сокет / named pipe Windows, NDJSON; лимиты, peercred/SID, дедлайны) |
 | `flystation-cli` | CLI (clap) |
 | `flystation-ui` | GUI (iced), capability-driven, адаптер `DeviceBackend` с mock |
 
@@ -167,11 +198,27 @@ CI: GitHub Actions, матрица **ubuntu + windows** (fmt/clippy/test) плю
 - [`docs/PROFILES.md`](./docs/PROFILES.md) — справочник TOML-профилей
 - [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md) — двойной ввод, native, права
 - [`docs/DEVICE_SUPPORT_RESEARCH.md`](./docs/DEVICE_SUPPORT_RESEARCH.md) — исследование протоколов
-- [`docs/WINDOWS.md`](./docs/WINDOWS.md) — Windows-порт (W0–W2): установка, запуск, чеклист живой проверки
+- [`docs/WINDOWS.md`](./docs/WINDOWS.md) — Windows-порт (W0–W6): установка, запуск, чеклист живой проверки
 - [`docs/NEXT_STEPS.md`](./docs/NEXT_STEPS.md) — план развития и оценка Windows-порта
 - [`RESEARCH.md`](./RESEARCH.md), [`PLAN.md`](./PLAN.md) — исходное исследование и roadmap
 - [`FIXES.txt`](./FIXES.txt) — журнал всех исправлений
 - [`AUDIT-2026-12-13.md`](./AUDIT-2026-12-13.md) — последний полный аудит
+
+## Сторонние компоненты
+
+Windows-порт FlyStation использует эти открытые проекты:
+
+| Компонент | Версия / пин | Лицензия | Назначение |
+|---|---|---|---|
+| [ViGEmBus](https://github.com/nefarius/ViGEmBus) | 1.22.0 | BSD-3-Clause | Драйвер виртуального пада Xbox 360 (ядро) |
+| [ViGEmClient](https://github.com/nefarius/ViGEmClient) | master `b66d02d` | MIT | Клиентская DLL (собирается из исходников, кладётся рядом с демоном) |
+| [HidHide](https://github.com/nefarius/HidHide) | 1.5.230 | MIT | Скрытие физического пада от игр в виртуальных режимах |
+| [Inno Setup](https://jrsoftware.org/isinfo.php) | 6 | лицензия jrsoftware | Компилятор Windows-инсталлятора |
+| [iced](https://github.com/iced-rs/iced) / [wgpu](https://github.com/gfx-rs/wgpu) | — | MIT / Apache-2.0 | GUI-тулкит + GPU-рендеринг |
+
+Проект ViGEm архивирован/EOL (сентябрь 2023), но драйверы работают на Windows 11.
+Инсталляторы драйверов распространяются без изменений с официальных релизов; их лицензии
+прилагаются. Сам FlyStation — MIT.
 
 ## Лицензия
 

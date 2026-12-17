@@ -2346,3 +2346,17 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
   кода — позже. CI-прогон windows-package подтвердится после push.
 Статус: W6 готов локально; W0–W6 закрыты. Порт Windows завершён (остаётся подпись кода и
   подтверждение CI-артефактов).
+
+2026-12-17 — README (EN+RU) обновлён под Windows-порт; подготовка Windows-релиза
+Файлы:
+  - README.md, README.ru.md, packaging/RELEASE_NOTES_v0.1.1-alpha-windows.md (новый)
+Изменение:
+  - README: Linux+Windows (вместо «будущий порт»), 400+ тестов, строка Vader 4 Pro на
+    Windows 11 (W0–W6 проверено), секция «Download & run (Windows)» (инсталлятор/portable,
+    требования ViGEmBus/HidHide), убран «Windows stub» из «не реализовано», обновлены
+    архитектура (platform/flystationd/ipc) и ссылка WINDOWS W0–W6, добавлен раздел
+    «Сторонние компоненты» (ViGEmBus/ViGEmClient/HidHide/Inno Setup/iced/wgpu + лицензии).
+  - RELEASE_NOTES_v0.1.1-alpha-windows.md: двуязычное (EN+RU) описание Windows-релиза
+    v0.1.1-alpha (состав W0–W6, загрузка, требования, сторонние компоненты).
+Проверка: cargo fmt --check / clippy -D warnings чисто (Rust не менялся).
+Статус: Windows-релиз v0.1.1-alpha публикуется через GitHub API (ассеты Setup.exe + ZIP).

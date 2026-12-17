@@ -3,14 +3,14 @@
 [![CI](https://github.com/RockMonk/flystation/actions/workflows/ci.yml/badge.svg)](https://github.com/RockMonk/flystation/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-A native **Linux** gamepad remapper and device-configuration tool for **Flydigi**
+A native gamepad remapper and device-configuration tool for **Flydigi**
 controllers — an open alternative to **Flydigi Space Station + reWASD**.
-Written in **Rust**, GUI on **iced**, designed with a future Windows port in mind.
+Written in **Rust**, GUI on **iced**, running on **Linux and Windows**.
 
 **[Русская версия / Russian version](./README.ru.md)**
 
 > ## ⚠️ Early alpha — v0.1.1-alpha
-> This is an **early alpha** release. The core is covered by **439 automated tests**
+> This is an **early alpha** release. The core is covered by **400+ automated tests**
 > (unit, property-based, fuzzing, mock-IPC integration) and runs on real hardware,
 > but only some device paths have been hardware-verified (see the honest status
 > table below). Expect rough edges. Device-config writes always follow a
@@ -65,6 +65,7 @@ talk to the daemon over a Unix-socket JSON IPC.
 | **Vader 4 Pro in XInput mode** (dongle `045e:028e`, evdev/xpad) | Connection, buttons/sticks, Xbox layout, profile separation, rumble |
 | **Vader 4 Pro in Switch Pro mode over Bluetooth** (`057e:2009`) | Buttons, D-pad, sticks, HD rumble, IMU gyro→mouse (axis mapping confirmed), no double input |
 | **Flydigi Vader 2 / Vader 2 Pro** (`04b4:2412`, DeviceType 20/21/22/23) | Model detection via `0xEC` info response, packed 12-bit gyro parsing, **LED writes** (steady colors + off, hardware-verified); full config writes enabled (the write path is hardware-verified by the LED patch); **rumble** — strength + duration adjustable and sustained (hardware-verified 2026-12-15: V1 motors auto-stop, so the daemon refreshes the `0x0F` command every 50 ms while active) |
+| **Flydigi Vader 4 Pro on Windows 11** (2.4G dongle & USB, DInput) | Windows port W0–W6 hardware-verified (2026-12-17): discovery/info, virtual Xbox 360 pad (ViGEmBus), end-to-end remap, Key/MouseButton, gyro→mouse, GUIDE bit, profile slots, 4-channel rumble + game FF, HidHide physical-pad hiding, WM_DEVICECHANGE hotplug (~120 ms reconnect), installer |
 
 ### 🧪 Experimental — implemented, NOT hardware-verified
 
@@ -79,10 +80,11 @@ talk to the daemon over a Unix-socket JSON IPC.
 ### ❌ Not implemented yet
 
 - Per-app auto-profiles and tray icon (phase 6b).
-- Windows port (phase 9) — the PAL layer is a stub with explicit errors; the
-  workspace builds on Windows but the daemon does not run there.
+- Windows: XInput / Switch Pro / Sony *input* sessions are Linux-only; on Windows the
+  Flydigi V1 family is read. Config/LED writes on Windows stay disabled until verified.
+  Code signing (the alpha binaries are unsigned → SmartScreen warning).
 - Virtual DS4 output; Sony touchpad/lightbar/battery/adaptive triggers.
-- PKGBUILD/AUR package (AppImage is the current distribution format).
+- PKGBUILD/AUR package (AppImage on Linux, Inno Setup installer + portable ZIP on Windows).
 
 ## Download & run (AppImage, early alpha)
 
@@ -118,6 +120,35 @@ Without the udev rule the physical pad stays visible to games in virtual modes
 to the system (keyboard/mouse still work). Re-login after installing environment.d.
 Details and troubleshooting: [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md).
 
+## Download & run (Windows 11 x64, early alpha)
+
+Grab `FlyStation-Setup-x64.exe` (installer) or `FlyStation-windows-x64.zip` (portable)
+from [Releases](https://github.com/RockMonk/flystation/releases).
+
+- **Installer** (Inno Setup): installs to `%ProgramFiles%\FlyStation`, Start-menu shortcut,
+  optional autostart, uninstaller. It bundles `ViGEmClient.dll` and installs the
+  **ViGEmBus** driver (required for the virtual pad) and **HidHide** (optional, physical-pad
+  hiding) only when the matching service is absent.
+- **Portable ZIP**: `flystationd.exe` / `flystation-ui.exe` / `flystation-cli.exe` +
+  `ViGEmClient.dll` + profiles + README. Put `ViGEmClient.dll` next to `flystationd.exe`.
+
+Requirements: Windows 11 x64; the Flydigi pad in **DInput mode** (2.4G dongle `04b4:2412`
+or USB). The virtual Xbox 360 pad needs the **ViGEmBus** driver; hiding the physical pad
+from games needs **HidHide**. The GUI auto-starts the daemon.
+
+```powershell
+flystation-ui.exe                 # GUI (launches the daemon)
+flystation-cli.exe info           # device info
+flystation-cli.exe status         # daemon status
+```
+
+Build the packages from source: `packaging\windows\package.ps1` (portable ZIP) and
+`packaging\windows\build-installer.ps1` (Inno Setup installer; needs Inno Setup 6).
+Full setup/run/live-test details: [`docs/WINDOWS.en.md`](./docs/WINDOWS.en.md).
+
+> The Windows binaries are **unsigned** (early alpha) — Windows SmartScreen may warn.
+> Config/LED writes are disabled on Windows until hardware-verified.
+
 ## Build from source
 
 Linux build deps: `libudev`, `libxkbcommon`, `wayland`, `pkg-config`
@@ -126,7 +157,7 @@ Rust toolchain is pinned in `rust-toolchain.toml` (1.98.1).
 
 ```bash
 cargo build --workspace
-cargo test --workspace            # 439 tests
+cargo test --workspace            # 400+ tests
 cargo clippy --workspace --all-targets -- -D warnings
 
 cargo run -p flystationd          # daemon
@@ -148,9 +179,9 @@ a PAL (`platform`). Full description: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTU
 | `flydigi-proto` | V1/Switch/XInput/Sony protocols, discovery (hidapi), `DeviceState` |
 | `input-engine` | pure deterministic mapping engine (injectable clock, zero-alloc hot path) |
 | `vdev` | virtual device models / key codes |
-| `platform` | PAL: Linux (evdev/uinput/uhid/udev) / Windows stub (phase 9) |
-| `flystationd` | daemon + tracing logging; standalone on Linux only |
-| `flystation-ipc` | daemon IPC protocol (Unix socket, NDJSON; limits, peercred, deadlines) |
+| `platform` | PAL: Linux (evdev/uinput/uhid/udev) / Windows (hidapi, ViGEmBus, SendInput, HidHide, WM_DEVICECHANGE) |
+| `flystationd` | daemon + tracing logging; Linux and Windows |
+| `flystation-ipc` | daemon IPC protocol (Unix socket / Windows named pipe, NDJSON; limits, peercred/SID, deadlines) |
 | `flystation-cli` | CLI (clap) |
 | `flystation-ui` | GUI (iced), capability-driven, `DeviceBackend` adapter with mock |
 
@@ -172,13 +203,29 @@ originals); the README itself is English-first with a [Russian version](./README
 - [`docs/UI_CONCEPT.en.md`](./docs/UI_CONCEPT.en.md), [`docs/UI_REDESIGN_MAP.en.md`](./docs/UI_REDESIGN_MAP.en.md) — GUI design
 - [`docs/RUMBLE_PATTERNS_PLAN.en.md`](./docs/RUMBLE_PATTERNS_PLAN.en.md) — rumble patterns design
 - [`docs/NEXT_STEPS.en.md`](./docs/NEXT_STEPS.en.md) — next steps & Windows port feasibility
-- [`docs/WINDOWS.en.md`](./docs/WINDOWS.en.md) — Windows port (W0–W2): setup, run, live-test checklist
+- [`docs/WINDOWS.en.md`](./docs/WINDOWS.en.md) — Windows port (W0–W6): setup, run, live-test checklist
 - [`RESEARCH.en.md`](./RESEARCH.en.md), [`PLAN.en.md`](./PLAN.en.md) — research & roadmap
 - [`AUDIT-2026-12-10.en.md`](./AUDIT-2026-12-10.en.md), [`AUDIT-2026-12-13.en.md`](./AUDIT-2026-12-13.en.md) — full audits
 - [`FIXES.txt`](./FIXES.txt) — changelog of every fix (Russian)
 
 Russian originals: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md),
 [`docs/PROFILES.md`](./docs/PROFILES.md), [`PLAN.md`](./PLAN.md), etc.
+
+## Third-party components
+
+FlyStation builds on these open-source projects (Windows port):
+
+| Component | Version / pin | License | Role |
+|---|---|---|---|
+| [ViGEmBus](https://github.com/nefarius/ViGEmBus) | 1.22.0 | BSD-3-Clause | Virtual Xbox 360 pad driver (kernel) |
+| [ViGEmClient](https://github.com/nefarius/ViGEmClient) | master `b66d02d` | MIT | User-mode client DLL (built from source, shipped next to the daemon) |
+| [HidHide](https://github.com/nefarius/HidHide) | 1.5.230 | MIT | Hides the physical pad from games in virtual modes |
+| [Inno Setup](https://jrsoftware.org/isinfo.php) | 6 | jrsoftware license | Windows installer compiler |
+| [iced](https://github.com/iced-rs/iced) / [wgpu](https://github.com/gfx-rs/wgpu) | — | MIT / Apache-2.0 | GUI toolkit + GPU rendering |
+
+The ViGEm project is archived/EOL (Sept 2023) but the drivers work on Windows 11.
+Driver installers are redistributed unmodified from the official releases; their licenses
+ship alongside. FlyStation itself is MIT.
 
 ## License
 
