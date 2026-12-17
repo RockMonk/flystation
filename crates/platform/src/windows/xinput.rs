@@ -13,6 +13,13 @@
 //! Limitation: HidHide hides HID devices only — an XInput pad cannot be hidden
 //! from games, so in xinput→xinput mode the game sees both the physical and
 //! the virtual pad (documented in docs/WINDOWS.md).
+//!
+//! ViGEm note (live W7a): `vigem_target_x360_get_user_index` returns the
+//! bus-INTERNAL target index (0 for the first target), NOT the XInput slot
+//! xusb22 assigned — with a physical pad in slot 0 the virtual pad lands in
+//! slot 1 while get_user_index still says 0. The daemon therefore identifies
+//! its own virtual pad by a stick-only probe report (see windows_session),
+//! never by get_user_index.
 
 use crate::xusb::{xusb_to_state, XusbReport};
 use crate::{PlatformError, RumbleCommand};
@@ -178,6 +185,20 @@ pub fn find_slot(exclude: Option<u32>) -> Option<u32> {
         }
     }
     None
+}
+
+/// Raw report of a slot (None when nothing is connected there). Used by the
+/// daemon's virtual-pad probe: find which slot mirrors a report we just sent.
+pub fn peek_report(slot: u32) -> Option<XusbReport> {
+    let api = load_api().ok()?;
+    let mut st: XInputState = unsafe { std::mem::zeroed() };
+    // SAFETY: plain out-parameter struct per the XInput ABI.
+    let rc = unsafe { (api.get_state)(slot, &mut st) };
+    if rc == ERROR_SUCCESS {
+        Some(st.gamepad)
+    } else {
+        None
+    }
 }
 
 /// One physical XInput pad in a fixed slot.
