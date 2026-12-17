@@ -2217,3 +2217,36 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
     -D warnings чисто; cargo fmt --check чисто; release UI собран.
 Статус: W3 (вибрация/FF) проверен на Windows 11 + Vader 4 Pro. Осталось: слоты, GUIDE-бит,
   W4 HidHide, W5 WM_DEVICECHANGE, W6 инсталлятор.
+
+2026-12-17 — Windows W4: интеграция HidHide (скрытие физического пада), код готов
+Файлы:
+  - crates/platform/src/windows/hidhide.rs (новый), crates/platform/src/windows.rs,
+    crates/platform/Cargo.toml (features Win32_Security/Storage_FileSystem/System_IO)
+  - crates/flystationd/src/windows_session.rs (HidHideManager + интеграция в цикл)
+  - docs/WINDOWS.md, docs/WINDOWS.en.md, docs/NEXT_STEPS.md, docs/NEXT_STEPS.en.md
+Изменение:
+  - Новый модуль platform::windows::hidhide: raw DeviceIoControl к control-устройству
+    \\.\HidHide по MIT-контракту nefarius/HidHide (тип 32769, функции 2048..2057,
+    METHOD_BUFFERED/FILE_READ_DATA). GET/SET whitelist (REG_MULTI_SZ полных NT image names),
+    blacklist (device instance paths), active/inverse (BOOLEAN), session-blacklist
+    (ADD/CLR — записи автоматически удаляются при выходе процесса). Чистые хелперы:
+    encode/decode_multi_string, instance_path_from_hid_path (\\?\HID#...#{guid} → HID\...),
+    full_image_name_from_path (QueryDosDeviceW: E:\... → \Device\HarddiskVolumeX\...).
+    Без драйвера open() → Io(Unsupported), без паники.
+  - HidHideManager в windows_session: в виртуальных режимах (xinput/switch-pro) скрывает
+    все Flydigi HID-интерфейсы через session-blacklist, добавляет демон и CLI в whitelist
+    (чтобы сессия и прямой buttons/rumble продолжали работать), выключает inverse и включает
+    active (сохраняя прежние значения). В native — очищает session-blacklist и восстанавливает
+    active/inverse. Drop тоже очищает/восстанавливает. Без драйвера — предупреждение один раз,
+    сессия работает. Вызов sync после sync_output_pad в горячем цикле (без IOCTL при неизменном режиме).
+Проверка:
+  - cargo test --workspace — 411 passed (+5 platform hidhide: IOCTL-коды, multi-string roundtrip,
+    instance path, join image name, open без драйвера; +2 flystationd: native не скрывает,
+    whitelist содержит current_exe). clippy --workspace --all-targets -D warnings чисто;
+    cargo fmt --check чисто; cargo check --workspace --release чисто.
+  - Живая проверка W4 НЕ выполнена: драйвер HidHide на тестовом ПК не установлен. Демон не
+    перезапускался (работает PID 10176). Для проверки: установить HidHide, пересобрать release
+    и перезапустить демон (с разрешения владельца), применить xinput → физический пад исчезает
+    из joy.cpl/игр; native → снова виден; остановка демона → пад автоматически возвращается.
+Статус: W4 код готов, ждёт установки HidHide и живой проверки. Дальше — W5 (WM_DEVICECHANGE),
+  W6 (инсталлятор).

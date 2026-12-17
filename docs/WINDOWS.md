@@ -37,6 +37,10 @@
    DLL положить **рядом с `flystationd.exe`** (или в PATH). Лицензия MIT — файл лицензии прилагается.
 4. **Пад Flydigi в режиме DInput** (донгл 2.4G `04b4:2412` или USB) — путь V1-протокола,
    проверенный на железе в Linux. В режиме XInput пад и так работает нативно.
+5. **Драйвер HidHide** (W4, опционально) — подписанный инсталлятор из
+   [официального релиза](https://github.com/nefarius/HidHide/releases) (Nefarius Software Solutions).
+   Нужен для скрытия физического пада от игр в виртуальных режимах. Без него демон работает,
+   но предупреждает о возможном двойном вводе.
 
 ## Сборка и запуск
 
@@ -70,6 +74,9 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
       и реагирует; Key-действия печатают, MouseButton кликают, gyro→mouse двигает курсор.
 - [x] Вибро: «Отклик вибрации» в UI и паттерн из библиотеки трясут пад; игровой FF доходит до пада.
 - [ ] Горячая замена профиля и слоты работают; переподключение пада восстанавливает сессию.
+- [ ] W4: с установленным HidHide в режиме `xinput` физический пад исчезает из `joy.cpl`/игр
+      (виден только виртуальный Xbox-пад), в `native` — снова виден; после остановки демона
+      физический пад автоматически возвращается.
 
 ### Результаты живой проверки (2026-12-17, Windows 11 x64, Vader 4 Pro донгл)
 
@@ -84,15 +91,20 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
 - W3: все 4 канала вибрации раздельны (L/R рукоятки, LT/RT триггеры); игровой FF через
   `XInputSetState` доходит до пада и авто-останавливается; превью паттерна (IPC/UI) работает.
   Исправлен краш UI при создании окна (present mode Mailbox → AutoVsync).
+- W4: интеграция HidHide реализована (session-blacklist + whitelist демона/CLI, восстановление
+  active/inverse при native/выходе); 411 тестов, clippy/fmt чисто. Живая проверка ждёт установки
+  драйвера HidHide на тестовом ПК.
 - Исправлено по итогам: порядок `target_add`/`register_notification` в ViGEm (INVALID_TARGET),
   DLL без экспортов (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin-guard), путь логов на Windows
   (`%LOCALAPPDATA%` вместо CWD), опечатка `xbox360`→`xinput` в docs/smoke.
 
-## Известные ограничения W1–W2
+## Известные ограничения W1–W4
 
-- **HidHide ещё нет (W4)**: в виртуальных режимах игры могут видеть И физический DInput-пад,
-  И виртуальный Xbox-пад (двойной ввод). Для тестов: родной режим (`native`) или игнорировать
-  лишнее устройство в игре. Скрытие физического пада появится в W4.
+- **HidHide интегрирован (W4), но нужен драйвер**: скрытие физического пада в виртуальных
+  режимах работает только с установленным HidHide (см. требования). Без драйвера демон
+  предупреждает и продолжает работать — игры могут видеть И физический DInput-пад, И
+  виртуальный Xbox-пад (двойной ввод). Скрытие использует session-blacklist: при выходе
+  демона (в т.ч. краше) пад автоматически снова виден.
 - **Запись конфига/LED на Windows отключена** до проверки на железе (гейт в IPC отклоняет любые
   операции с конфигом, включая чтение блобов). Модель безопасности та же, что для непроверенных
   моделей на Linux.
@@ -111,7 +123,7 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
 | hidraw-чтение vendor-интерфейса | hidapi `windows-native` (hid.dll, чистый Rust) |
 | uinput Xbox 360 пад | ViGEmBus через ViGEmClient.dll (runtime LoadLibrary, libloading) |
 | evdev клавиатура/мышь | SendInput (таблица evdev→VK: `platform::win_keymap`) |
-| udev-отвязка (скрытие пада) | HidHide — W4, пока нет |
+| udev-отвязка (скрытие пада) | HidHide (W4), нужен установленный драйвер |
 | udev hotplug | polling — WM_DEVICECHANGE в W5 |
 | Unix-socket IPC | named pipe (`flystation_ipc::pipe`) |
 | systemd user service | автозапуск демоном из UI; служба/инсталлятор — W6 |

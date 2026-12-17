@@ -37,6 +37,10 @@ Also done in this cycle:
    Put the DLL **next to `flystationd.exe`** (or in PATH). MIT license — the license file ships alongside.
 4. **The Flydigi pad in DInput mode** (2.4G dongle `04b4:2412` or USB) — the V1 protocol path
    verified on hardware in Linux. In XInput mode the pad works natively anyway.
+5. **HidHide driver** (W4, optional) — the signed installer from the
+   [official release](https://github.com/nefarius/HidHide/releases) (Nefarius Software Solutions).
+   Needed to hide the physical pad from games in virtual modes. Without it the daemon works
+   but warns about possible double input.
 
 ## Build and run
 
@@ -70,6 +74,9 @@ is identical — profiles are portable between OSes.
       pad and it responds; Key actions type, MouseButton clicks, gyro→mouse moves the cursor.
 - [x] Rumble: the UI "Rumble response" test and a library pattern vibrate the pad; game FF reaches it.
 - [ ] Profile hot-swap and slots work; pad reconnect restores the session.
+- [ ] W4: with HidHide installed, in `xinput` mode the physical pad disappears from `joy.cpl`/games
+      (only the virtual Xbox pad is visible), in `native` it is visible again; after the daemon
+      stops the physical pad returns automatically.
 
 ### Live verification results (2026-12-17, Windows 11 x64, Vader 4 Pro dongle)
 
@@ -84,15 +91,20 @@ is identical — profiles are portable between OSes.
 - W3: all 4 rumble channels are independent (L/R grips, LT/RT triggers); game FF via
   `XInputSetState` reaches the pad and auto-stops; pattern preview (IPC/UI) works.
   Fixed a UI crash on window creation (present mode Mailbox → AutoVsync).
+- W4: HidHide integration implemented (session blacklist + daemon/CLI whitelist, active/inverse
+  restored on native/exit); 411 tests, clippy/fmt clean. Live verification awaits the HidHide
+  driver install on the test PC.
 - Fixed as a result: `target_add`/`register_notification` order in ViGEm (INVALID_TARGET),
   the no-export DLL (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin guard), the Windows log path
   (`%LOCALAPPDATA%` instead of the CWD), and the `xbox360`→`xinput` typo in docs/smoke.
 
-## Known W1–W2 limitations
+## Known W1–W4 limitations
 
-- **No HidHide yet (W4)**: in virtual modes games may see BOTH the physical DInput pad AND the
-  virtual Xbox pad (double input). For tests: native mode (`native`) or ignore the extra device
-  in the game. Physical-pad hiding arrives at W4.
+- **HidHide integrated (W4), but the driver is required**: hiding the physical pad in virtual
+  modes only works with HidHide installed (see requirements). Without the driver the daemon
+  warns and keeps working — games may see BOTH the physical DInput pad AND the virtual Xbox
+  pad (double input). Hiding uses the session blacklist: when the daemon exits (even crashes)
+  the pad automatically becomes visible again.
 - **Config/LED writes are disabled on Windows** until verified on hardware (the IPC gate rejects
   every config operation, including blob reads). Same safety model as unverified models on Linux.
 - **The physical mouse is not read** (Raw Input not ported): mouse→stick is skipped.
@@ -110,7 +122,7 @@ is identical — profiles are portable between OSes.
 | hidraw read of the vendor interface | hidapi `windows-native` (hid.dll, pure Rust) |
 | uinput Xbox 360 pad | ViGEmBus via ViGEmClient.dll (runtime LoadLibrary, libloading) |
 | evdev keyboard/mouse | SendInput (evdev→VK table: `platform::win_keymap`) |
-| udev unbind (pad hiding) | HidHide — W4, not yet |
+| udev unbind (pad hiding) | HidHide (W4), requires the installed driver |
 | udev hotplug | polling — WM_DEVICECHANGE at W5 |
 | Unix-socket IPC | named pipe (`flystation_ipc::pipe`) |
 | systemd user service | daemon auto-launch from the UI; service/installer — W6 |
