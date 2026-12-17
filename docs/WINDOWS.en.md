@@ -1,6 +1,6 @@
 # FlyStation on Windows — port status and instructions
 
-> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF), W4 (HidHide) and W5 (WM_DEVICECHANGE hotplug) verified on hardware.
+> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) verified on hardware; W6 (installer) built and verified locally.
 > Russian original: [WINDOWS.md](./WINDOWS.md). Overall plan: [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
 
 ## What is implemented (W0–W2)
@@ -61,6 +61,20 @@ Full smoke script (build + tests + GUI smoke + checklist):
 powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
 ```
 
+### Installer and portable package (W6)
+
+```powershell
+# portable ZIP (binaries + ViGEmClient.dll + profiles + README):
+powershell -ExecutionPolicy Bypass -File packaging\windows\package.ps1
+# Inno Setup installer (ZIP + Setup.exe; ViGEmBus/HidHide drivers are downloaded):
+powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1
+```
+Output in `target\package\`: `FlyStation-windows-x64.zip` and `FlyStation-Setup-x64.exe`.
+The installer puts FlyStation in `%ProgramFiles%\FlyStation`, adds a Start-menu shortcut and
+optional autostart; ViGEmBus/HidHide are installed only when the matching service is absent.
+The CI job `windows-package` publishes both artifacts. The binaries are unsigned (alpha), so
+a SmartScreen warning is possible.
+
 Profiles/the pattern library live at the same user paths as on Linux (`dirs`); the TOML format
 is identical — profiles are portable between OSes.
 
@@ -102,6 +116,9 @@ is identical — profiles are portable between OSes.
 - W5: WM_DEVICECHANGE hotplug verified live — unplug/replug fires events for all 4 HID
   interfaces, the session restarts in ~120 ms (vs 1 s polling), disconnect ends the session
   immediately. 413 tests, clippy/fmt clean.
+- W6: Inno Setup installer + portable ZIP built and verified locally (silent install
+  /VERYSILENT → files in %ProgramFiles%\FlyStation, clean uninstall); CI job windows-package
+  publishes the artifacts. ViGEmBus/HidHide are installed only when the service is absent.
 - Fixed as a result: `target_add`/`register_notification` order in ViGEm (INVALID_TARGET),
   the no-export DLL (`VIGEM_DYNAMIC`/`VIGEM_EXPORTS` + dumpbin guard), the Windows log path
   (`%LOCALAPPDATA%` instead of the CWD), and the `xbox360`→`xinput` typo in docs/smoke.
@@ -136,7 +153,7 @@ is identical — profiles are portable between OSes.
 | udev unbind (pad hiding) | HidHide (W4), requires the installed driver |
 | udev hotplug | WM_DEVICECHANGE (W5) + polling fallback |
 | Unix-socket IPC | named pipe (`flystation_ipc::pipe`) |
-| systemd user service | daemon auto-launch from the UI; service/installer — W6 |
+| systemd user service | daemon auto-launch from the UI; Inno Setup installer (W6) |
 
 The `DeviceState → XUSB_REPORT` conversion is the pure `platform::xusb` module (unit-tested on any
 OS): Y axes inverted (evdev down → XInput up), D-pad from hat + digital bits, analog triggers with

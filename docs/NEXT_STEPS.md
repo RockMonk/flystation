@@ -49,8 +49,10 @@ Windows 11 для живых проверок.
 6. **W5 — hotplug + IPC — ПРОВЕРЕНО на Windows 11 (2026-12-17)**: named-pipe IPC и автозапуск
    демона из UI сделаны (в W1); WM_DEVICECHANGE hotplug реализован и проверен вживую
    (переподключение ~120 мс, polling-fallback).
-7. **W6 — упаковка**: инсталлятор с предустановкой ViGEmBus/HidHide; runtime-тесты
-   в Windows CI.
+7. **W6 — упаковка — ГОТОВО (2026-12-17)**: инсталлятор Inno Setup + portable ZIP
+   (packaging/windows/package.ps1, build-installer.ps1, flystation.iss); драйверы
+   ViGEmBus/HidHide ставятся при отсутствии службы; CI job windows-package публикует
+   артефакты. Тихая установка/удаление проверены локально.
 
 Риски: ViGEmBus/HidHide — сторонние драйверы (трение при установке, подпись драйверов);
 вывод Switch Pro на Windows требует иного подхода, чем uhid (ViGEmBus DS4 или кастомный

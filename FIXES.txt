@@ -2313,3 +2313,36 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
     -1 stub); clippy --workspace --all-targets -D warnings чисто; fmt чисто;
     cargo check --workspace --release чисто.
 Статус: W5 ПРОВЕРЕН на железе. Остался W6 (инсталлятор).
+
+2026-12-17 — Windows W6: инсталлятор Inno Setup + portable ZIP + CI-артефакты
+Файлы:
+  - packaging/windows/package.ps1 (новый), packaging/windows/build-installer.ps1 (новый),
+    packaging/windows/flystation.iss (новый)
+  - .github/workflows/ci.yml (job windows-package)
+  - docs/WINDOWS.md, docs/WINDOWS.en.md, docs/NEXT_STEPS.md, docs/NEXT_STEPS.en.md
+Изменение:
+  - package.ps1: release-сборка + portable staging (flystationd/UI/CLI.exe, ViGEmClient.dll,
+    лицензии, profiles, README, WINDOWS.md) → target\package\FlyStation-windows-x64.zip.
+    Флаг -SkipBuild для упаковки из готовых бинарников.
+  - build-installer.ps1: вызывает package.ps1, скачивает подписанные инсталляторы
+    ViGEmBus 1.22.0 / HidHide 1.5.230 с официальных релизов, компилирует flystation.iss
+    через ISCC → FlyStation-Setup-x64.exe.
+  - flystation.iss (Inno Setup 6): установка в %ProgramFiles%\FlyStation, ярлыки Пуск/рабочий
+    стол, опциональный автозапуск (HKLM Run), uninstall; ViGEmBus/HidHide запускаются только
+    при отсутствии службы (RegKeyExists HKLM\Services). RU/EN языки. Драйверы включаются
+    условно (#if FileExists), licenses обязательны.
+  - CI job windows-package (windows-latest): сборка ViGEmClient.dll (пин b66d02d + export-guard),
+    choco innosetup, build-installer.ps1, артефакты FlyStation-windows-x64-portable (ZIP) и
+    FlyStation-Setup-x64 (exe).
+Проверка (локально, Windows 11):
+  - package.ps1 -SkipBuild → ZIP 9 МБ, состав верный (бинарники+dll+лицензии+profiles+README).
+  - build-installer.ps1 -SkipBuild → Setup 16 МБ; ISCC compile successful (без предупреждений
+    после перевода автозапуска в HKLM).
+  - Тихая установка FlyStation-Setup-x64.exe /VERYSILENT → exit 0, файлы в
+    %ProgramFiles%\FlyStation, unins000.exe на месте; драйверы пропущены (службы уже есть).
+    Тихое удаление unins000.exe /VERYSILENT → exit 0, каталог удалён.
+  - cargo fmt --check / clippy --workspace --all-targets -D warnings чисто (Rust не менялся).
+Ограничение: бинарники FlyStation не подписаны (alpha) — SmartScreen-предупреждение; подпись
+  кода — позже. CI-прогон windows-package подтвердится после push.
+Статус: W6 готов локально; W0–W6 закрыты. Порт Windows завершён (остаётся подпись кода и
+  подтверждение CI-артефактов).
