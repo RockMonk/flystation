@@ -2250,3 +2250,29 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
     из joy.cpl/игр; native → снова виден; остановка демона → пад автоматически возвращается.
 Статус: W4 код готов, ждёт установки HidHide и живой проверки. Дальше — W5 (WM_DEVICECHANGE),
   W6 (инсталлятор).
+
+2026-12-17 — W4 фикс по итогам живой проверки: session-blacklist → persistent blacklist + backoff
+Файлы:
+  - crates/flystationd/src/windows_session.rs (HidHideManager)
+  - docs/WINDOWS.md, docs/WINDOWS.en.md, docs/NEXT_STEPS.md, docs/NEXT_STEPS.en.md
+Изменение:
+  - Установлен HidHide 1.5.230 (winget Nefarius.HidHide). Первая живая проверка выявила:
+    add_session_blacklist возвращает os error 87 (INVALID_PARAMETER) и спамит каждый кадр.
+    Причина: IOCTL session-blacklist (2056/2057) есть только в master HidHide, в релизе 1.5.230
+    их нет → драйвер отвечает STATUS_INVALID_PARAMETER. Менеджер переведён на persistent
+    blacklist (SET_BLACKLIST 2051, есть в 1.5.230): сохраняет прежние blacklist/active/inverse,
+    добавляет Flydigi instance paths, восстанавливает при native/Drop.
+  - Crash-safety: при первом sync очищает остатки Flydigi из persistent blacklist (после
+    force-kill предыдущего запуска пад снова виден). Ограничение: force-kill (TerminateProcess)
+    не вызывает Drop — пад остаётся скрытым до следующего запуска демона (документировано).
+  - Backoff ошибок (5с×2^n, до 60с) вместо повтора каждый кадр; warn только на первой ошибке.
+    Добавлен тест is_flydigi_instance_path.
+Проверка (живая, Windows 11, HidHide 1.5.230, Vader 4 Pro донгл):
+  - xinput: демон читает пад (1000 Гц, whitelist), не-whitelisted процесс (PowerShell CreateFileW)
+    получает ACCESS_DENIED (os error 5) на физическом HID-устройстве — пад скрыт; лог
+    «физический пад скрыт от игр, interfaces=4».
+  - native: тот же probe → OPEN OK (виден); лог «физический пад снова виден».
+  - Возврат в xinput: снова ACCESS_DENIED. Горячая замена профиля переключает скрытие корректно.
+  - cargo test --workspace — 412 passed (+1 is_flydigi_instance_path); clippy -D warnings чисто;
+    fmt чисто; cargo check --workspace --release чисто.
+Статус: W4 ПРОВЕРЕН на железе. Дальше — W5 (WM_DEVICECHANGE), W6 (инсталлятор).
