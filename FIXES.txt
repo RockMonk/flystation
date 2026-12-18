@@ -2576,3 +2576,36 @@ A3 (P2-6+P2-4, 7ced389): ViGEmClient.dll — абсолютный путь ря�
   Windows-тесты (pipe/vigem) исполнит CI windows-latest.
 Статус: этап A завершён; далее этап B (B1–B5). Живой стресс Drop на Win11 —
   за владельцем (чеклист в финале).
+
+2026-12-18 — Этап B аудита: функциональные P2 (коммиты 72f0e64, f7d1216, e952367)
+Файлы: flystation-ipc (lib.rs, pipe.rs), flystationd (ipc.rs, main.rs,
+  windows_session.rs, hid_visibility.rs), flystation-cli (main.rs),
+  flystation-ui (main.rs, pages/settings.rs), docs/WINDOWS.md.
+B1 (P2-1, 72f0e64): flystation_ipc::daemon_endpoint_present() — Unix: файл
+  сокета; Windows: pipe_exists через WaitNamedPipeW(name,0) ≠ ERROR_FILE_NOT_FOUND.
+  CLI daemon_socket_present() обёртка → гард второго HID-владельца снова работает
+  на Windows (три места: try_ipc_rumble, query_device_info, daemon_get_blob).
+  Тесты: pipe_exists_detects_listener (bind/drop), wiring-регресс.
+B3+B4 (P2-3+P2-8, f7d1216): HidHideManager::sync(output, pad_present) — скрытие
+  только при живом виртуальном паде (профиль switch-pro с Linux на Windows или
+  отказ ViGEmBus больше не прячет физический пад в никуда); Linux-аналог
+  HidVisibility::sync тоже гейтится pad_present (отказ /dev/uhid). Обычное
+  поведение не изменено. Hotplug: Disconnected завершает сессию только при
+  совпадении пути устройства с путём сессии (eq_ignore_ascii_case); отключение
+  второго пада семьи больше не рвёт сессию; stall-timeout — fallback.
+  Тесты: driverless HidHide, Linux want_bound, чистая функция фильтра.
+B2+B5 (P2-2+P2-7, e952367): device_op_gate_error ДО packed-gyro ветки в
+  SetLedSteady/SetLedStreamlined (Windows-гейт больше не обходится для Vader 2;
+  на Linux отключённое устройство тоже блокируется); IpcServer::with_listener
+  для dispatch-тестов на временном endpoint (bind() удаляет реальный сокет —
+  опасно при живом демоне). Request::Shutdown → флаг остановки (флаг создаётся
+  до bind в обоих демонах); CLI stop (Shutdown + ожидание выхода); UI-кнопка
+  «Остановить демон» на Windows (stub stop шлёт Shutdown по IPC, start —
+  daemon_launch); systemd-кнопки только Linux; доки WINDOWS.md (graceful
+  shutdown + остатки при force-kill). Тесты: dispatch-гейт (оба ОС),
+  shutdown_request_sets_the_flag, JSON-roundtrip Shutdown.
+Проверка: fmt чисто; clippy -D warnings чисто на ОБОИХ таргетах; cargo test
+  --workspace — 465 passed / 0 failed (+4 Linux-теста; Windows-тесты B1/B3/B4
+  исполнит CI). Логи /tmp/opencode/fixB-*.log.
+Статус: этап B завершён; далее этап C (C1–C4). Живой чеклист владельца —
+  в финале (остановка из UI/CLI, два пада, скрытие без виртуального пада).
