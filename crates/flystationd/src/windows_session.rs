@@ -501,7 +501,9 @@ pub fn run_daemon() -> anyhow::Result<()> {
         } else if let Some(slot) = platform::windows::xinput::find_slot(None) {
             // W7a: XInput mode — the pad is an XUSB device, hidapi cannot see
             // it. No session is running here, so our own virtual pad is gone
-            // and cannot be picked up by the scan.
+            // and cannot be picked up by the scan. A FOREIGN virtual pad
+            // (Steam Input/DS4Windows) still can be — documented limitation,
+            // see find_slot docs and docs/WINDOWS.md (audit P3-12).
             if let Err(e) = run_xinput_session(slot, &shutdown, &shared_state, &hotplug) {
                 tracing::warn!(error = %e, "сессия XInput завершена, переподключение...");
             }

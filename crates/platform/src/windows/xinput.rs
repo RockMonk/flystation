@@ -179,6 +179,12 @@ pub fn is_disconnected(e: &PlatformError) -> bool {
 /// First connected XInput gamepad slot, skipping `exclude` (the daemon's own
 /// virtual ViGEm pad is an XInput device too — reading it would loop our own
 /// output back into the engine). None when no XInput pad is present.
+///
+/// Limitation (audit 2026-12-18, P3-12): the scan cannot tell a physical pad
+/// from a FOREIGN virtual one (Steam Input, DS4Windows, …) — with no Flydigi
+/// pad present the session may open on someone else's virtual gamepad. Only
+/// our own virtual pad is excludable (between sessions it does not exist).
+/// Documented in docs/WINDOWS.md (W7a).
 pub fn find_slot(exclude: Option<u32>) -> Option<u32> {
     let api = load_api().ok()?;
     for slot in 0..XUSER_MAX_COUNT {
@@ -248,6 +254,12 @@ impl XInputPad {
     /// Latest state; `Ok(None)` = no new packet since the previous read
     /// (the controller is idle). `Err` with `ErrorKind::NotConnected` = the
     /// pad was unplugged / switched mode / powered off.
+    ///
+    /// Limitation (audit 2026-12-18, P3-12): the packet number does not
+    /// change while the controller is idle, so a "hung but connected"
+    /// device is indistinguishable from an idle one — there is no stall
+    /// timeout here (unlike the HID sessions). Disconnect is detected only
+    /// via the NotConnected error. Documented in docs/WINDOWS.md (W7a).
     pub fn read(&mut self) -> Result<Option<DeviceState>, PlatformError> {
         let mut st: XInputState = unsafe { std::mem::zeroed() };
         // SAFETY: plain out-parameter struct per the XInput ABI.

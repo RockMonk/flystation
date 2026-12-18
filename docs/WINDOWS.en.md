@@ -12,9 +12,10 @@
 | W2 | Virtual Xbox 360 pad via **ViGEmBus**, keyboard/mouse via **SendInput** behind the PAL traits; remapping, layers, combos, gyro→mouse | verified on Windows 11 (2026-12-17) |
 
 Also done in this cycle:
-- **Named-pipe IPC** (`\\.\pipe\flystation-<user>`): NDJSON, one request — one response,
+- **Named-pipe IPC** (`\\.\pipe\flystation-<user SID>`): NDJSON, one request — one response,
   timeouts and caps as on Linux. Security mirrors the Linux model: the pipe DACL grants access
-  to the current user only + a fail-closed client process token SID check (the SO_PEERCRED analogue).
+  to the current user only + a fail-closed client process token SID check (the SO_PEERCRED
+  analogue); the client also verifies the server's SID (guards against pipe-name squatting).
 - **SingleInstance** on Windows via `LockFileEx` (the OS releases the lock when the process dies —
   a crashed daemon does not leave a stale lock file).
 - **The UI launches the daemon itself** on Windows (detached: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`).
@@ -37,7 +38,7 @@ Also done in this cycle:
    Put the DLL **next to `flystationd.exe`** (or in PATH). MIT license — the license file ships alongside.
 4. **The Flydigi pad in DInput mode** (2.4G dongle `04b4:2412` or USB) — the V1 protocol path
    verified on hardware in Linux. XInput mode is also read by the daemon (W7a, via the
-   XInput API); Switch Pro mode is W7b (in progress).
+   XInput API); Switch Pro mode is W7b (hardware-verified 2026-12-18, Bluetooth).
 5. **HidHide driver** (W4, optional) — the signed installer from the
    [official release](https://github.com/nefarius/HidHide/releases) (Nefarius Software Solutions).
    Needed to hide the physical pad from games in virtual modes. Without it the daemon works
@@ -62,6 +63,15 @@ The UI input monitor works over IPC with the daemon running;
 `flystation-cli.exe dump --decoded` decodes raw reports, `buttons` is the interactive
 button check (direct hidapi access, so the daemon must be stopped).
 
+### Stopping the daemon (graceful shutdown)
+
+A daemon launched from the UI has no console — Ctrl+C is not available. The proper stop:
+the "Stop daemon" button in the UI settings or `flystation-cli.exe stop`. Both send the IPC
+`Shutdown` request (same-user only — the pipe/DACL gate): the daemon ends the session,
+restores HidHide visibility, removes the virtual pads and stops the motors. After a
+force-kill (Task Manager) Drop does not run — HidHide leftovers are cleaned on the next
+daemon start.
+
 Full smoke script (build + tests + GUI smoke + checklist):
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1
@@ -78,11 +88,25 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1
 Output in `target\package\`: `FlyStation-windows-x64.zip` and `FlyStation-Setup-x64.exe`.
 The installer puts FlyStation in `%ProgramFiles%\FlyStation`, adds a Start-menu shortcut and
 optional autostart; ViGEmBus/HidHide are installed only when the matching service is absent.
+The drivers are downloaded from the official releases and SHA256-verified (pinned hashes in
+build-installer.ps1); the installer version comes from the workspace Cargo.toml.
 The CI job `windows-package` publishes both artifacts. The binaries are unsigned (alpha), so
 a SmartScreen warning is possible.
 
-Profiles/the pattern library live at the same user paths as on Linux (`dirs`); the TOML format
-is identical — profiles are portable between OSes.
+Before an upgrade and on uninstall the installer stops FlyStation first: it kills the UI
+(which would otherwise relaunch the daemon), then stops the daemon gracefully via
+`flystation-cli.exe stop` (IPC Shutdown) — the daemon restores HidHide visibility and removes
+the virtual pads before the files go away. Force-kill is only a fallback.
+⚠️ If the daemon had been force-killed earlier (crash/Task Manager), HidHide leftovers remain
+until the next daemon start; after uninstall they are cleared by uninstalling the HidHide
+driver itself (or reinstalling FlyStation and stopping it gracefully). User profiles/patterns
+in `%APPDATA%\flystation` are kept on uninstall.
+
+`profiles\` in the package are **samples**: the daemon reads profiles from
+`%APPDATA%\flystation\profiles` (a README.txt in the package explains this). Copy the ones
+you want there — the daemon picks them up immediately. Profiles/the pattern library live at
+the same user paths as on Linux (`dirs`); the TOML format is identical — profiles are portable
+between OSes.
 
 ## Live verification checklist (owner)
 
@@ -162,6 +186,14 @@ The daemon reads it through the XInput API (`platform::windows::xinput`):
   (2 motors, trigger channels fold into the main ones), game FF from the virtual pad.
 - Disconnect is detected via `ERROR_DEVICE_NOT_CONNECTED` (1167) / `ERROR_BAD_ARGUMENTS`
   (160 for a non-existent slot) — the session ends immediately, no 3 s stall timeout.
+- ⚠️ There is no stall detection for a "hung but connected" device: the XInput packet
+  number does not change while the controller is idle, so a hang is indistinguishable
+  from idling. The session ends only on `ERROR_DEVICE_NOT_CONNECTED` (HID sessions
+  have a stall timeout).
+- ⚠️ `find_slot(None)` takes the first connected GAMEPAD slot: with no physical Flydigi
+  present but a foreign virtual pad in the system (Steam Input/DS4Windows), the session
+  may open on it. The daemon's own virtual pad is excluded (it does not exist between
+  sessions); foreign ones are not.
 - Session priority: Flydigi V1 (DInput) → XInput. No device info/config (XInput carries
   none), no HidHide (XInput is not HID), no host-polling decimation.
 
@@ -198,6 +230,13 @@ same as Linux):
 - **Config/LED writes are disabled on Windows** until verified on hardware (the IPC gate rejects
   every config operation, including blob reads). Same safety model as unverified models on Linux.
 - **The physical mouse is not read** (Raw Input not ported): mouse→stick is skipped.
+- **SendInput and UIPI**: keyboard/mouse injection into windows of elevated processes
+  (run as administrator) is silently blocked by Windows unless FlyStation runs with the
+  same privileges. Every injection is tagged with `FLYSTATION_INPUT_TAG` (`0x464C5953`,
+  "FLYS") in dwExtraInfo — for future Raw Input filtering of our own input.
+- **XInput: no stall detection** (a "hung but connected" pad is indistinguishable from
+  idle — the packet number does not change); `find_slot` may pick a foreign virtual pad
+  (Steam Input/DS4Windows). Details in the W7a section.
 - **Sony sessions are Linux-only.** XInput (W7a) and Switch Pro (W7b) are hardware-verified.
   On Windows the Flydigi V1 family (Vader 4 Pro, Vader 2/2 Pro and compatibles via
   dongle/USB), XInput pads and Switch Pro controllers (incl. Bluetooth) are read.
