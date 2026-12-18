@@ -2609,3 +2609,58 @@ B2+B5 (P2-2+P2-7, e952367): device_op_gate_error ДО packed-gyro ветки в
   исполнит CI). Логи /tmp/opencode/fixB-*.log.
 Статус: этап B завершён; далее этап C (C1–C4). Живой чеклист владельца —
   в финале (остановка из UI/CLI, два пада, скрытие без виртуального пада).
+
+2026-12-18 — Этап C аудита: P3 робастность/рефакторинг/доки (коммиты 165f1c6, 7e580a4, 2b85365, 64e47a1)
+Файлы: flystation-ipc (pipe.rs, lib.rs), flystationd (ipc.rs, windows_session.rs),
+  platform/windows (hotplug.rs, sendinput.rs, xinput.rs), flystation-ui (tasks.rs,
+  settings.rs, Cargo.toml), packaging/windows (build-installer.ps1, flystation.iss,
+  package.ps1, smoke-test.ps1), docs (NEXT_STEPS.md/.en.md, WINDOWS.md/.en.md),
+  .github/workflows/ci.yml.
+C1 (P3-1/3/4/5/6/11/15, 165f1c6): pipe wait_overlapped — WAIT_FAILED теперь
+  cancel+wait (стековый OVERLAPPED не остаётся in-flight; ошибка снимается до
+  cancel); явный ResetEvent перед каждым read/write; hotplug — UnregisterClassW
+  при выходе потока (второй WindowsHotplug в процессе работает) + tracing::warn
+  вместо тихих отказов регистрации/окна (тест: два монитора последовательно);
+  probe виртуального слота XInput — backoff 100 мс→1 с, 10 попыток и warn
+  (стики больше не «дрожат» каждый кадр); V1-метрики на read_start.elapsed()
+  (единая семантика с Switch/XInput); SendInput wheel_data() — saturating_mul
+  (тест) + тег FLYSTATION_INPUT_TAG=0x464C5953 («FLYS») в dwExtraInfo, UIPI
+  описан в доках модуля; убран избыточный !got_any. P3-2 (leak handle) закрыт
+  ещё в A2.
+C2 (P3-7, 7e580a4): тройная копия frame-конвейера Windows-сессий (V1/Switch/
+  XInput, ~90 строк × 3) сведена в один process_frame() + FrameState в
+  windows_session.rs; модульный LIVE_INTERVAL. Linux V1-цикл сознательно НЕ
+  тронут (он кормит физическую мышь между record и process) — поведение Linux
+  сохранено по построению. Тест process_frame_publishes_records_and_mutes.
+C3 (P3-8/9/14, 2b85365): read_line_capped — одна публичная функция в
+  flystation-ipc вместо двух копий (Ok(None) на чистом EOF; клиент мапит None
+  в UnexpectedEof, сервер — в закрытое соединение; семантика и тексты ошибок
+  сохранены); ui-settings.toml перенесён в dirs::config_dir()/flystation
+  (%APPDATA% на Windows, ~/.config на Linux — путь не изменился) с одноразовым
+  чтением старого home/.config как миграционным fallback (тест layout-хелперов);
+  15 Response-конструкторов сведены к ..Self::ok() (регресс-тест: каждый
+  конструктор ставит только свои поля).
+C4 (P2-10+P3-12/13, 64e47a1): installer — SHA256 драйверов против пин-хешей
+  официальных релизов (пересчёт при несовпадении, abort после скачивания);
+  версия из [workspace.package] Cargo.toml; остановка UI+демона перед upgrade
+  (PrepareToInstall) и uninstall (CurUninstallStepChanged): сначала UI (иначе
+  перезапустит демон), затем штатный Shutdown через CLI (HidHide/пады
+  восстанавливаются до удаления файлов), taskkill — fallback; остатки HidHide
+  после force-kill+uninstall задокументированы; profiles\ в пакете — образцы
+  (README.txt + доки: демон читает %APPDATA%\flystation\profiles); package.ps1
+  получил UTF-8 BOM (кириллица в PS 5.1). Доки: XInput stall-детекта нет
+  (packet number не меняется в idle) и find_slot может взять чужой виртуальный
+  пад (Steam/DS4Windows) — в docs/WINDOWS.md/.en.md и код-комментариях;
+  NEXT_STEPS intro/порядок актуализированы (W0–W7b проверены, аудит закрыт);
+  WINDOWS.md: W7b «в работе»→проверено, pipe-имя из SID, EN-секция graceful
+  shutdown, UIPI-ограничение; smoke-test.ps1 «no HidHide yet»→актуальный W4/W7;
+  RU-комментарии ci.yml→EN.
+Проверка: fmt чисто; clippy -D warnings чисто на ОБОИХ таргетах; cargo test
+  --workspace — 467 passed / 0 failed (+2 теста C3; Windows-тесты C1/C2
+  исполнит CI windows-latest). Логи /tmp/opencode/fixC1-*.log, fixC2-*.log,
+  fixC3-*.log, fixC4-*.log.
+Статус: этап C завершён, аудит 2026-12-18 закрыт полностью (A+B+C). За владельцем:
+  живой чеклист Win11 (стресс смены профиля xinput↔native под игровым FF — Drop;
+  скрытие/возврат с двумя падами; скрытие без виртуального пада; остановка из
+  UI/CLI; upgrade/uninstall с запущенным демоном; повтор smoke-test.ps1) и
+  живой регресс Linux Vader 4 Pro; пересборка Windows-релизных ассетов.
