@@ -423,9 +423,29 @@ pub(crate) fn home_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
+/// UI settings file: `dirs::config_dir()/flystation/ui-settings.toml` — the
+/// same base as profiles/patterns (%APPDATA%\flystation on Windows,
+/// ~/.config/flystation on Linux). Audit 2026-12-18, P3-9: it used to be
+/// hardcoded to home/.config, which on Windows diverged from the %APPDATA%
+/// location the daemon uses for profiles.
 pub(crate) fn app_settings_path() -> std::path::PathBuf {
-    home_dir()
-        .join(".config")
+    app_settings_path_from(&dirs::config_dir().unwrap_or_else(home_dir))
+}
+
+/// Pure layout helper (testable without the environment).
+fn app_settings_path_from(config_base: &std::path::Path) -> std::path::PathBuf {
+    config_base.join("flystation").join("ui-settings.toml")
+}
+
+/// The pre-P3-9 location (home/.config/flystation). Read once as a migration
+/// fallback when the new file does not exist yet, so existing Windows users
+/// keep their settings; the next save writes the new location.
+fn legacy_app_settings_path() -> std::path::PathBuf {
+    legacy_app_settings_path_from(&home_dir())
+}
+
+fn legacy_app_settings_path_from(home: &std::path::Path) -> std::path::PathBuf {
+    home.join(".config")
         .join("flystation")
         .join("ui-settings.toml")
 }
@@ -433,7 +453,10 @@ pub(crate) fn app_settings_path() -> std::path::PathBuf {
 pub(crate) fn load_app_settings_task() -> Task<Message> {
     Task::perform(
         async move {
-            match std::fs::read_to_string(app_settings_path()) {
+            // New location first, then the legacy file (migration fallback).
+            let content = std::fs::read_to_string(app_settings_path())
+                .or_else(|_| std::fs::read_to_string(legacy_app_settings_path()));
+            match content {
                 Ok(s) => AppSettings::from_toml(&s),
                 Err(_) => AppSettings::default(),
             }
@@ -508,4 +531,32 @@ pub(crate) fn load_log_task() -> Task<Message> {
         },
         Message::LogLoaded,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn app_settings_path_uses_config_dir_with_legacy_layout() {
+        // Audit 2026-12-18, P3-9: the new file lives under config_dir
+        // (alongside profiles), the legacy one under home/.config. On Linux
+        // config_dir == home/.config so they coincide (no migration needed);
+        // on Windows they differ (%APPDATA% vs %USERPROFILE%\.config).
+        assert_eq!(
+            app_settings_path_from(Path::new("/cfg")),
+            Path::new("/cfg/flystation/ui-settings.toml")
+        );
+        assert_eq!(
+            legacy_app_settings_path_from(Path::new("/home/u")),
+            Path::new("/home/u/.config/flystation/ui-settings.toml")
+        );
+        // Same base name, different roots — the migration fallback reads the
+        // legacy root only when the new file is absent.
+        assert_eq!(
+            app_settings_path_from(Path::new("/home/u/.config")),
+            legacy_app_settings_path_from(Path::new("/home/u"))
+        );
+    }
 }

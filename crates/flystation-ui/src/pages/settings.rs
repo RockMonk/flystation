@@ -1,6 +1,8 @@
 //! "Settings" page (stage 6.6): FlyStation application settings
 //! and a diagnostics block. Settings are stored in
-//! ~/.config/flystation/ui-settings.toml; file reading/writing is done
+//! config_dir/flystation/ui-settings.toml (~/.config on Linux, %APPDATA% on
+//! Windows — alongside profiles; audit 2026-12-18 P3-9, with a one-time read
+//! fallback from the old home/.config location); file reading/writing is done
 //! by app.rs inside a Task, the page is only view and messages.
 
 use crate::i18n::Lang;

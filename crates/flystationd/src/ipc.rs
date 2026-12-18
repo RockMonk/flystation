@@ -3,9 +3,11 @@
 //! Daemon state (connection, metrics, device info, pending rumble)
 //! is kept in SharedState and updated from the session loop.
 
-use flystation_ipc::{DaemonStatus, DeviceInfo, InputEvent, MotionSettings, Request, Response};
+use flystation_ipc::{
+    read_line_capped, DaemonStatus, DeviceInfo, InputEvent, MotionSettings, Request, Response,
+};
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -120,63 +122,6 @@ fn events_since(s: &SharedState, since_seq: u64) -> Vec<InputEvent> {
         .filter(|e| e.seq > since_seq)
         .cloned()
         .collect()
-}
-
-/// read_line with a size cap and an overall deadline: a line longer than cap
-/// or a message taking longer than deadline is an error, not unbounded buffer
-/// growth / connection holding (slow-loris, audit 2026-12-10).
-fn read_line_capped<R: BufRead>(
-    reader: &mut R,
-    cap: usize,
-    deadline: Instant,
-) -> std::io::Result<Option<String>> {
-    let mut out: Vec<u8> = Vec::new();
-    loop {
-        if Instant::now() >= deadline {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "IPC: общий дедлайн чтения запроса истёк",
-            ));
-        }
-        let buf = reader.fill_buf()?;
-        if buf.is_empty() {
-            if out.is_empty() {
-                return Ok(None);
-            }
-            return String::from_utf8(out).map(Some).map_err(|_| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "IPC-запрос не является валидным UTF-8",
-                )
-            });
-        }
-        if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
-            if out.len() + pos > cap {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "IPC-запрос слишком длинный",
-                ));
-            }
-            out.extend_from_slice(&buf[..pos]);
-            reader.consume(pos + 1);
-            break;
-        }
-        if out.len() + buf.len() > cap {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "IPC-запрос слишком длинный",
-            ));
-        }
-        out.extend_from_slice(buf);
-        let n = buf.len();
-        reader.consume(n);
-    }
-    String::from_utf8(out).map(Some).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "IPC-запрос не является валидным UTF-8",
-        )
-    })
 }
 
 #[derive(Debug, Clone)]

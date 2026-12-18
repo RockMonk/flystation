@@ -424,221 +424,79 @@ pub struct Response {
 impl Response {
     pub fn status(status: DaemonStatus) -> Self {
         Self {
-            ok: true,
-            error: None,
             status: Some(status),
-            device_info: None,
-            profiles: None,
-            profile_summaries: None,
-            profile_name: None,
-            motion_settings: None,
-            profile_toml: None,
-            live_state: None,
-            led_summary: None,
-            device_summary: None,
-            input_events: None,
-            device_blob: None,
-            rumble_patterns: None,
+            ..Self::ok()
         }
     }
 
     pub fn device_info(info: DeviceInfo) -> Self {
         Self {
-            ok: true,
-            error: None,
-            status: None,
             device_info: Some(info),
-            profiles: None,
-            profile_summaries: None,
-            profile_name: None,
-            motion_settings: None,
-            profile_toml: None,
-            live_state: None,
-            led_summary: None,
-            device_summary: None,
-            input_events: None,
-            device_blob: None,
-            rumble_patterns: None,
+            ..Self::ok()
         }
     }
 
     pub fn profile_summaries(summaries: Vec<ProfileSummary>) -> Self {
         Self {
-            ok: true,
-            error: None,
-            status: None,
-            device_info: None,
-            profiles: None,
             profile_summaries: Some(summaries),
-            profile_name: None,
-            motion_settings: None,
-            profile_toml: None,
-            live_state: None,
-            led_summary: None,
-            device_summary: None,
-            input_events: None,
-            device_blob: None,
-            rumble_patterns: None,
+            ..Self::ok()
         }
     }
 
     pub fn profiles(profiles: Vec<String>) -> Self {
         Self {
-            ok: true,
-            error: None,
-            status: None,
-            device_info: None,
             profiles: Some(profiles),
-            profile_summaries: None,
-            profile_name: None,
-            motion_settings: None,
-            profile_toml: None,
-            live_state: None,
-            led_summary: None,
-            device_summary: None,
-            input_events: None,
-            device_blob: None,
-            rumble_patterns: None,
+            ..Self::ok()
         }
     }
 
     pub fn rumble_patterns(patterns: Vec<RumblePattern>) -> Self {
         Self {
-            ok: true,
-            error: None,
-            status: None,
-            device_info: None,
-            profiles: None,
-            profile_summaries: None,
-            profile_name: None,
-            motion_settings: None,
-            profile_toml: None,
-            live_state: None,
-            led_summary: None,
-            device_summary: None,
-            input_events: None,
-            device_blob: None,
             rumble_patterns: Some(patterns),
+            ..Self::ok()
         }
     }
 
     pub fn profile_name(name: String) -> Self {
         Self {
-            ok: true,
-            error: None,
-            status: None,
-            device_info: None,
-            profiles: None,
-            profile_summaries: None,
             profile_name: Some(name),
-            motion_settings: None,
-            profile_toml: None,
-            live_state: None,
-            led_summary: None,
-            device_summary: None,
-            input_events: None,
-            device_blob: None,
-            rumble_patterns: None,
+            ..Self::ok()
         }
     }
 
     pub fn motion_settings(settings: MotionSettings) -> Self {
         Self {
-            ok: true,
-            error: None,
-            status: None,
-            device_info: None,
-            profiles: None,
-            profile_summaries: None,
-            profile_name: None,
             motion_settings: Some(settings),
-            profile_toml: None,
-            live_state: None,
-            led_summary: None,
-            device_summary: None,
-            input_events: None,
-            device_blob: None,
-            rumble_patterns: None,
+            ..Self::ok()
         }
     }
 
     pub fn profile(name: String, toml: String) -> Self {
         Self {
-            ok: true,
-            error: None,
-            status: None,
-            device_info: None,
-            profiles: None,
-            profile_summaries: None,
             profile_name: Some(name),
-            motion_settings: None,
             profile_toml: Some(toml),
-            live_state: None,
-            led_summary: None,
-            device_summary: None,
-            input_events: None,
-            device_blob: None,
-            rumble_patterns: None,
+            ..Self::ok()
         }
     }
 
     pub fn live_state(state: LiveState) -> Self {
         Self {
-            ok: true,
-            error: None,
-            status: None,
-            device_info: None,
-            profiles: None,
-            profile_summaries: None,
-            profile_name: None,
-            motion_settings: None,
-            profile_toml: None,
             live_state: Some(state),
-            led_summary: None,
-            device_summary: None,
-            input_events: None,
-            device_blob: None,
-            rumble_patterns: None,
+            ..Self::ok()
         }
     }
 
     pub fn led_summary(summary: String) -> Self {
         Self {
-            ok: true,
-            error: None,
-            status: None,
-            device_info: None,
-            profiles: None,
-            profile_summaries: None,
-            profile_name: None,
-            motion_settings: None,
-            profile_toml: None,
-            live_state: None,
             led_summary: Some(summary),
-            device_summary: None,
-            input_events: None,
-            device_blob: None,
-            rumble_patterns: None,
+            ..Self::ok()
         }
     }
 
     pub fn device_summary(summary: String) -> Self {
         Self {
-            ok: true,
-            error: None,
-            status: None,
-            device_info: None,
-            profiles: None,
-            profile_summaries: None,
-            profile_name: None,
-            motion_settings: None,
-            profile_toml: None,
-            live_state: None,
-            led_summary: None,
             device_summary: Some(summary),
-            input_events: None,
-            device_blob: None,
-            rumble_patterns: None,
+            ..Self::ok()
         }
     }
 
@@ -656,6 +514,8 @@ impl Response {
         }
     }
 
+    /// The all-empty ok response: the base every constructor spreads from
+    /// (audit 2026-12-18, P3-14 — was 15 copies of the 16 fields).
     pub fn ok() -> Self {
         Self {
             ok: true,
@@ -680,19 +540,7 @@ impl Response {
         Self {
             ok: false,
             error: Some(message.into()),
-            status: None,
-            device_info: None,
-            profiles: None,
-            profile_summaries: None,
-            profile_name: None,
-            motion_settings: None,
-            profile_toml: None,
-            live_state: None,
-            led_summary: None,
-            device_summary: None,
-            input_events: None,
-            device_blob: None,
-            rumble_patterns: None,
+            ..Self::ok()
         }
     }
 }
@@ -843,30 +691,45 @@ pub fn request(request: &Request, timeout: Duration) -> io::Result<Response> {
 
 /// Read a single NDJSON line with a size cap and an overall deadline
 /// (audit 2026-12-10): a stream without a newline does not grow the buffer
-/// indefinitely, and `timeout` is the budget for the whole message, not each chunk.
+/// indefinitely, and `deadline` is the budget for the whole message, not each
+/// chunk. Shared by the IPC client (this crate) and the daemon server
+/// (flystationd ipc.rs) — audit 2026-12-18, P3-8 deduplicated the two copies.
+///
+/// Returns `Ok(None)` on a clean EOF before any byte (the peer closed without
+/// sending), `Ok(Some(line))` for a complete line — or a partial line if EOF
+/// arrives mid-message. The client turns `None` into UnexpectedEof; the server
+/// treats it as a closed connection.
 #[cfg(any(unix, windows))]
-fn read_line_capped<R: BufRead>(
+pub fn read_line_capped<R: BufRead>(
     reader: &mut R,
     cap: usize,
     deadline: Instant,
-) -> io::Result<String> {
+) -> io::Result<Option<String>> {
     let mut out: Vec<u8> = Vec::new();
     loop {
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "IPC: общий дедлайн чтения ответа истёк",
+                "IPC: общий дедлайн чтения сообщения истёк",
             ));
         }
         let buf = reader.fill_buf()?;
         if buf.is_empty() {
-            break;
+            if out.is_empty() {
+                return Ok(None);
+            }
+            return String::from_utf8(out).map(Some).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "IPC-сообщение не является валидным UTF-8",
+                )
+            });
         }
         if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
             if out.len() + pos > cap {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "IPC-ответ слишком длинный",
+                    "IPC-сообщение слишком длинное",
                 ));
             }
             out.extend_from_slice(&buf[..pos]);
@@ -876,23 +739,17 @@ fn read_line_capped<R: BufRead>(
         if out.len() + buf.len() > cap {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "IPC-ответ слишком длинный",
+                "IPC-сообщение слишком длинное",
             ));
         }
         out.extend_from_slice(buf);
         let n = buf.len();
         reader.consume(n);
     }
-    if out.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "демон закрыл IPC-соединение без ответа",
-        ));
-    }
-    String::from_utf8(out).map_err(|_| {
+    String::from_utf8(out).map(Some).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "IPC-ответ не является валидным UTF-8",
+            "IPC-сообщение не является валидным UTF-8",
         )
     })
 }
@@ -921,7 +778,13 @@ pub fn request_at(path: &Path, request: &Request, timeout: Duration) -> io::Resu
     } else {
         timeout
     };
-    let line = read_line_capped(&mut reader, MAX_RESPONSE_BYTES, Instant::now() + budget)?;
+    let line = read_line_capped(&mut reader, MAX_RESPONSE_BYTES, Instant::now() + budget)?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "демон закрыл IPC-соединение без ответа",
+            )
+        })?;
     decode_response(&line).map_err(io::Error::other)
 }
 
@@ -958,7 +821,13 @@ pub fn request_at(path: &Path, request: &Request, timeout: Duration) -> io::Resu
     } else {
         timeout
     };
-    let line = read_line_capped(&mut reader, MAX_RESPONSE_BYTES, Instant::now() + budget)?;
+    let line = read_line_capped(&mut reader, MAX_RESPONSE_BYTES, Instant::now() + budget)?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "демон закрыл IPC-соединение без ответа",
+            )
+        })?;
     decode_response(&line).map_err(io::Error::other)
 }
 
@@ -1104,6 +973,42 @@ mod tests {
         assert_eq!(decode_response(&line).unwrap(), response);
     }
 
+    #[test]
+    fn response_constructors_spread_from_ok() {
+        // Audit 2026-12-18, P3-14: every constructor sets only its own
+        // field(s) on top of the all-empty ok base (was 15 full copies).
+        let base = Response::ok();
+        assert!(base.ok && base.error.is_none());
+        for r in [
+            Response::profile_name("p".into()),
+            Response::profiles(vec!["a".into()]),
+            Response::led_summary("s".into()),
+            Response::device_summary("s".into()),
+            Response::profile("p".into(), "t".into()),
+            Response::device_blob(vec![1]),
+            Response::input_events(vec![]),
+            Response::rumble_patterns(vec![]),
+            Response::profile_summaries(vec![]),
+        ] {
+            assert!(r.ok, "конструктор отвечает ok");
+            assert!(r.error.is_none());
+            assert!(
+                r.status.is_none()
+                    && r.device_info.is_none()
+                    && r.motion_settings.is_none()
+                    && r.live_state.is_none()
+            );
+        }
+        // error overrides ok and sets the message; the rest stays empty.
+        let e = Response::error("boom");
+        assert!(!e.ok && e.error.as_deref() == Some("boom"));
+        assert!(e.status.is_none() && e.device_blob.is_none());
+        // profile sets both name and toml.
+        let p = Response::profile("n".into(), "t".into());
+        assert_eq!(p.profile_name.as_deref(), Some("n"));
+        assert_eq!(p.profile_toml.as_deref(), Some("t"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn response_read_is_capped_and_deadline_bounded() {
@@ -1120,9 +1025,17 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         // A normal line is read in full up to the newline.
         let mut reader: Box<dyn BufRead> = Box::new(Cursor::new(b"{\"ok\":true}\n".to_vec()));
-        let line =
-            read_line_capped(&mut reader, 1024, Instant::now() + Duration::from_secs(5)).unwrap();
+        let line = read_line_capped(&mut reader, 1024, Instant::now() + Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
         assert_eq!(line, "{\"ok\":true}");
+        // A clean EOF before any byte is None (the client maps it to UnexpectedEof).
+        let mut reader: Box<dyn BufRead> = Box::new(Cursor::new(Vec::new()));
+        assert!(
+            read_line_capped(&mut reader, 1024, Instant::now() + Duration::from_secs(5))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
