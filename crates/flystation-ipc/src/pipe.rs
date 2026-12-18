@@ -531,6 +531,20 @@ impl PipeListener {
     }
 }
 
+/// Whether a pipe with this name exists. WaitNamedPipeW with a zero
+/// timeout never blocks: ERROR_FILE_NOT_FOUND means nobody serves the
+/// name; any other outcome (an instance is free, or all are busy) means
+/// the endpoint exists. Used by daemon_endpoint_present (audit P2-1).
+pub fn pipe_exists(name: &str) -> bool {
+    // SAFETY: name is NUL-terminated; the zero timeout cannot block.
+    unsafe {
+        if WaitNamedPipeW(wide(name).as_ptr(), 0) != 0 {
+            return true;
+        }
+        GetLastError() != ERROR_FILE_NOT_FOUND
+    }
+}
+
 fn create_instance(wname: &[u16], sddl: &str) -> io::Result<HANDLE> {
     let (sa, sd) = security_attributes(sddl)?;
     // SAFETY: sa/sd are valid for the call; the pipe copies the descriptor.
@@ -720,6 +734,21 @@ mod tests {
         let name = test_pipe_name("missing");
         let err = connect(&name, Duration::from_millis(200)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn pipe_exists_detects_listener() {
+        // Audit 2026-12-18, P2-1: the CLI guard needs a real endpoint
+        // presence check on Windows (the Unix socket file never exists).
+        let name = test_pipe_name("exists");
+        assert!(!pipe_exists(&name), "до bind pipe не существует");
+        let listener = PipeListener::bind_named(&name).unwrap();
+        assert!(pipe_exists(&name), "после bind pipe существует");
+        drop(listener);
+        assert!(
+            !pipe_exists(&name),
+            "после закрытия последнего экземпляра pipe исчезает"
+        );
     }
 
     #[test]

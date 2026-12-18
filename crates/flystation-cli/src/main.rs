@@ -1151,10 +1151,12 @@ fn daemon_running() -> bool {
     flystation_ipc::daemon_available()
 }
 
-/// The daemon's socket exists (the daemon announced itself but may be sick):
-/// in this case direct HID access is forbidden — the session may be alive.
+/// The daemon's IPC endpoint exists (the daemon announced itself but may be
+/// sick): in this case direct HID access is forbidden — the session may be
+/// alive. Cross-platform: Unix socket file / Windows named pipe (audit
+/// 2026-12-18, P2-1 — the old socket-only check was dead on Windows).
 fn daemon_socket_present() -> bool {
-    flystation_ipc::socket_path().exists()
+    flystation_ipc::daemon_endpoint_present()
 }
 
 /// Read the config blob through the daemon (GetDeviceBlob, polling until cached).

@@ -986,9 +986,44 @@ pub fn daemon_available() -> bool {
     }
 }
 
+/// Whether the daemon's IPC endpoint exists (the daemon announced itself
+/// but may be sick): Unix — the socket file; Windows — the per-user named
+/// pipe. The CLI second-HID-owner guard uses this: with a live endpoint,
+/// direct HID access is forbidden even when the daemon does not answer
+/// Ping (audit 2026-12-18, P2-1 — the old socket_path().exists() check was
+/// always false on Windows, disabling the guard there).
+pub fn daemon_endpoint_present() -> bool {
+    #[cfg(unix)]
+    {
+        socket_path().exists()
+    }
+    #[cfg(windows)]
+    {
+        pipe::pipe_exists(&pipe::pipe_name())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daemon_endpoint_present_tracks_the_endpoint() {
+        // Wiring regression (audit 2026-12-18, P2-1): the guard must consult
+        // the platform endpoint, not a hardcoded Unix socket path. The
+        // functional Windows check is pipe::tests::pipe_exists_detects_listener.
+        #[cfg(unix)]
+        assert_eq!(daemon_endpoint_present(), socket_path().exists());
+        #[cfg(windows)]
+        assert_eq!(
+            daemon_endpoint_present(),
+            pipe::pipe_exists(&pipe::pipe_name())
+        );
+    }
 
     #[test]
     fn request_response_json_roundtrip() {
