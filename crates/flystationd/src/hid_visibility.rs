@@ -204,11 +204,15 @@ pub struct HidVisibility {
 }
 
 impl HidVisibility {
-    /// Bring the game interface visibility in line with the profile's output mode.
+    /// Bring the game interface visibility in line with the profile's output
+    /// mode AND the virtual pad's existence: unbind (hide) only while a
+    /// virtual pad actually exists (audit 2026-12-18, P2-3 — if pad creation
+    /// failed, e.g. no access to /dev/uhid, the physical pad must stay
+    /// visible, otherwise the game sees nothing at all).
     /// Called from the V1 session hot loop and must be non-blocking:
     /// sysfs scans no more often than `RETRY_INTERVAL`, `sudo` runs in a separate thread.
-    pub fn sync(&mut self, output_device: &str) {
-        let want_bound = desired_bound(output_device);
+    pub fn sync(&mut self, output_device: &str, pad_present: bool) {
+        let want_bound = desired_bound(output_device) || !pad_present;
         if self.last_want != Some(want_bound) {
             self.last_want = Some(want_bound);
             self.failures = 0;
@@ -428,7 +432,7 @@ mod tests {
         vis.last_want = Some(true);
         vis.last_scan = Some(Instant::now());
         vis.applied = None;
-        vis.sync("xinput"); // want_bound=false != last_want → failures=0
+        vis.sync("xinput", true); // want_bound=false != last_want → failures=0
         assert_eq!(vis.failures, 0);
         assert_eq!(vis.last_want, Some(false));
     }
@@ -454,7 +458,7 @@ mod tests {
             }),
         })
         .expect("send outcome");
-        vis.sync("native");
+        vis.sync("native", true);
         assert_eq!(vis.applied, Some(true));
         assert!(vis.pending.is_none());
     }
@@ -468,9 +472,29 @@ mod tests {
             last_scan: Some(t),
             ..HidVisibility::default()
         };
-        vis.sync("xinput");
+        vis.sync("xinput", true);
         assert_eq!(vis.last_scan, Some(t));
         assert!(vis.pending.is_none());
         assert!(!vis.warned_missing_helper);
+    }
+
+    #[test]
+    fn sync_without_a_virtual_pad_keeps_the_pad_visible() {
+        // Regression (audit 2026-12-18, P2-3, Linux analogue of the Windows
+        // HidHide fix): a virtual-mode profile with no virtual pad (creation
+        // failed) must keep the game interface bound — the physical pad
+        // stays visible, otherwise the game sees nothing at all.
+        let mut vis = HidVisibility::default();
+        vis.sync("xinput", false);
+        assert_eq!(
+            vis.last_want,
+            Some(true),
+            "без пада интерфейс остаётся bound"
+        );
+        vis.sync("switch-pro", false);
+        assert_eq!(vis.last_want, Some(true));
+        // With a live virtual pad the virtual mode hides as before.
+        vis.sync("xinput", true);
+        assert_eq!(vis.last_want, Some(false));
     }
 }
