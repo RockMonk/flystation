@@ -7,7 +7,7 @@ use flystation_ipc::{DaemonStatus, DeviceInfo, InputEvent, MotionSettings, Reque
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -416,12 +416,14 @@ impl Drop for ConnectionGuard {
 pub struct IpcServer {
     listener: IpcListener,
     state: Arc<Mutex<SharedState>>,
+    /// Daemon-wide shutdown flag (Ctrl+C handler and Request::Shutdown).
+    shutdown: Arc<AtomicBool>,
     started: Instant,
     active_connections: AtomicUsize,
 }
 
 impl IpcServer {
-    pub fn bind(state: Arc<Mutex<SharedState>>) -> anyhow::Result<Self> {
+    pub fn bind(state: Arc<Mutex<SharedState>>, shutdown: Arc<AtomicBool>) -> anyhow::Result<Self> {
         #[cfg(unix)]
         let listener = {
             let path = flystation_ipc::socket_path();
@@ -456,9 +458,28 @@ impl IpcServer {
         Ok(Self {
             listener,
             state,
+            shutdown,
             started: Instant::now(),
             active_connections: AtomicUsize::new(0),
         })
+    }
+
+    /// Test-only constructor around an existing listener: bind() removes and
+    /// recreates the real endpoint, which is unsafe while a live daemon owns
+    /// it. Dispatch tests use a temporary socket/pipe instead.
+    #[cfg(test)]
+    fn with_listener(
+        state: Arc<Mutex<SharedState>>,
+        shutdown: Arc<AtomicBool>,
+        listener: IpcListener,
+    ) -> Self {
+        Self {
+            listener,
+            state,
+            shutdown,
+            started: Instant::now(),
+            active_connections: AtomicUsize::new(0),
+        }
     }
 
     /// IPC lives in a separate thread: the daemon's main loop is blocked
@@ -646,6 +667,14 @@ impl IpcServer {
     fn dispatch(&self, req: Request) -> Response {
         match req {
             Request::Ping => Response::ok(),
+            Request::Shutdown => {
+                // Graceful stop (audit 2026-12-18, P2-7): the session loop
+                // notices the flag and exits, Drop releases HidHide/pads.
+                // The same-user gate in handle() already applied.
+                self.shutdown.store(true, Ordering::SeqCst);
+                tracing::info!("IPC: Shutdown — демон останавливается");
+                Response::ok()
+            }
             Request::Status => Response::status(self.status()),
             Request::DeviceInfo => {
                 let info = match self.lock_state() {
@@ -982,10 +1011,18 @@ impl IpcServer {
                 match self.state.lock() {
                     Ok(mut s) => {
                         expire_pending_device_op(&mut s, Instant::now());
-                        // V1 models (V2/V2P): no LED blob — patch Basic LED
-                        // in the main config; the writable gate does not apply to them,
-                        // but the model must be identified and the slot free.
-                        if v1_model_from_state(&s).is_some_and(|m| m.has_packed_gyro()) {
+                        // The general gate applies to ALL branches, including
+                        // the V1 packed-gyro one (audit 2026-12-18, P2-2): on
+                        // Windows every config/LED operation is disabled until
+                        // hardware-verified, on Linux the device must be a
+                        // connected Flydigi V1.
+                        if let Some(gate) = device_op_gate_error(&s) {
+                            Response::error(gate)
+                        } else if v1_model_from_state(&s).is_some_and(|m| m.has_packed_gyro()) {
+                            // V1 models (V2/V2P): no LED blob — patch Basic LED
+                            // in the main config; the writable gate does not apply
+                            // to them, but the model must be identified and the
+                            // slot free.
                             if s.device_op_busy || s.pending_device_op.is_some() {
                                 Response::error("операция с устройством уже выполняется, подождите")
                             } else {
@@ -1031,8 +1068,11 @@ impl IpcServer {
                 match self.state.lock() {
                     Ok(mut s) => {
                         expire_pending_device_op(&mut s, Instant::now());
-                        // V1 models: see SetLedSteady above.
-                        if v1_model_from_state(&s).is_some_and(|m| m.has_packed_gyro()) {
+                        // General gate first — see SetLedSteady (audit P2-2).
+                        if let Some(gate) = device_op_gate_error(&s) {
+                            Response::error(gate)
+                        } else if v1_model_from_state(&s).is_some_and(|m| m.has_packed_gyro()) {
+                            // V1 models: see SetLedSteady above.
                             if s.device_op_busy || s.pending_device_op.is_some() {
                                 Response::error("операция с устройством уже выполняется, подождите")
                             } else {
@@ -1675,6 +1715,101 @@ mod tests {
             mac: [0; 4],
         });
         s
+    }
+
+    /// IpcServer on a temporary endpoint — never the real socket/pipe (a
+    /// live daemon may own it; bind() removes the socket file). Returns the
+    /// server and the directory to clean up (empty path on Windows).
+    fn test_ipc_server(
+        tag: &str,
+        state: SharedState,
+        shutdown: Arc<AtomicBool>,
+    ) -> (IpcServer, PathBuf) {
+        let state = Arc::new(Mutex::new(state));
+        #[cfg(unix)]
+        let (listener, dir) = {
+            let dir = tmp_base(tag);
+            let l = UnixListener::bind(dir.join("test.sock")).unwrap();
+            l.set_nonblocking(true).unwrap();
+            (l, dir)
+        };
+        #[cfg(windows)]
+        let (listener, dir) = {
+            let name = format!(
+                r"\\.\pipe\flystation-test-{tag}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            );
+            (PipeListener::bind_named(&name).unwrap(), PathBuf::new())
+        };
+        (IpcServer::with_listener(state, shutdown, listener), dir)
+    }
+
+    /// Regression (audit 2026-12-18, P2-2): the packed-gyro V1 branch of
+    /// SetLedSteady/SetLedStreamlined used to queue the operation without
+    /// the general device-op gate — on Windows a Vader 2 (device_type 22)
+    /// got `ok` although all config/LED operations must be blocked there.
+    #[test]
+    fn led_v1_branch_honors_the_device_op_gate() {
+        let (server, dir) = test_ipc_server(
+            "gate",
+            state_with_device_type(Some(22)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        for req in [
+            Request::SetLedSteady {
+                rgb: [255, 0, 0],
+                brightness: Some(80),
+            },
+            Request::SetLedStreamlined {
+                speed: 50,
+                brightness: None,
+            },
+        ] {
+            let resp = server.dispatch(req);
+            if cfg!(target_os = "windows") {
+                assert!(
+                    !resp.ok,
+                    "Windows: LED-операция должна быть запрещена гейтом"
+                );
+                assert!(resp.error.unwrap_or_default().contains("Windows"));
+                assert!(server.state.lock().unwrap().pending_device_op.is_none());
+            } else {
+                assert!(resp.ok, "Linux: Vader 2 LED разрешён: {:?}", resp.error);
+                assert!(server.state.lock().unwrap().pending_device_op.is_some());
+                // Free the slot for the next request in the loop.
+                server.state.lock().unwrap().pending_device_op = None;
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        // A disconnected device is blocked on every OS: the V1 branch must
+        // not bypass the connected-device gate either.
+        let mut off = state_with_device_type(Some(22));
+        off.device_connected = false;
+        let (server, dir) = test_ipc_server("gate-off", off, Arc::new(AtomicBool::new(false)));
+        let resp = server.dispatch(Request::SetLedSteady {
+            rgb: [1, 2, 3],
+            brightness: None,
+        });
+        assert!(!resp.ok, "отключённое устройство: V1-ветка не обходит гейт");
+        assert!(server.state.lock().unwrap().pending_device_op.is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Regression (audit 2026-12-18, P2-7): Request::Shutdown sets the
+    /// daemon-wide flag the session loops watch — the graceful stop path
+    /// for a console-less Windows daemon (UI button / CLI stop).
+    #[test]
+    fn shutdown_request_sets_the_flag() {
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (server, dir) = test_ipc_server("shutdown", SharedState::default(), shutdown.clone());
+        let resp = server.dispatch(Request::Shutdown);
+        assert!(resp.ok, "Shutdown должен отвечать ok: {:?}", resp.error);
+        assert!(shutdown.load(Ordering::SeqCst));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

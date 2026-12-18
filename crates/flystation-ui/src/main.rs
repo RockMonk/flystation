@@ -34,28 +34,58 @@ mod pages;
 mod service;
 #[cfg(not(target_os = "linux"))]
 mod service {
-    //! Non-Linux stub (audit 2026-12-10, stage 6): service management is a
-    //! systemd user unit, which does not exist on Windows (Phase 9: Windows service/Run key).
-    const MSG: &str = "управление сервисом доступно только на Linux (systemd); на Windows — Фаза 9";
+    //! Non-Linux daemon control (audit 2026-12-18, P2-7): there is no
+    //! systemd unit here — the daemon is a detached process launched by
+    //! the UI (daemon_launch). Stop sends Request::Shutdown over IPC: a
+    //! graceful exit that restores HidHide visibility and releases the
+    //! virtual pads/motors (a Task Manager kill would leave leftovers).
+    //! Install/remove stay Linux-only; Windows autostart is the installer
+    //! Run key.
+
+    const INSTALL_MSG: &str =
+        "установка сервиса доступна только на Linux (systemd); на Windows автозапуск задаёт инсталлятор";
 
     pub fn is_installed() -> bool {
         false
     }
 
     pub async fn install() -> Result<String, String> {
-        Err(MSG.into())
+        Err(INSTALL_MSG.into())
     }
 
     pub async fn remove() -> Result<String, String> {
-        Err(MSG.into())
+        Err(INSTALL_MSG.into())
     }
 
     pub async fn start() -> Result<String, String> {
-        Err(MSG.into())
+        crate::daemon_launch::ensure_daemon().await?;
+        Ok("демон запущен".into())
     }
 
     pub async fn stop() -> Result<String, String> {
-        Err(MSG.into())
+        use std::time::Duration;
+        // Graceful shutdown over IPC, then wait for the daemon to exit.
+        let resp = tokio::task::spawn_blocking(|| {
+            flystation_ipc::request(&flystation_ipc::Request::Shutdown, Duration::from_secs(2))
+        })
+        .await
+        .map_err(|e| format!("задача прервана: {e}"))?
+        .map_err(|e| format!("не удалось отправить Shutdown: {e}"))?;
+        if !resp.ok {
+            return Err(resp
+                .error
+                .unwrap_or_else(|| "демон отклонил Shutdown".into()));
+        }
+        for _ in 0..25 {
+            let alive = tokio::task::spawn_blocking(flystation_ipc::daemon_available)
+                .await
+                .unwrap_or(false);
+            if !alive {
+                return Ok("демон остановлен".into());
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Err("демон подтвердил Shutdown, но не остановился за 5 с".into())
     }
 }
 mod theme;

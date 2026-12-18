@@ -107,7 +107,10 @@ pub fn view<'a>(
     log_tail: Option<&'a str>,
     log_error: Option<&'a str>,
 ) -> Element<'a, SettingsMessage> {
-    // Service card: install/remove the unit and start/stop it.
+    // Service card: install/remove the unit and start/stop it. On non-Linux
+    // there is no systemd unit: only daemon start/stop (graceful Shutdown
+    // over IPC, audit 2026-12-18, P2-7); autostart is the installer's job.
+    let linux_service = cfg!(target_os = "linux");
     let mut install_btn = button(
         text(if service.installed {
             "Удалить сервис"
@@ -123,10 +126,11 @@ pub fn view<'a>(
     })
     .padding([5, 12]);
     let mut run_btn = button(
-        text(if service.running {
-            "Остановить сервис"
-        } else {
-            "Запустить сервис"
+        text(match (service.running, linux_service) {
+            (true, true) => "Остановить сервис",
+            (false, true) => "Запустить сервис",
+            (true, false) => "Остановить демон",
+            (false, false) => "Запустить демон",
         })
         .size(13),
     )
@@ -148,9 +152,19 @@ pub fn view<'a>(
             SettingsMessage::StartService
         });
     }
+    let buttons = if linux_service {
+        row![install_btn, run_btn].spacing(8).wrap()
+    } else {
+        row![run_btn].spacing(8).wrap()
+    };
     let mut service_col = column![
-        text("Сервис").size(15),
-        row![install_btn, run_btn].spacing(8).wrap(),
+        text(if linux_service {
+            "Сервис"
+        } else {
+            "Демон"
+        })
+        .size(15),
+        buttons,
     ]
     .spacing(8);
     if service.busy {
@@ -161,11 +175,15 @@ pub fn view<'a>(
         );
     }
     service_col = service_col.push(
-        text(
+        text(if linux_service {
             "Установка добавляет сервис в автозапуск при входе в систему \
              (systemd user unit) и сразу запускает его; удаление останавливает \
-             сервис и убирает из автозапуска.",
-        )
+             сервис и убирает из автозапуска."
+        } else {
+            "Остановка — graceful shutdown по IPC: сессия завершается, \
+             видимость HidHide восстанавливается, виртуальные пады убираются. \
+             Автозапуск при входе в систему задаёт инсталлятор."
+        })
         .size(12)
         .style(theme::muted_style),
     );
