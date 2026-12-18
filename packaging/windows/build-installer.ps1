@@ -1,6 +1,7 @@
 # FlyStation Windows installer build (port stage W6, phase B).
 # Assembles the portable staging (package.ps1), downloads the signed driver
-# installers, and compiles packaging\windows\flystation.iss with Inno Setup 6.
+# installers (SHA256-verified against pinned release hashes), and compiles
+# packaging\windows\flystation.iss with Inno Setup 6.
 #
 #   powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1
 #
@@ -22,16 +23,31 @@ $drivers = Join-Path $staging "drivers"
 New-Item -ItemType Directory -Force $drivers | Out-Null
 
 # 2. Signed driver installers (official releases; redistributed unmodified).
-$vigembus = Join-Path $drivers "ViGEmBus_1.22.0_x64_x86_arm64.exe"
-$hidhide = Join-Path $drivers "HidHide_1.5.230_x64.exe"
-if (-not (Test-Path $vigembus)) {
-    Write-Host "==> download ViGEmBus 1.22.0"
-    Invoke-WebRequest "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe" -OutFile $vigembus
+# SHA256 pinned from the official release assets (audit 2026-12-18, P2-10):
+# a corrupted/tampered download must never reach the installer. An existing
+# file with a wrong hash is re-downloaded once, then re-verified.
+$driverHashes = @{
+    "ViGEmBus_1.22.0_x64_x86_arm64.exe" = "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a"
+    "HidHide_1.5.230_x64.exe"           = "f4bbbcb82e6258641b887c74bc81c4c5f66e4aa811808dfc304347687b7605f6"
 }
-if (-not (Test-Path $hidhide)) {
-    Write-Host "==> download HidHide 1.5.230"
-    Invoke-WebRequest "https://github.com/nefarius/HidHide/releases/download/v1.5.230.0/HidHide_1.5.230_x64.exe" -OutFile $hidhide
+function Get-VerifiedDriver([string]$Url, [string]$Path, [string]$Sha256) {
+    if (Test-Path $Path) {
+        $have = (Get-FileHash $Path -Algorithm SHA256).Hash.ToLower()
+        if ($have -eq $Sha256) { return }
+        Write-Warning "SHA256 mismatch for $Path (have $have) - re-downloading"
+        Remove-Item -Force $Path
+    }
+    Write-Host "==> download $([System.IO.Path]::GetFileName($Path))"
+    Invoke-WebRequest $Url -OutFile $Path
+    $have = (Get-FileHash $Path -Algorithm SHA256).Hash.ToLower()
+    if ($have -ne $Sha256) {
+        throw "SHA256 mismatch for $Path after download: expected $Sha256, got $have"
+    }
 }
+Get-VerifiedDriver "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe" `
+    (Join-Path $drivers "ViGEmBus_1.22.0_x64_x86_arm64.exe") $driverHashes["ViGEmBus_1.22.0_x64_x86_arm64.exe"]
+Get-VerifiedDriver "https://github.com/nefarius/HidHide/releases/download/v1.5.230.0/HidHide_1.5.230_x64.exe" `
+    (Join-Path $drivers "HidHide_1.5.230_x64.exe") $driverHashes["HidHide_1.5.230_x64.exe"]
 
 # 3. Locate ISCC.exe.
 $iscc = @(
@@ -41,10 +57,16 @@ $iscc = @(
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) not found. Install it (winget JRSoftware.InnoSetup / choco innosetup)." }
 
-# 4. Compile the installer.
-$version = "0.1.1-alpha"
+# 4. Compile the installer. Version comes from the workspace Cargo.toml
+# (audit 2026-12-18, P2-10 - was hardcoded here and drifted from releases).
+$cargoToml = Get-Content (Join-Path $root "Cargo.toml") -Raw
+if ($cargoToml -match '(?s)\[workspace\.package\][^\[]*?version\s*=\s*"([^"]+)"') {
+    $version = $Matches[1]
+} else {
+    throw "cannot read [workspace.package] version from Cargo.toml"
+}
 $iss = Join-Path $PSScriptRoot "flystation.iss"
-Write-Host "==> compile installer with $iscc"
+Write-Host "==> compile installer $version with $iscc"
 & $iscc "/DMyAppVersion=$version" "/DStagingDir=$staging" $iss
 if ($LASTEXITCODE -ne 0) { throw "ISCC compile failed" }
 

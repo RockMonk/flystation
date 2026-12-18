@@ -1,27 +1,30 @@
 # FlyStation — next steps & Windows port feasibility
 
-> Status after v0.1.1-alpha (2026-12-16). Russian version: [NEXT_STEPS.md](./NEXT_STEPS.md).
+> Status after v0.1.1-alpha (2026-12-16), the Windows-port audit of 2026-12-18
+> and the stage A/B/C fixes (see [FIXES.txt](../FIXES.txt) and AUDIT-2026-12-18.en.md).
+> Russian version: [NEXT_STEPS.md](./NEXT_STEPS.md).
 
-## 1. Windows port (phase 9) — yes, we can start preparing now
+## 1. Windows port (phase 9) — done (W0–W7b)
 
 The architecture was designed for this from day one: the core (`flydigi-proto`,
 `input-engine`, `vdev`) is OS-independent, and everything OS-specific lives behind
-the PAL (`platform`). The workspace **already builds on Windows** (CI runs an
-ubuntu + windows matrix); the Windows backend is an honest stub that returns
-`ErrorKind::Unsupported`. So the port is "implement the Windows PAL + a Windows
-daemon entry path", not a rewrite. The owner has a Windows 11 PC for live testing.
+the PAL (`platform`). The Windows PAL is implemented (hidapi `windows-native`,
+ViGEmBus, SendInput, the XInput API, HidHide, named-pipe IPC, WM_DEVICECHANGE
+hotplug); stages W0–W7b are hardware-verified (Windows 11, Vader 4 Pro,
+2026-12-17/18). The 2026-12-18 audit is closed by the stage A/B/C fixes —
+journal in FIXES.txt. Detailed status and instructions: [WINDOWS.en.md](./WINDOWS.en.md).
 
-### What maps to what
+### What maps to what (implemented)
 
 | Linux mechanism | Windows replacement |
 |---|---|
-| uinput Xbox 360 pad / uhid Switch Pro | **ViGEmBus** (Xbox 360 / DualShock 4 virtual pad) |
-| evdev keyboard/mouse injection | **SendInput** |
-| hidraw read of the Flydigi vendor interface | Windows HID API (`hid.dll`/SetupAPI) or the cross-platform `hidapi` crate (already used for discovery) |
-| udev unbind + root helper (hide physical pad) | **HidHide** driver (hide the physical device from games) |
-| udev hotplug monitor | **WM_DEVICECHANGE** |
-| Unix-socket NDJSON IPC | **Named pipe** (the IPC layer already anticipates this) |
-| systemd user service / AppImage | Windows service or tray autostart + MSI/NSIS installer |
+| uinput Xbox 360 pad / uhid Switch Pro | **ViGEmBus** Xbox 360 (W2); DS4/SwitchPro output — an honest `Unsupported` |
+| evdev keyboard/mouse injection | **SendInput** (`FLYSTATION_INPUT_TAG` in dwExtraInfo) |
+| hidraw read of the Flydigi vendor interface | hidapi `windows-native` (hid.dll, usage page `0xFFA0`, W1) |
+| udev unbind + root helper (hide physical pad) | **HidHide** driver (W4, persistent blacklist + whitelist) |
+| udev hotplug monitor | **WM_DEVICECHANGE** (W5) + polling fallback |
+| Unix-socket NDJSON IPC | **Named pipe** (SID-based name, DACL + server SID check) |
+| systemd user service / AppImage | daemon auto-launch from the UI + Inno Setup installer / portable ZIP (W6) |
 
 ### Prerequisites on the test PC
 - **ViGEmBus** driver (virtual gamepad). Signed driver; install once.
@@ -29,16 +32,16 @@ daemon entry path", not a rewrite. The owner has a Windows 11 PC for live testin
 - A Flydigi pad in **DInput mode** (2.4G dongle `04b4:2412`) — the V1 protocol path
   that is hardware-verified on Linux. XInput mode already works natively on Windows.
 
-### Milestones (W0–W2 done 2026-12-16, awaiting live verification)
-1. **W0 — build & GUI smoke test — DONE (code)**: the workspace builds for
+### Milestones (W0–W7b done and hardware-verified)
+1. **W0 — build & GUI smoke test — VERIFIED**: the workspace builds for
    `x86_64-pc-windows-msvc`; headless GUI smoke `--smoke` (mock `FLYSTATION_UI_MOCK=1`);
    CI runs tests/clippy/smoke on windows-latest. Script: `packaging/windows/smoke-test.ps1`.
-2. **W1 — read the pad — DONE (code)**: the Windows daemon session reads the Flydigi
-   vendor interface via hidapi (`windows-native`, pure Rust); `flydigi-proto` parsing reused;
-   the live tester/monitor work over named-pipe IPC.
-3. **W2 — virtual output — DONE (code)**: ViGEmBus Xbox 360 pad (ViGEmClient.dll,
-   runtime-loaded) + SendInput keyboard/mouse behind the PAL traits; end-to-end remapping.
-   Details: [WINDOWS.en.md](./WINDOWS.en.md).
+2. **W1 — read the pad — VERIFIED on Windows 11 (2026-12-17)**: the Windows daemon session
+   reads the Flydigi vendor interface via hidapi (`windows-native`, pure Rust); `flydigi-proto`
+   parsing reused; the live tester/monitor work over named-pipe IPC.
+3. **W2 — virtual output — VERIFIED on Windows 11 (2026-12-17)**: ViGEmBus Xbox 360 pad
+   (ViGEmClient.dll, runtime-loaded) + SendInput keyboard/mouse behind the PAL traits;
+   end-to-end remapping. Details: [WINDOWS.en.md](./WINDOWS.en.md).
 4. **W3 — rumble & FF — VERIFIED on Windows 11 (2026-12-17, Vader 4 Pro)**: the base path
    (ViGEm notifications → mixer → V1 0x0F refreshed every 50 ms) confirmed on hardware; the 4
    channels are independent, game FF reaches the pad and auto-stops, pattern preview/UI work.
@@ -59,11 +62,12 @@ daemon entry path", not a rewrite. The owner has a Windows 11 PC for live testin
    verified over Bluetooth). Limitation: an XInput pad cannot be hidden by HidHide
    (not HID) — double input in xinput→xinput.
 
-Risks: ViGEmBus/HidHide are third-party drivers (install friction, driver signing);
-Switch Pro output on Windows needs a different approach than uhid (ViGEmBus DS4 or
-a custom HID); the Flydigi config-write safety model must be re-verified on Windows
-before enabling writes there (keep writes disabled until hardware-verified, as on
-Linux for unverified models).
+Risks/limitations: ViGEmBus/HidHide are third-party drivers (install friction,
+driver signing; ViGEm is archived/EOL but works on Windows 11); virtual Switch Pro
+output on Windows needs a different approach than uhid (ViGEmBus DS4 or a custom
+HID) — reading Switch Pro is already done (W7b); Flydigi config writes on Windows
+stay disabled until hardware-verified (the same safety model as unverified models
+on Linux).
 
 ## 2. Linux polish (remaining from the audit/PLAN)
 
@@ -87,16 +91,22 @@ Linux for unverified models).
 ## 4. Distribution & quality
 
 - AppImage is the current format (reproducible `packaging/build-appimage.sh`).
-- Later: PKGBUILD/AUR, Flatpak; Windows installer (phase 9).
+- Windows: Inno Setup installer + portable ZIP are done (W6, `packaging/windows/`).
+- Later: PKGBUILD/AUR, Flatpak.
 - Keep the safety model: no config-blob writes on unverified models; every change
   gets tests + clippy `-D warnings` + fmt + FIXES.txt + commit.
 
 ## Suggested order
 
 1. Finish the current re-release (v0.1.1-alpha) — done.
-2. **Windows W0–W2 — code ready (2026-12-16)**: build/GUI smoke, pad reading, ViGEmBus+SendInput
-   virtual output. Next — **live verification on Windows 11** by the owner
-   (`packaging/windows/smoke-test.ps1` + the checklist in [WINDOWS.en.md](./WINDOWS.en.md)).
-3. In parallel, close the small Linux polish items (trigger rumble on V2, LED, gyro
+2. Windows W0–W7b — done and hardware-verified (2026-12-17/18).
+3. The 2026-12-18 Windows-port audit — stage A/B/C fixes are in (FIXES.txt).
+   Owner's turn: the live regression checklist on Win11 (profile-swap stress
+   xinput↔native under game FF, hide/restore with two pads, stopping the daemon
+   from the UI/CLI, a repeat `packaging/windows/smoke-test.ps1`) and rebuilding
+   the Windows release assets; on Linux — a live Vader 4 Pro regression after
+   the session-loop refactor.
+4. In parallel, close the small Linux polish items (trigger rumble on V2, LED, gyro
    calibration) and live-verify the rumble-pattern UI.
-4. Windows W3–W6 (rumble polish, HidHide, WM_DEVICECHANGE, installer).
+5. Next on Windows: Raw Input (physical mouse, mouse→stick), code signing,
+   Sony sessions.

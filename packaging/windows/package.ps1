@@ -1,4 +1,4 @@
-# FlyStation Windows portable package (port stage W6, phase A).
+﻿# FlyStation Windows portable package (port stage W6, phase A).
 # Builds the release binaries and assembles a portable ZIP:
 #   flystationd.exe / flystation-ui.exe / flystation-cli.exe + ViGEmClient.dll
 #   + licenses + profiles + README.
@@ -45,6 +45,18 @@ $lic = Join-Path $release "ViGEmClient-LICENSE.txt"
 if (Test-Path $lic) { Copy-Item $lic $staging }
 if (Test-Path (Join-Path $root "LICENSE")) { Copy-Item (Join-Path $root "LICENSE") $staging }
 Copy-Item (Join-Path $root "profiles\*.toml") (Join-Path $staging "profiles")
+# The bundled profiles are SAMPLES (audit 2026-12-18, P2-10): the daemon
+# reads %APPDATA%\flystation\profiles, not the package directory. Ship a
+# note so users know where to copy them.
+Set-Content -Path (Join-Path $staging "profiles\README.txt") -Encoding UTF8 -Value @(
+    "These profiles are samples. FlyStation reads user profiles from:",
+    "  %APPDATA%\flystation\profiles",
+    "Copy the ones you want there; the daemon picks them up immediately.",
+    "",
+    "Это образцы профилей. FlyStation читает пользовательские профили из:",
+    "  %APPDATA%\flystation\profiles",
+    "Скопируйте нужные туда — демон подхватит их сразу."
+)
 foreach ($readme in @("README.md", "README.ru.md")) {
     if (Test-Path (Join-Path $root $readme)) { Copy-Item (Join-Path $root $readme) $staging }
 }

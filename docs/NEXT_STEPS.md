@@ -1,28 +1,30 @@
 # FlyStation — ближайшие шаги и оценка переноса на Windows
 
-> Статус после v0.1.1-alpha (2026-12-16). Английская версия: [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
+> Статус после v0.1.1-alpha (2026-12-16), аудита Windows-порта 2026-12-18 и
+> исправлений этапов A/B/C (см. [FIXES.txt](../FIXES.txt) и AUDIT-2026-12-18.md).
+> Английская версия: [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
 
-## 1. Перенос на Windows (фаза 9) — да, готовиться можно уже сейчас
+## 1. Перенос на Windows (фаза 9) — выполнен (W0–W7b)
 
 Архитектура изначально проектировалась под это: ядро (`flydigi-proto`,
 `input-engine`, `vdev`) не зависит от ОС, всё ОС-специфичное живёт за PAL
-(`platform`). Workspace **уже собирается на Windows** (CI гоняет матрицу
-ubuntu + windows); Windows-бэкенд — честная заглушка, возвращающая
-`ErrorKind::Unsupported`. То есть порт — это «реализовать Windows PAL +
-Windows-точку входа демона», а не переписывание. У владельца есть ПК с
-Windows 11 для живых проверок.
+(`platform`). Windows PAL реализован (hidapi `windows-native`, ViGEmBus,
+SendInput, XInput API, HidHide, named-pipe IPC, WM_DEVICECHANGE hotplug);
+этапы W0–W7b проверены на железе (Windows 11, Vader 4 Pro, 2026-12-17/18).
+Аудит 2026-12-18 закрыт исправлениями этапов A/B/C — журнал в FIXES.txt.
+Подробный статус и инструкции: [WINDOWS.md](./WINDOWS.md).
 
-### Что во что отображается
+### Что во что отображается (реализовано)
 
 | Механизм Linux | Замена на Windows |
 |---|---|
-| uinput Xbox 360 пад / uhid Switch Pro | **ViGEmBus** (виртуальный пад Xbox 360 / DualShock 4) |
-| evdev инъекция клавиатуры/мыши | **SendInput** |
-| hidraw-чтение vendor-интерфейса Flydigi | Windows HID API (`hid.dll`/SetupAPI) или кроссплатформенный крейт `hidapi` (уже используется для discovery) |
-| udev-отвязка + root-помощник (скрытие пада) | драйвер **HidHide** (скрыть физическое устройство от игр) |
-| udev-монитор hotplug | **WM_DEVICECHANGE** |
-| Unix-socket NDJSON IPC | **Named pipe** (IPC-слой уже это предусматривает) |
-| systemd user service / AppImage | Windows-служба или автозапуск в трее + MSI/NSIS-инсталлятор |
+| uinput Xbox 360 пад / uhid Switch Pro | **ViGEmBus** Xbox 360 (W2); DS4/SwitchPro-вывод — честный `Unsupported` |
+| evdev инъекция клавиатуры/мыши | **SendInput** (тег `FLYSTATION_INPUT_TAG` в dwExtraInfo) |
+| hidraw-чтение vendor-интерфейса Flydigi | hidapi `windows-native` (hid.dll, usage page `0xFFA0`, W1) |
+| udev-отвязка + root-помощник (скрытие пада) | драйвер **HidHide** (W4, persistent blacklist + whitelist) |
+| udev-монитор hotplug | **WM_DEVICECHANGE** (W5) + polling-fallback |
+| Unix-socket NDJSON IPC | **Named pipe** (имя из SID пользователя, DACL + проверка SID сервера) |
+| systemd user service / AppImage | автозапуск демона из UI + инсталлятор Inno Setup / portable ZIP (W6) |
 
 ### Предварительные требования на тестовом ПК
 - Драйвер **ViGEmBus** (виртуальный геймпад). Подписанный драйвер; ставится один раз.
@@ -30,16 +32,16 @@ Windows 11 для живых проверок.
 - Пад Flydigi в **режиме DInput** (донгл 2.4G `04b4:2412`) — путь V1-протокола,
   проверенный на железе в Linux. Режим XInput на Windows и так работает нативно.
 
-### Этапы (W0–W2 выполнены 2026-12-16, ждут живой проверки)
-1. **W0 — сборка и smoke-тест GUI — ГОТОВ (код)**: workspace собирается под
+### Этапы (W0–W7b выполнены и проверены на железе)
+1. **W0 — сборка и smoke-тест GUI — ПРОВЕРЕНО**: workspace собирается под
    `x86_64-pc-windows-msvc`; headless GUI smoke `--smoke` (мок `FLYSTATION_UI_MOCK=1`);
    CI гоняет тесты/clippy/smoke на windows-latest. Скрипт: `packaging/windows/smoke-test.ps1`.
-2. **W1 — чтение пада — ГОТОВ (код)**: Windows-сессия демона читает vendor-интерфейс
-   Flydigi через hidapi (`windows-native`, чистый Rust); разбор `flydigi-proto` переиспользован;
-   живой тестер/монитор работают через named-pipe IPC.
-3. **W2 — виртуальный вывод — ГОТОВ (код)**: пад Xbox 360 через ViGEmBus (ViGEmClient.dll,
-   runtime-загрузка) + клавиатура/мышь SendInput за трейтами PAL; ремаппинг end-to-end.
-   Подробно: [WINDOWS.md](./WINDOWS.md).
+2. **W1 — чтение пада — ПРОВЕРЕНО на Windows 11 (2026-12-17)**: Windows-сессия демона читает
+   vendor-интерфейс Flydigi через hidapi (`windows-native`, чистый Rust); разбор `flydigi-proto`
+   переиспользован; живой тестер/монитор работают через named-pipe IPC.
+3. **W2 — виртуальный вывод — ПРОВЕРЕНО на Windows 11 (2026-12-17)**: пад Xbox 360 через
+   ViGEmBus (ViGEmClient.dll, runtime-загрузка) + клавиатура/мышь SendInput за трейтами PAL;
+   ремаппинг end-to-end. Подробно: [WINDOWS.md](./WINDOWS.md).
 4. **W3 — вибрация и FF — ПРОВЕРЕНО на Windows 11 (2026-12-17, Vader 4 Pro)**: базовый путь
    (ViGEm-нотификации → микшер → V1 0x0F с освежением 50 мс) подтверждён на железе; 4 канала
    раздельны, игровой FF доходит и авто-останавливается, превью паттерна/UI работают.
@@ -60,11 +62,12 @@ Windows 11 для живых проверок.
    hotplug; проверено по Bluetooth). Ограничение: XInput-пад нельзя скрыть HidHide
    (не HID) — двойной ввод в xinput→xinput.
 
-Риски: ViGEmBus/HidHide — сторонние драйверы (трение при установке, подпись драйверов);
-вывод Switch Pro на Windows требует иного подхода, чем uhid (ViGEmBus DS4 или кастомный
-HID); модель безопасности записи конфигурации Flydigi нужно перепроверить на Windows
-до включения записи там (держать запись отключённой до проверки на железе, как в Linux
-для непроверенных моделей).
+Риски/ограничения: ViGEmBus/HidHide — сторонние драйверы (трение при установке,
+подпись драйверов; ViGEm архивирован/EOL, но работает на Windows 11); вывод
+виртуального Switch Pro на Windows требует иного подхода, чем uhid (ViGEmBus DS4
+или кастомный HID) — чтение Switch Pro уже сделано (W7b); запись конфигурации
+Flydigi на Windows отключена до проверки на железе (модель безопасности та же,
+что для непроверенных моделей на Linux).
 
 ## 2. Полировка Linux (остатки аудита/PLAN)
 
@@ -88,16 +91,22 @@ HID); модель безопасности записи конфигураци�
 ## 4. Дистрибуция и качество
 
 - AppImage — текущий формат (воспроизводимый `packaging/build-appimage.sh`).
-- Позже: PKGBUILD/AUR, Flatpak; Windows-инсталлятор (фаза 9).
+- Windows: инсталлятор Inno Setup + portable ZIP готовы (W6, `packaging/windows/`).
+- Позже: PKGBUILD/AUR, Flatpak.
 - Сохранять модель безопасности: без записи config-блобов на непроверенных моделях;
   каждое изменение — тесты + clippy `-D warnings` + fmt + FIXES.txt + коммит.
 
 ## Предлагаемый порядок
 
 1. Завершить текущий ре-релиз (v0.1.1-alpha) — выполнено.
-2. **Windows W0–W2 — код готов (2026-12-16)**: сборка/smoke GUI, чтение пада, виртуальный
-   вывод ViGEmBus+SendInput. Следующее — **живая проверка на Windows 11** за владельцем
-   (`packaging/windows/smoke-test.ps1` + чеклист в [WINDOWS.md](./WINDOWS.md)).
-3. Параллельно закрыть мелкие пункты полировки Linux (вибро на триггерах V2, LED,
+2. Windows W0–W7b — выполнено и проверено на железе (2026-12-17/18).
+3. Аудит Windows-порта 2026-12-18 — исправления этапов A/B/C внесены (FIXES.txt).
+   За владельцем: живой чеклист регресса на Win11 (стресс смены профиля
+   xinput↔native под игровым FF, скрытие/возврат с двумя падами, остановка
+   демона из UI/CLI, повторный `packaging/windows/smoke-test.ps1`) и пересборка
+   Windows-релизных ассетов; на Linux — живой регресс Vader 4 Pro после
+   рефакторинга session-цикла.
+4. Параллельно закрыть мелкие пункты полировки Linux (вибро на триггерах V2, LED,
    калибровка gyro) и живо проверить UI паттернов вибрации.
-4. Windows W3–W6 (доводка вибрации, HidHide, WM_DEVICECHANGE, инсталлятор).
+5. Далее по Windows: Raw Input (физическая мышь, mouse→stick), подпись кода,
+   Sony-сессии.
