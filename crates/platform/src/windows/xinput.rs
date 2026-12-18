@@ -29,7 +29,9 @@ use std::sync::{Arc, OnceLock};
 use windows_sys::Win32::Foundation::{
     FreeLibrary, ERROR_BAD_ARGUMENTS, ERROR_DEVICE_NOT_CONNECTED, ERROR_SUCCESS, HMODULE,
 };
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 
 /// XUSER_MAX_COUNT: XInput supports four controller slots.
 pub const XUSER_MAX_COUNT: u32 = 4;
@@ -101,13 +103,19 @@ fn wide(s: &str) -> Vec<u16> {
 fn load_api() -> Result<Arc<Api>, PlatformError> {
     static API: OnceLock<Result<Arc<Api>, String>> = OnceLock::new();
     API.get_or_init(|| {
-        // SAFETY: plain LoadLibraryW/GetProcAddress sequence; every resolved
+        // SAFETY: plain LoadLibraryExW/GetProcAddress sequence; every resolved
         // pointer is transmuted to the exact XInput ABI signature and the
         // module stays alive inside Api (freed only in its Drop).
         unsafe {
             let mut module: HMODULE = std::ptr::null_mut();
             for name in ["xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"] {
-                module = LoadLibraryW(wide(name).as_ptr());
+                // SYSTEM32-only search (audit 2026-12-18, P2-6): a planted
+                // xinput DLL in CWD/PATH must never load into the daemon.
+                module = LoadLibraryExW(
+                    wide(name).as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                );
                 if !module.is_null() {
                     break;
                 }

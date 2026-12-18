@@ -474,12 +474,27 @@ impl IpcServer {
             std::thread::sleep(Duration::from_millis(10));
         });
         #[cfg(windows)]
-        std::thread::spawn(move || loop {
-            match s.listener.accept() {
-                Ok((stream, ())) => s.serve_connection(stream),
-                Err(e) => {
-                    tracing::warn!(error = %e, "IPC accept (named pipe)");
-                    break;
+        std::thread::spawn(move || {
+            // A transient accept failure (e.g. CreateNamedPipeW resource
+            // exhaustion) must not kill IPC for the daemon's lifetime:
+            // retry with backoff like the Unix poll loop (audit 2026-12-18,
+            // P2-4). The listener recreates its instance on the next accept.
+            let mut backoff = Duration::from_millis(100);
+            loop {
+                match s.listener.accept() {
+                    Ok((stream, ())) => {
+                        backoff = Duration::from_millis(100);
+                        s.serve_connection(stream);
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            backoff_ms = backoff.as_millis(),
+                            "IPC accept (named pipe), повтор"
+                        );
+                        std::thread::sleep(backoff);
+                        backoff = (backoff * 2).min(Duration::from_secs(1));
+                    }
                 }
             }
         });

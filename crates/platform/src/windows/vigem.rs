@@ -3,8 +3,9 @@
 //! ViGEmClient.dll is loaded at runtime with libloading: no import library
 //! is needed at build time, and a machine without ViGEmBus gets an honest
 //! `ErrorKind::Unsupported` instead of a link failure. The DLL is MIT-licensed
-//! (nefarius/ViGEmClient) and must sit next to flystationd.exe or in the DLL
-//! search path — see docs/WINDOWS.md and packaging/windows.
+//! (nefarius/ViGEmClient) and is loaded by absolute path next to flystationd.exe
+//! first (DLL-planting protection), with a bare-name fallback to the default
+//! search order — see docs/WINDOWS.md and packaging/windows.
 //!
 //! ViGEmClient is NOT thread-safe: every call is serialized by the client
 //! mutex. The rumble notification callback runs on a ViGEm worker thread and
@@ -49,12 +50,31 @@ struct Api {
 unsafe impl Send for Api {}
 unsafe impl Sync for Api {}
 
+/// Load ViGEmClient.dll: first the absolute path next to the executable,
+/// then the bare name (default search order, application directory first).
+/// The absolute path prevents DLL planting: a ViGEmClient.dll dropped into
+/// CWD/PATH must not win over the one shipped with the daemon
+/// (audit 2026-12-18, P2-6).
+fn load_vigem_library() -> Result<libloading::Library, String> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let path = dir.join("ViGEmClient.dll");
+            if path.exists() {
+                // SAFETY: loading a DLL runs its DllMain; this is the
+                // MIT-licensed ViGEmClient SDK shipped next to the daemon.
+                return unsafe { libloading::Library::new(&path) }
+                    .map_err(|e| format!("{}: {e}", path.display()));
+            }
+        }
+    }
+    // SAFETY: same contract; the default DLL search order applies.
+    unsafe { libloading::Library::new("ViGEmClient.dll") }.map_err(|e| e.to_string())
+}
+
 fn load_api() -> Result<Arc<Api>, PlatformError> {
     static API: OnceLock<Result<Arc<Api>, String>> = OnceLock::new();
     API.get_or_init(|| unsafe {
-        // Default DLL search order: the application directory first, so a
-        // ViGEmClient.dll shipped next to flystationd.exe wins.
-        let lib = libloading::Library::new("ViGEmClient.dll").map_err(|e| {
+        let lib = load_vigem_library().map_err(|e| {
             format!(
                 "ViGEmClient.dll не найдена ({e}): установите драйвер ViGEmBus и положите \
                  ViGEmClient.dll рядом с flystationd.exe (см. docs/WINDOWS.md)"
