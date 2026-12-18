@@ -1303,6 +1303,7 @@ dependencies = [
 name = "flystation-ui"
 version = "0.1.1-alpha"
 dependencies = [
+ "dirs 6.0.0",
  "flystation-ipc",
  "iced",
  "input-engine",
