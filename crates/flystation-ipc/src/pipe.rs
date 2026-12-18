@@ -31,7 +31,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-    WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    GetNamedPipeServerProcessId, WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, INFINITE,
@@ -41,11 +42,17 @@ use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED
 
 const PIPE_BUFFER: u32 = 64 * 1024;
 
-/// Per-user pipe name: distinct users get distinct endpoints (the DACL and
-/// the token check enforce it; the name only avoids collisions).
+/// Per-user pipe name derived from the account SID — not the spoofable
+/// USERNAME env var: deterministic and unique per user, so the server and
+/// all its clients agree without sharing environment. The DACL and the
+/// token checks enforce security; the name only avoids collisions.
 pub fn pipe_name() -> String {
-    let user = std::env::var("USERNAME").unwrap_or_else(|_| "default".into());
-    format!(r"\\.\pipe\flystation-{user}")
+    match current_user_sid_string() {
+        Ok(sid) => format!(r"\\.\pipe\flystation-{sid}"),
+        // Without a SID the user-only DACL cannot be built either (bind
+        // fails); clients get a name nobody serves -> honest NotFound.
+        Err(_) => r"\\.\pipe\flystation-unknown-user".into(),
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -89,8 +96,8 @@ fn current_user_sid() -> io::Result<Vec<u8>> {
     }
 }
 
-/// SDDL granting GENERIC_ALL to the current user only ("D:P(A;;GA;;;<sid>)").
-fn user_only_sddl() -> io::Result<String> {
+/// String form of the current process token user SID ("S-1-5-21-...").
+fn current_user_sid_string() -> io::Result<String> {
     // SAFETY: ConvertSidToStringSidW allocates with LocalAlloc; we copy the
     // string and free it with LocalFree.
     unsafe {
@@ -105,8 +112,13 @@ fn user_only_sddl() -> io::Result<String> {
         }
         let s = String::from_utf16_lossy(std::slice::from_raw_parts(raw, len));
         LocalFree(raw as *mut core::ffi::c_void);
-        Ok(format!("D:P(A;;GA;;;{s})"))
+        Ok(s)
     }
+}
+
+/// SDDL granting GENERIC_ALL to the current user only ("D:P(A;;GA;;;<sid>)").
+fn user_only_sddl() -> io::Result<String> {
+    Ok(format!("D:P(A;;GA;;;{})", current_user_sid_string()?))
 }
 
 /// SECURITY_ATTRIBUTES from an SDDL string. The returned descriptor must be
@@ -135,17 +147,13 @@ fn security_attributes(sddl: &str) -> io::Result<(SECURITY_ATTRIBUTES, *mut core
     }
 }
 
-/// Fail-closed same-user check: the client process token SID must equal the
-/// server's. Any API failure rejects the connection (Linux SO_PEERCRED
-/// semantics, audit 2026-12-10).
-pub fn client_is_same_user(stream: &PipeStream) -> bool {
-    // SAFETY: handle/process/token lifetimes are scoped; every opened handle
-    // is closed before returning.
+/// Fail-closed same-user check for a process token: the PID's user SID must
+/// equal ours. Any API failure rejects (Linux SO_PEERCRED semantics, audit
+/// 2026-12-10). Shared by both directions of the pipe identity check.
+fn pid_is_current_user(pid: u32) -> bool {
+    // SAFETY: process/token lifetimes are scoped; every opened handle is
+    // closed before returning.
     unsafe {
-        let mut pid = 0u32;
-        if GetNamedPipeClientProcessId(stream.handle, &mut pid) == 0 {
-            return false;
-        }
         let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if proc.is_null() {
             return false;
@@ -154,9 +162,9 @@ pub fn client_is_same_user(stream: &PipeStream) -> bool {
         let ok = OpenProcessToken(proc, TOKEN_QUERY, &mut token) != 0;
         let mut equal = false;
         if ok {
-            if let (Ok(client_sid), Ok(own_sid)) = (token_sid(token), current_user_sid()) {
+            if let (Ok(peer_sid), Ok(own_sid)) = (token_sid(token), current_user_sid()) {
                 equal = EqualSid(
-                    client_sid.as_ptr() as *mut core::ffi::c_void,
+                    peer_sid.as_ptr() as *mut core::ffi::c_void,
                     own_sid.as_ptr() as *mut core::ffi::c_void,
                 ) != 0;
             }
@@ -164,6 +172,34 @@ pub fn client_is_same_user(stream: &PipeStream) -> bool {
         }
         CloseHandle(proc);
         equal
+    }
+}
+
+/// Server side: the client process token SID must equal ours.
+pub fn client_is_same_user(stream: &PipeStream) -> bool {
+    // SAFETY: handle is a connected server-side pipe instance.
+    unsafe {
+        let mut pid = 0u32;
+        if GetNamedPipeClientProcessId(stream.handle, &mut pid) == 0 {
+            return false;
+        }
+        pid_is_current_user(pid)
+    }
+}
+
+/// Client side: the server process token SID must equal ours — the mirror
+/// of client_is_same_user. Without it a pipe squatter (another user who
+/// pre-created our per-user name, or an impostor) could pose as the daemon
+/// and feed the client crafted responses. Fail-closed on any API error
+/// (audit 2026-12-18, P2-5).
+fn server_is_same_user(stream: &PipeStream) -> bool {
+    // SAFETY: handle is a connected client-side pipe instance.
+    unsafe {
+        let mut pid = 0u32;
+        if GetNamedPipeServerProcessId(stream.handle, &mut pid) == 0 {
+            return false;
+        }
+        pid_is_current_user(pid)
     }
 }
 
@@ -546,7 +582,25 @@ pub fn connect(name: &str, timeout: Duration) -> io::Result<PipeStream> {
             )
         };
         if h != INVALID_HANDLE_VALUE {
-            return PipeStream::new(h, false);
+            // SAFETY: h is a freshly opened client endpoint owned here; on
+            // every error path it is closed before returning (no leak).
+            let stream = match PipeStream::new(h, false) {
+                Ok(s) => s,
+                Err(e) => {
+                    unsafe { CloseHandle(h) };
+                    return Err(e);
+                }
+            };
+            // Fail-closed identity check: the listening process must run as
+            // the same user (mirror of the server-side client check). On
+            // failure the stream drops and closes the handle.
+            if !server_is_same_user(&stream) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "IPC: сервер pipe запущен от другого пользователя (отклонено)",
+                ));
+            }
+            return Ok(stream);
         }
         // SAFETY: GetLastError immediately after the failed call.
         let err = unsafe { GetLastError() };
@@ -607,6 +661,18 @@ mod tests {
     }
 
     #[test]
+    fn pipe_name_is_sid_based_and_stable() {
+        // Audit 2026-12-18, P2-5: the name must come from the account SID
+        // (deterministic, unique, not the spoofable USERNAME env var) and
+        // be stable across calls.
+        let name = pipe_name();
+        let sid = current_user_sid_string().unwrap();
+        assert_eq!(name, format!(r"\\.\pipe\flystation-{sid}"));
+        assert!(name.starts_with(r"\\.\pipe\flystation-S-1-"));
+        assert_eq!(name, pipe_name());
+    }
+
+    #[test]
     fn roundtrip_request_response() {
         let name = test_pipe_name("roundtrip");
         let listener = PipeListener::bind_named(&name).unwrap();
@@ -626,6 +692,8 @@ mod tests {
             stream.drain_until_eof();
         });
         let mut client = connect(&name, Duration::from_secs(5)).unwrap();
+        // The client-side mirror check: the server is our own process.
+        assert!(server_is_same_user(&client), "сервер — свой пользователь");
         client
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
