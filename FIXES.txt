@@ -2519,3 +2519,31 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
 Проверка: GET releases/tags/v0.1.1-alpha-windows — body содержит W7a/W7b/console window,
   оба ассета uploaded. cargo fmt/clippy/test не менялись (Rust не трогался).
 Статус: релиз актуален. Демон PID 16796 (W7b) работает, UI открыт, пад в Switch-режиме.
+
+2026-12-18 — Полный аудит Windows-порта (W0–W7b): отчёт + план исправления
+Файлы: AUDIT-2026-12-18.md + AUDIT-2026-12-18.en.md (новые).
+Метод: сплошное чтение ~7000 строк Windows-кода, сверка с исходником ViGEmClient
+  (пин b66d02d), прогон fmt/clippy/tests на linux-gnu и x86_64-pc-windows-msvc.
+Верификация: cargo fmt --check чисто; clippy --workspace --all-targets -D warnings
+  чисто на ОБОИХ таргетах; cargo test --workspace — 461 passed / 0 failed.
+Находки (код НЕ менялся — только отчёт и план):
+  P1-1: X360Pad::drop — unregister_notification в ViGEmClient b66d02d НЕ join-ит
+    detached callback-поток; reclaim Arc FfSlot + target_free сразу → UAF-гонка при
+    игровом FF во время уничтожения пада. Фикс: пауза + пенсионный список Arc.
+  P2 (8): CLI daemon_socket_present всегда false на Windows (гард второго HID-владельца
+    отключён); SetLedSteady/Streamlined V1-ветка обходит Windows-гейт; HidHide скрывает
+    пад при output=switch-pro без виртуального пада; IPC accept-поток умирает навсегда
+    на ошибке; pipe_name из USERNAME + нет проверки SID сервера у клиента (squatting);
+    DLL planting (ViGEmClient/xinput по голому имени); нет graceful shutdown демона;
+    hotplug Disconnected любого устройства семьи рвёт активную сессию.
+  P3 (15): wait_overlapped WAIT_FAILED без cancel; accept leak handle; ResetEvent;
+    hotplug класс не unregister + тихие отказы; probe retry каждый кадр; метрики
+    расходятся V1 vs Switch/XInput; тройная копия session-цикла; read_line_capped дубль;
+    ui-settings в .config вместо %APPDATA%; installer без SHA256/остановки демона;
+    SendInput wheel saturating/UIPI-доки; XInput stall/find_slot доки; устаревшие доки;
+    Response-конструкторы бойлерплейт; избыточное !got_any.
+  Средовое: репозиторий на ФС 777 → 167 mode-only «изменений»; git config
+    core.fileMode false выставлен локально, шум устранён, контент не менялся.
+План: 3 этапа (A — P1+безопасность, B — функциональные P2, C — P3/доки), каждый с
+  тестами+clippy+fmt+FIXES+коммит и живым чеклистом владельца. Фиксы — после одобрения.
+Статус: аудит завершён, отчёт закоммичен; исправления ожидают решения владельца.
