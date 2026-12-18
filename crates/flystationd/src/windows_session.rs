@@ -98,6 +98,163 @@ fn disconnect_is_session_device(event_path: &str, session_path: &str) -> bool {
     event_path.eq_ignore_ascii_case(session_path)
 }
 
+/// Live-monitor publish interval (33 ms ≈ 30 Hz), shared by all sessions.
+const LIVE_INTERVAL: Duration = Duration::from_millis(33);
+
+/// Per-session mutable state threaded through the common frame pipeline
+/// (audit 2026-12-18, P3-7). Bundled so `process_frame` takes one context
+/// instead of seven separate `&mut` locals.
+struct FrameState {
+    prev_buttons: flydigi_proto::state::Buttons,
+    muted: bool,
+    was_muted: bool,
+    last_analog: Option<Instant>,
+    prev_analog: Option<flystation_ipc::AnalogSample>,
+    last_frame: Option<Instant>,
+    last_live: Option<Instant>,
+}
+
+impl Default for FrameState {
+    fn default() -> Self {
+        Self {
+            prev_buttons: flydigi_proto::state::Buttons::empty(),
+            muted: false,
+            was_muted: false,
+            last_analog: None,
+            prev_analog: None,
+            last_frame: None,
+            last_live: None,
+        }
+    }
+}
+
+/// The common frame pipeline shared by the V1, Switch Pro and XInput Windows
+/// sessions (audit 2026-12-18, P3-7 — was a ~90-line triple copy that had
+/// already diverged in metrics semantics). Given one parsed input state:
+/// record macro input → run the engine → publish the live monitor → handle
+/// mute transitions and slot requests → dispatch pad/keyboard/mouse/rumble
+/// output → observe read→send latency. The OS-specific parts (reading the
+/// report, rumble transmission, stall detection) stay in each session loop.
+///
+/// The Linux V1 loop is deliberately NOT folded in here: it feeds a physical
+/// mouse (Raw Input/evdev) into the engine between recording and processing,
+/// a step the Windows sessions skip (no physical mouse yet).
+// The pipeline threads the session's engine, state and output devices; like
+// the input-engine zone helper, they stay explicit parameters rather than a
+// borrow struct rebuilt at every call site.
+#[allow(clippy::too_many_arguments)]
+fn process_frame(
+    shared_state: &Arc<Mutex<SharedState>>,
+    engine: &mut input_engine::engine::Engine,
+    s: &mut flydigi_proto::state::DeviceState,
+    fs: &mut FrameState,
+    keyboard: &mut Option<Box<dyn VirtualKeyboard>>,
+    mouse: &mut Option<Box<dyn VirtualMouse>>,
+    pad: &mut Option<Box<dyn platform::VirtualPad>>,
+    mixer: &mut platform::RumbleMixer,
+    metrics: &mut platform::LatencyMetrics,
+    read_start: Instant,
+) -> anyhow::Result<()> {
+    s.timestamp_ms = crate::session_common::now_wall_ms();
+    record_macro_input(
+        shared_state,
+        s,
+        &mut fs.prev_buttons,
+        fs.muted,
+        &mut fs.last_analog,
+        &mut fs.prev_analog,
+    );
+    // Fractional dt from Instant between frames — no quantization to whole
+    // ms at 1000 Hz (audit P3).
+    let dt_ms = fs
+        .last_frame
+        .map(|t| t.elapsed().as_secs_f32() * 1000.0)
+        .unwrap_or(16.0);
+    fs.last_frame = Some(Instant::now());
+    let out = engine.process_with_dt(s, s.timestamp_ms, dt_ms);
+    if fs
+        .last_live
+        .map(|t| t.elapsed() >= LIVE_INTERVAL)
+        .unwrap_or(true)
+    {
+        fs.last_live = Some(Instant::now());
+        fs.muted = publish_live_state(
+            shared_state,
+            s,
+            &out.active_layer,
+            fs.muted,
+            out.radial_menu
+                .as_ref()
+                .map(|snap| flystation_ipc::RadialLive {
+                    name: snap.name.clone(),
+                    labels: snap.labels.clone(),
+                    selected: snap.selected,
+                }),
+        );
+    }
+    if fs.muted && !fs.was_muted {
+        // Mute start (macro recording): release everything held and zero the
+        // pad so buttons/keys do not stay stuck muted for the recording.
+        let batch = engine.release_held();
+        if let Some(kb) = keyboard.as_mut() {
+            for ev in &batch.key_events {
+                let _ = kb.send_key(&ev.code, false);
+            }
+        }
+        if let Some(mouse) = mouse.as_mut() {
+            for ev in &batch.mouse_events {
+                let _ = mouse.send_button(&ev.button, false);
+            }
+        }
+        if let Some(pad) = pad.as_mut() {
+            pad.send(&flydigi_proto::state::DeviceState::default())?;
+        }
+    }
+    fs.was_muted = fs.muted;
+    if let Some(slot) = out.slot_request {
+        handle_slot_request(shared_state, slot);
+    }
+    // Mute silences only the engine's output: input, the event buffer and the
+    // live monitor keep working.
+    if !fs.muted {
+        if let Some(pad) = pad.as_mut() {
+            pad.send(&out.pad)?;
+        }
+        for ev in &out.rumble_events {
+            mixer.set_combo(
+                platform::RumbleCommand {
+                    left: (ev.left as u16) << 8,
+                    right: (ev.right as u16) << 8,
+                    left_trigger: (ev.left_trigger as u16) << 8,
+                    right_trigger: (ev.right_trigger as u16) << 8,
+                },
+                Instant::now() + Duration::from_millis(ev.duration_ms),
+            );
+        }
+        if let Some(kb) = keyboard.as_mut() {
+            for ev in &out.key_events {
+                if let Err(e) = kb.send_key(&ev.code, ev.pressed) {
+                    tracing::warn!(error = %e, code = %ev.code, "не удалось отправить клавишу");
+                }
+            }
+        }
+        if let Some(mouse) = mouse.as_mut() {
+            for ev in &out.mouse_events {
+                if let Err(e) = mouse.send_button(&ev.button, ev.pressed) {
+                    tracing::warn!(error = %e, button = %ev.button, "не удалось отправить кнопку мыши");
+                }
+            }
+            if out.mouse_move != (0, 0) {
+                if let Err(e) = mouse.move_by(out.mouse_move.0, out.mouse_move.1) {
+                    tracing::warn!(error = %e, "не удалось двигать виртуальную мышь");
+                }
+            }
+        }
+    }
+    metrics.observe(read_start.elapsed());
+    Ok(())
+}
+
 /// Manages HidHide hiding of the physical pad according to the output mode:
 /// hidden in virtual modes (xinput/switch-pro) ONLY while a virtual pad
 /// actually exists, visible in native or when pad creation failed.
@@ -443,22 +600,15 @@ fn run_session_inner(
     const STALL_TIMEOUT: Duration = Duration::from_secs(3);
     const METRICS_INTERVAL: Duration = Duration::from_secs(1);
     const RUMBLE_REFRESH: Duration = Duration::from_millis(50);
-    const LIVE_INTERVAL: Duration = Duration::from_millis(33);
     let mut metrics = platform::LatencyMetrics::new();
     let mut last_input = Instant::now();
     let mut last_metrics = Instant::now();
-    let mut last_live: Option<Instant> = None;
-    let mut last_frame: Option<Instant> = None;
     let mut ipc_rumble_until: Option<Instant> = None;
     // Host polling (SetPollingRate): same decimation as Linux.
     let mut poll_rate_hz: u16 = 0;
     let mut poll_last_cfg: Option<Instant> = None;
     let mut next_poll_at: Option<Instant> = None;
-    let mut prev_buttons = flydigi_proto::state::Buttons::empty();
-    let mut muted = false;
-    let mut was_muted = false;
-    let mut last_analog: Option<Instant> = None;
-    let mut prev_analog: Option<flystation_ipc::AnalogSample> = None;
+    let mut fs = FrameState::default();
     let mut mixer = platform::RumbleMixer::default();
     let mut current_rumble: (u8, u8, u8, u8) = (0, 0, 0, 0);
     let mut last_rumble_sent = Instant::now();
@@ -563,96 +713,18 @@ fn run_session_inner(
         }
         if got_any {
             if let Some(mut s) = pending_state {
-                s.timestamp_ms = crate::session_common::now_wall_ms();
-                record_macro_input(
+                process_frame(
                     shared_state,
-                    &s,
-                    &mut prev_buttons,
-                    muted,
-                    &mut last_analog,
-                    &mut prev_analog,
-                );
-                let dt_ms = last_frame
-                    .map(|t| t.elapsed().as_secs_f32() * 1000.0)
-                    .unwrap_or(16.0);
-                last_frame = Some(Instant::now());
-                let out = engine.process_with_dt(&s, s.timestamp_ms, dt_ms);
-                if last_live
-                    .map(|t| t.elapsed() >= LIVE_INTERVAL)
-                    .unwrap_or(true)
-                {
-                    last_live = Some(Instant::now());
-                    muted = publish_live_state(
-                        shared_state,
-                        &s,
-                        &out.active_layer,
-                        muted,
-                        out.radial_menu
-                            .as_ref()
-                            .map(|snap| flystation_ipc::RadialLive {
-                                name: snap.name.clone(),
-                                labels: snap.labels.clone(),
-                                selected: snap.selected,
-                            }),
-                    );
-                }
-                if muted && !was_muted {
-                    // Mute start (macro recording): release everything held.
-                    let batch = engine.release_held();
-                    if let Some(kb) = keyboard.as_mut() {
-                        for ev in &batch.key_events {
-                            let _ = kb.send_key(&ev.code, false);
-                        }
-                    }
-                    if let Some(mouse) = mouse.as_mut() {
-                        for ev in &batch.mouse_events {
-                            let _ = mouse.send_button(&ev.button, false);
-                        }
-                    }
-                    if let Some(pad) = pad.as_mut() {
-                        pad.send(&flydigi_proto::state::DeviceState::default())?;
-                    }
-                }
-                was_muted = muted;
-                if let Some(slot) = out.slot_request {
-                    handle_slot_request(shared_state, slot);
-                }
-                if !muted {
-                    if let Some(pad) = pad.as_mut() {
-                        pad.send(&out.pad)?;
-                    }
-                    for ev in &out.rumble_events {
-                        mixer.set_combo(
-                            platform::RumbleCommand {
-                                left: (ev.left as u16) << 8,
-                                right: (ev.right as u16) << 8,
-                                left_trigger: (ev.left_trigger as u16) << 8,
-                                right_trigger: (ev.right_trigger as u16) << 8,
-                            },
-                            Instant::now() + Duration::from_millis(ev.duration_ms),
-                        );
-                    }
-                    if let Some(kb) = keyboard.as_mut() {
-                        for ev in &out.key_events {
-                            if let Err(e) = kb.send_key(&ev.code, ev.pressed) {
-                                tracing::warn!(error = %e, code = %ev.code, "не удалось отправить клавишу");
-                            }
-                        }
-                    }
-                    if let Some(mouse) = mouse.as_mut() {
-                        for ev in &out.mouse_events {
-                            if let Err(e) = mouse.send_button(&ev.button, ev.pressed) {
-                                tracing::warn!(error = %e, button = %ev.button, "не удалось отправить кнопку мыши");
-                            }
-                        }
-                        if out.mouse_move != (0, 0) {
-                            if let Err(e) = mouse.move_by(out.mouse_move.0, out.mouse_move.1) {
-                                tracing::warn!(error = %e, "не удалось двигать виртуальную мышь");
-                            }
-                        }
-                    }
-                }
-                metrics.observe(read_start.elapsed());
+                    &mut engine,
+                    &mut s,
+                    &mut fs,
+                    &mut keyboard,
+                    &mut mouse,
+                    &mut pad,
+                    &mut mixer,
+                    &mut metrics,
+                    read_start,
+                )?;
             }
             // Info is processed independently of an input report in the same
             // batch (audit 2026-12-13, P1-1).
@@ -930,18 +1002,11 @@ fn run_switch_session_inner(
     const STALL_TIMEOUT: Duration = Duration::from_secs(3);
     const METRICS_INTERVAL: Duration = Duration::from_secs(1);
     const RUMBLE_REFRESH: Duration = Duration::from_millis(50);
-    const LIVE_INTERVAL: Duration = Duration::from_millis(33);
     let mut metrics = platform::LatencyMetrics::new();
     let mut last_input = Instant::now();
     let mut last_metrics = Instant::now();
-    let mut last_live: Option<Instant> = None;
-    let mut last_frame: Option<Instant> = None;
     let mut ipc_rumble_until: Option<Instant> = None;
-    let mut prev_buttons = flydigi_proto::state::Buttons::empty();
-    let mut muted = false;
-    let mut was_muted = false;
-    let mut last_analog: Option<Instant> = None;
-    let mut prev_analog: Option<flystation_ipc::AnalogSample> = None;
+    let mut fs = FrameState::default();
     let mut mixer = platform::RumbleMixer::default();
     let mut current_rumble = (0u16, 0u16);
     let mut last_rumble_sent = Instant::now();
@@ -981,95 +1046,18 @@ fn run_switch_session_inner(
         if n > 0 {
             if let Some(mut s) = switch::parse_input_calibrated(&buf[..n], &left_cal, &right_cal) {
                 last_input = Instant::now();
-                s.timestamp_ms = crate::session_common::now_wall_ms();
-                record_macro_input(
+                process_frame(
                     shared_state,
-                    &s,
-                    &mut prev_buttons,
-                    muted,
-                    &mut last_analog,
-                    &mut prev_analog,
-                );
-                let dt_ms = last_frame
-                    .map(|t| t.elapsed().as_secs_f32() * 1000.0)
-                    .unwrap_or(16.0);
-                last_frame = Some(Instant::now());
-                let out = engine.process_with_dt(&s, s.timestamp_ms, dt_ms);
-                if last_live
-                    .map(|t| t.elapsed() >= LIVE_INTERVAL)
-                    .unwrap_or(true)
-                {
-                    last_live = Some(Instant::now());
-                    muted = publish_live_state(
-                        shared_state,
-                        &s,
-                        &out.active_layer,
-                        muted,
-                        out.radial_menu
-                            .as_ref()
-                            .map(|snap| flystation_ipc::RadialLive {
-                                name: snap.name.clone(),
-                                labels: snap.labels.clone(),
-                                selected: snap.selected,
-                            }),
-                    );
-                }
-                if muted && !was_muted {
-                    let batch = engine.release_held();
-                    if let Some(kb) = keyboard.as_mut() {
-                        for ev in &batch.key_events {
-                            let _ = kb.send_key(&ev.code, false);
-                        }
-                    }
-                    if let Some(mouse) = mouse.as_mut() {
-                        for ev in &batch.mouse_events {
-                            let _ = mouse.send_button(&ev.button, false);
-                        }
-                    }
-                    if let Some(pad) = pad.as_mut() {
-                        pad.send(&flydigi_proto::state::DeviceState::default())?;
-                    }
-                }
-                was_muted = muted;
-                if let Some(slot_req) = out.slot_request {
-                    handle_slot_request(shared_state, slot_req);
-                }
-                if !muted {
-                    if let Some(pad) = pad.as_mut() {
-                        pad.send(&out.pad)?;
-                    }
-                    for ev in &out.rumble_events {
-                        mixer.set_combo(
-                            platform::RumbleCommand {
-                                left: (ev.left as u16) << 8,
-                                right: (ev.right as u16) << 8,
-                                left_trigger: (ev.left_trigger as u16) << 8,
-                                right_trigger: (ev.right_trigger as u16) << 8,
-                            },
-                            Instant::now() + Duration::from_millis(ev.duration_ms),
-                        );
-                    }
-                    if let Some(kb) = keyboard.as_mut() {
-                        for ev in &out.key_events {
-                            if let Err(e) = kb.send_key(&ev.code, ev.pressed) {
-                                tracing::warn!(error = %e, code = %ev.code, "не удалось отправить клавишу");
-                            }
-                        }
-                    }
-                    if let Some(mouse) = mouse.as_mut() {
-                        for ev in &out.mouse_events {
-                            if let Err(e) = mouse.send_button(&ev.button, ev.pressed) {
-                                tracing::warn!(error = %e, button = %ev.button, "не удалось отправить кнопку мыши");
-                            }
-                        }
-                        if out.mouse_move != (0, 0) {
-                            if let Err(e) = mouse.move_by(out.mouse_move.0, out.mouse_move.1) {
-                                tracing::warn!(error = %e, "не удалось двигать виртуальную мышь");
-                            }
-                        }
-                    }
-                }
-                metrics.observe(read_start.elapsed());
+                    &mut engine,
+                    &mut s,
+                    &mut fs,
+                    &mut keyboard,
+                    &mut mouse,
+                    &mut pad,
+                    &mut mixer,
+                    &mut metrics,
+                    read_start,
+                )?;
             }
         } else if last_input.elapsed() > STALL_TIMEOUT {
             anyhow::bail!("поток Switch Pro завис: нет репортов 0x30 дольше {STALL_TIMEOUT:?}");
@@ -1214,14 +1202,11 @@ fn run_xinput_session_inner(
     tracing::info!(profile = %engine.profile().name, slot, "XInput passthrough активен (XInput API + ViGEm/SendInput)");
 
     const METRICS_INTERVAL: Duration = Duration::from_secs(1);
-    const LIVE_INTERVAL: Duration = Duration::from_millis(33);
     // Idle pacing: XInputGetState is cheap; the packet number deduplicates,
     // so a short sleep loses no reports and keeps the CPU quiet.
     const IDLE_SLEEP: Duration = Duration::from_millis(2);
     let mut metrics = platform::LatencyMetrics::new();
     let mut last_metrics = Instant::now();
-    let mut last_live: Option<Instant> = None;
-    let mut last_frame: Option<Instant> = None;
     // XInput slot of our own virtual pad, discovered by a probe right after
     // creation (ViGEm get_user_index is unreliable — see xinput.rs docs).
     let mut virtual_slot: Option<u32> = None;
@@ -1230,11 +1215,7 @@ fn run_xinput_session_inner(
     let mut probe_attempts: u32 = 0;
     let mut next_probe_at: Option<Instant> = None;
     let mut ipc_rumble_until: Option<Instant> = None;
-    let mut prev_buttons = flydigi_proto::state::Buttons::empty();
-    let mut muted = false;
-    let mut was_muted = false;
-    let mut last_analog: Option<Instant> = None;
-    let mut prev_analog: Option<flystation_ipc::AnalogSample> = None;
+    let mut fs = FrameState::default();
     let mut mixer = platform::RumbleMixer::default();
 
     while !shutdown.load(Ordering::SeqCst) {
@@ -1297,95 +1278,18 @@ fn run_xinput_session_inner(
         let read_start = Instant::now();
         match pad_in.read() {
             Ok(Some(mut s)) => {
-                s.timestamp_ms = crate::session_common::now_wall_ms();
-                record_macro_input(
+                process_frame(
                     shared_state,
-                    &s,
-                    &mut prev_buttons,
-                    muted,
-                    &mut last_analog,
-                    &mut prev_analog,
-                );
-                let dt_ms = last_frame
-                    .map(|t| t.elapsed().as_secs_f32() * 1000.0)
-                    .unwrap_or(16.0);
-                last_frame = Some(Instant::now());
-                let out = engine.process_with_dt(&s, s.timestamp_ms, dt_ms);
-                if last_live
-                    .map(|t| t.elapsed() >= LIVE_INTERVAL)
-                    .unwrap_or(true)
-                {
-                    last_live = Some(Instant::now());
-                    muted = publish_live_state(
-                        shared_state,
-                        &s,
-                        &out.active_layer,
-                        muted,
-                        out.radial_menu
-                            .as_ref()
-                            .map(|snap| flystation_ipc::RadialLive {
-                                name: snap.name.clone(),
-                                labels: snap.labels.clone(),
-                                selected: snap.selected,
-                            }),
-                    );
-                }
-                if muted && !was_muted {
-                    let batch = engine.release_held();
-                    if let Some(kb) = keyboard.as_mut() {
-                        for ev in &batch.key_events {
-                            let _ = kb.send_key(&ev.code, false);
-                        }
-                    }
-                    if let Some(mouse) = mouse.as_mut() {
-                        for ev in &batch.mouse_events {
-                            let _ = mouse.send_button(&ev.button, false);
-                        }
-                    }
-                    if let Some(pad) = pad.as_mut() {
-                        pad.send(&flydigi_proto::state::DeviceState::default())?;
-                    }
-                }
-                was_muted = muted;
-                if let Some(slot_req) = out.slot_request {
-                    handle_slot_request(shared_state, slot_req);
-                }
-                if !muted {
-                    if let Some(pad) = pad.as_mut() {
-                        pad.send(&out.pad)?;
-                    }
-                    for ev in &out.rumble_events {
-                        mixer.set_combo(
-                            platform::RumbleCommand {
-                                left: (ev.left as u16) << 8,
-                                right: (ev.right as u16) << 8,
-                                left_trigger: (ev.left_trigger as u16) << 8,
-                                right_trigger: (ev.right_trigger as u16) << 8,
-                            },
-                            Instant::now() + Duration::from_millis(ev.duration_ms),
-                        );
-                    }
-                    if let Some(kb) = keyboard.as_mut() {
-                        for ev in &out.key_events {
-                            if let Err(e) = kb.send_key(&ev.code, ev.pressed) {
-                                tracing::warn!(error = %e, code = %ev.code, "не удалось отправить клавишу");
-                            }
-                        }
-                    }
-                    if let Some(mouse) = mouse.as_mut() {
-                        for ev in &out.mouse_events {
-                            if let Err(e) = mouse.send_button(&ev.button, ev.pressed) {
-                                tracing::warn!(error = %e, button = %ev.button, "не удалось отправить кнопку мыши");
-                            }
-                        }
-                        if out.mouse_move != (0, 0) {
-                            if let Err(e) = mouse.move_by(out.mouse_move.0, out.mouse_move.1) {
-                                tracing::warn!(error = %e, "не удалось двигать виртуальную мышь");
-                            }
-                        }
-                    }
-                }
-                metrics.observe(read_start.elapsed());
+                    &mut engine,
+                    &mut s,
+                    &mut fs,
+                    &mut keyboard,
+                    &mut mouse,
+                    &mut pad,
+                    &mut mixer,
+                    &mut metrics,
+                    read_start,
+                )?;
             }
             Ok(None) => std::thread::sleep(IDLE_SLEEP),
             Err(e) if xinput::is_disconnected(&e) => {
@@ -1511,5 +1415,78 @@ mod tests {
         m.sync("native", true);
         assert!(!m.hidden);
         assert!(m.hh.is_none());
+    }
+
+    /// The deduplicated frame pipeline (audit 2026-12-18, P3-7): one parsed
+    /// state records macro input, publishes the live monitor, stamps the
+    /// frame, and latches the mute transition — the behavior the three
+    /// session loops used to inline identically.
+    #[test]
+    fn process_frame_publishes_records_and_mutes() {
+        use flydigi_proto::state::{Buttons, DeviceState};
+        let shared = Arc::new(Mutex::new(SharedState::default()));
+        let mut engine =
+            input_engine::engine::Engine::new(input_engine::profile::Profile::default());
+        let mut fs = FrameState::default();
+        let mut mixer = platform::RumbleMixer::default();
+        let mut metrics = platform::LatencyMetrics::new();
+        let mut kb: Option<Box<dyn VirtualKeyboard>> = None;
+        let mut mouse: Option<Box<dyn VirtualMouse>> = None;
+        let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
+
+        // Press A: the macro buffer records the edge, the live monitor
+        // publishes and the frame is stamped.
+        let mut s = DeviceState {
+            buttons: Buttons::A,
+            ..Default::default()
+        };
+        process_frame(
+            &shared,
+            &mut engine,
+            &mut s,
+            &mut fs,
+            &mut kb,
+            &mut mouse,
+            &mut pad,
+            &mut mixer,
+            &mut metrics,
+            Instant::now(),
+        )
+        .unwrap();
+        assert!(s.timestamp_ms > 0, "timestamp проставлен");
+        assert!(fs.last_frame.is_some() && fs.last_live.is_some());
+        {
+            let st = shared.lock().unwrap();
+            assert!(st.live_state.is_some(), "live-монитор опубликован");
+            assert!(
+                st.input_events.iter().any(|e| e.button == "A" && e.pressed),
+                "макро-буфер записал нажатие A"
+            );
+        }
+
+        // Mute: force a live publish (reset the throttle), the engine output
+        // is silenced and fs.muted/was_muted latch.
+        shared.lock().unwrap().output_mute_until_ms =
+            Some(crate::session_common::now_wall_ms() + 60_000);
+        fs.last_live = None;
+        let mut s2 = DeviceState {
+            buttons: Buttons::A,
+            ..Default::default()
+        };
+        process_frame(
+            &shared,
+            &mut engine,
+            &mut s2,
+            &mut fs,
+            &mut kb,
+            &mut mouse,
+            &mut pad,
+            &mut mixer,
+            &mut metrics,
+            Instant::now(),
+        )
+        .unwrap();
+        assert!(fs.muted, "mute активен");
+        assert!(fs.was_muted, "was_muted догнал muted");
     }
 }
