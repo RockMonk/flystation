@@ -2547,3 +2547,32 @@ AppImage (ранняя альфа): FlyStation-0.1.0-alpha-x86_64.AppImage (~12 
 План: 3 этапа (A — P1+безопасность, B — функциональные P2, C — P3/доки), каждый с
   тестами+clippy+fmt+FIXES+коммит и живым чеклистом владельца. Фиксы — после одобрения.
 Статус: аудит завершён, отчёт закоммичен; исправления ожидают решения владельца.
+
+2026-12-18 — Этап A аудита: P1 + безопасность (коммиты eac244c, 8e22b91, 7ced389)
+Файлы: crates/platform/src/windows/vigem.rs, crates/platform/src/windows/xinput.rs,
+  crates/flystation-ipc/src/pipe.rs, crates/flystationd/src/ipc.rs.
+Владелец одобрил все этапы A+B+C; начат этап A.
+A1 (P1-1, eac244c): X360Pad::drop — unregister+target_remove под локом, пауза
+  100 мс перед target_free (detached callback-поток ViGEmClient b66d02d не
+  join-ится); leaked Arc FfSlot НЕ освобождается, а «пенсионируется» в static
+  RETIRED_FF (поздний callback видит живую память); SAFETY-комментарии исправлены;
+  тест retired_ff_slot_stays_alive_and_usable (retire + поздний callback через
+  raw-указатель: память жива и доступна на запись).
+A2 (P2-5, 8e22b91): pipe_name() из SID-строки аккаунта (не USERNAME);
+  current_user_sid_string() выделен из user_only_sddl(); connect() проверяет
+  GetNamedPipeServerProcessId → SID токена сервера == свой SID, fail-closed
+  (PermissionDenied) — зеркало серверной проверки клиента; общий
+  pid_is_current_user(); handle закрывается на всех ошибочных путях connect
+  (заодно P3-2 leak при отказе PipeStream::new); тесты
+  pipe_name_is_sid_based_and_stable + assert личности сервера в roundtrip.
+A3 (P2-6+P2-4, 7ced389): ViGEmClient.dll — абсолютный путь рядом с exe, затем
+  fallback по имени (DLL planting из CWD/PATH исключён); xinput —
+  LoadLibraryExW(LOAD_LIBRARY_SEARCH_SYSTEM32); accept-поток Windows — retry с
+  backoff 100 мс→1 с вместо вечного break; PipeListener::accept при
+  INVALID_HANDLE_VALUE пересоздаёт экземпляр вместо вечного отказа.
+Проверка: cargo fmt --check чисто; clippy --workspace --all-targets -D warnings
+  чисто на ОБОИХ таргетах (linux-gnu, x86_64-pc-windows-msvc); cargo test
+  --workspace — 461 passed / 0 failed (логи /tmp/opencode/fixA-*.log).
+  Windows-тесты (pipe/vigem) исполнит CI windows-latest.
+Статус: этап A завершён; далее этап B (B1–B5). Живой стресс Drop на Win11 —
+  за владельцем (чеклист в финале).
