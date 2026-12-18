@@ -468,7 +468,15 @@ impl PipeListener {
     /// Blocking accept: the Windows IPC server runs a dedicated accept
     /// thread (the Unix nonblocking poll loop is not needed here).
     pub fn accept(&self) -> io::Result<(PipeStream, ())> {
-        let handle = self.handle.load(Ordering::SeqCst) as HANDLE;
+        let mut handle = self.handle.load(Ordering::SeqCst) as HANDLE;
+        if handle == INVALID_HANDLE_VALUE {
+            // A previous accept could not create the next instance (e.g.
+            // transient resource exhaustion): recover instead of failing
+            // forever (audit 2026-12-18, P2-4). The caller retries with
+            // backoff on error.
+            handle = create_instance(&self.name, &self.sddl)?;
+            self.handle.store(handle as isize, Ordering::SeqCst);
+        }
         let event = new_event()?;
         let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
         ov.hEvent = event;
