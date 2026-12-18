@@ -299,9 +299,12 @@ pub fn run_daemon() -> anyhow::Result<()> {
 
     let _instance = flystation_ipc::SingleInstance::acquire()?;
     let shared_state = Arc::new(Mutex::new(SharedState::default()));
-    IpcServer::bind(shared_state.clone())?.spawn();
-
+    // The shutdown flag exists before bind: Request::Shutdown (audit
+    // 2026-12-18, P2-7) is the graceful stop path for a console-less
+    // daemon (UI button / CLI stop); Ctrl+C shares the flag when present.
     let shutdown = Arc::new(AtomicBool::new(false));
+    IpcServer::bind(shared_state.clone(), shutdown.clone())?.spawn();
+
     {
         let s = shutdown.clone();
         ctrlc::set_handler(move || {

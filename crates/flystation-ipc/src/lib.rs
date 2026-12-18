@@ -239,6 +239,13 @@ pub enum Request {
     },
     /// Stop the rumble pattern preview.
     StopRumblePreview,
+    /// Graceful daemon shutdown (audit 2026-12-18, P2-7): the daemon sets
+    /// its shutdown flag, the session loop exits and Drop releases the
+    /// resources (HidHide visibility restored, virtual pads removed, motors
+    /// stopped). Without it a console-less Windows daemon could only be
+    /// killed via Task Manager, leaving HidHide leftovers. Protected by the
+    /// same same-user IPC gate as every other request.
+    Shutdown,
 }
 
 /// Motion settings of the active profile: gyro, stick→mouse and mouse→stick.
@@ -1041,6 +1048,10 @@ mod tests {
         let response = Response::error("test error");
         let line = encode_response(&response).unwrap();
         assert_eq!(decode_response(&line).unwrap(), response);
+
+        // Shutdown (audit 2026-12-18, P2-7) roundtrips like every request.
+        let line = encode_request(&Request::Shutdown).unwrap();
+        assert_eq!(decode_request(&line).unwrap(), Request::Shutdown);
     }
 
     #[test]

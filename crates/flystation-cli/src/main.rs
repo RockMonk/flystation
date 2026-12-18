@@ -23,6 +23,9 @@ enum Command {
     Info,
     /// Daemon status via IPC (pid, uptime, device, latency metrics)
     Status,
+    /// Gracefully stop the daemon via IPC (Shutdown): the session ends,
+    /// HidHide visibility is restored, virtual pads and motors are released
+    Stop,
     /// Dump HID reports (sniffer, Phase 0)
     Dump {
         /// Print raw bytes
@@ -397,6 +400,33 @@ fn main() -> anyhow::Result<()> {
                 }
                 Err(e) => {
                     anyhow::bail!("демон недоступен ({e}); запустите flystationd");
+                }
+            }
+        }
+        Command::Stop => {
+            match flystation_ipc::request(&Request::Shutdown, Duration::from_secs(2)) {
+                Ok(resp) if resp.ok => {
+                    println!("демон останавливается (graceful shutdown)…");
+                    // Wait for the daemon to actually exit (Drop releases
+                    // HidHide/pads); the endpoint disappears with it.
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while Instant::now() < deadline {
+                        if !flystation_ipc::daemon_available() {
+                            println!("демон остановлен");
+                            return Ok(());
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                    anyhow::bail!("демон подтвердил Shutdown, но не остановился за 5 с")
+                }
+                Ok(resp) => {
+                    anyhow::bail!("демон ответил ошибкой: {}", resp.error.unwrap_or_default());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    println!("демон не запущен");
+                }
+                Err(e) => {
+                    anyhow::bail!("демон недоступен ({e})");
                 }
             }
         }
