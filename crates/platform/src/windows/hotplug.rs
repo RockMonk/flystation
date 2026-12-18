@@ -14,15 +14,16 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterDeviceNotificationW, SetWindowLongPtrW, TranslateMessage, UnregisterDeviceNotification,
-    DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE,
-    DEVICE_NOTIFY_WINDOW_HANDLE, DEV_BROADCAST_DEVICEINTERFACE_W, DEV_BROADCAST_HDR, GWLP_USERDATA,
-    HWND_MESSAGE, MSG, WM_DESTROY, WM_DEVICECHANGE, WM_QUIT, WNDCLASSEXW,
+    RegisterDeviceNotificationW, SetWindowLongPtrW, TranslateMessage, UnregisterClassW,
+    UnregisterDeviceNotification, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE,
+    DBT_DEVTYP_DEVICEINTERFACE, DEVICE_NOTIFY_WINDOW_HANDLE, DEV_BROADCAST_DEVICEINTERFACE_W,
+    DEV_BROADCAST_HDR, GWLP_USERDATA, HWND_MESSAGE, MSG, WM_DESTROY, WM_DEVICECHANGE, WM_QUIT,
+    WNDCLASSEXW,
 };
 
 /// GUID_DEVINTERFACE_HID — the HID device interface class.
@@ -131,6 +132,12 @@ fn thread_main(tx: Sender<HotplugEvent>, ready: Sender<()>, hwnd_out: Arc<Atomic
         wc.hInstance = hinstance;
         wc.lpszClassName = class_name.as_ptr();
         if RegisterClassExW(&wc) == 0 {
+            // Honest warning instead of a silent no-hotplug daemon (audit
+            // 2026-12-18, P3-4); polling discovery remains the fallback.
+            tracing::warn!(
+                error = GetLastError(),
+                "hotplug: RegisterClassExW не удался — мгновенный hotplug недоступен, остаётся polling"
+            );
             let _ = ready.send(());
             return;
         }
@@ -149,6 +156,11 @@ fn thread_main(tx: Sender<HotplugEvent>, ready: Sender<()>, hwnd_out: Arc<Atomic
             std::ptr::null(),
         );
         if hwnd.is_null() {
+            tracing::warn!(
+                error = GetLastError(),
+                "hotplug: CreateWindowExW не удался — мгновенный hotplug недоступен, остаётся polling"
+            );
+            UnregisterClassW(class_name.as_ptr(), hinstance);
             let _ = ready.send(());
             return;
         }
@@ -176,6 +188,10 @@ fn thread_main(tx: Sender<HotplugEvent>, ready: Sender<()>, hwnd_out: Arc<Atomic
             UnregisterDeviceNotification(hnotify);
         }
         DestroyWindow(hwnd);
+        // Unregister the class after the window is gone: a second
+        // WindowsHotplug in the same process must be able to register it
+        // again (ERROR_CLASS_ALREADY_EXISTS otherwise, audit P3-4).
+        UnregisterClassW(class_name.as_ptr(), hinstance);
     }
 }
 
@@ -259,5 +275,10 @@ mod tests {
         let mut mon = WindowsHotplug::new();
         assert_eq!(mon.next_event(), None);
         drop(mon);
+        // A second monitor in the same process must register the class
+        // again (audit 2026-12-18, P3-4: UnregisterClassW on thread exit).
+        let mut mon2 = WindowsHotplug::new();
+        assert_eq!(mon2.next_event(), None);
+        drop(mon2);
     }
 }

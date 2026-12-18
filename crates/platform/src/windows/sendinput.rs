@@ -3,6 +3,15 @@
 //! No device handle is needed: SendInput injects into the system input
 //! stream. Key codes are the canonical evdev strings from `vdev::KEY_NAMES`,
 //! translated by the pure `win_keymap` table (unit-tested on every OS).
+//!
+//! Limitation (UIPI): SendInput cannot inject into a window running at a
+//! higher integrity level than the daemon (e.g. an elevated game). Windows
+//! silently blocks such injection — Key/MouseButton actions appear to do
+//! nothing there. Run the daemon at the same integrity level as the game.
+//!
+//! Every injection is tagged in `dwExtraInfo` with `FLYSTATION_INPUT_TAG` so
+//! a future Raw Input reader (or a low-level hook) can tell our synthetic
+//! events apart from physical ones.
 
 use crate::win_keymap::{evdev_to_vk, mouse_button_index};
 use crate::{PlatformError, VirtualKeyboard, VirtualMouse};
@@ -20,6 +29,11 @@ const XBUTTON2: u32 = 0x0002;
 /// One wheel click in Windows units (WHEEL_DELTA). The engine's wheel delta
 /// is in clicks (Linux REL_WHEEL semantics), so it is scaled by 120.
 const WHEEL_DELTA: i32 = 120;
+
+/// `dwExtraInfo` tag marking FlyStation-injected input ("FLYS" in ASCII).
+/// Lets a future Raw Input reader / low-level hook distinguish our synthetic
+/// events from physical ones (audit 2026-12-18, P3-11). ULONG_PTR-wide.
+const FLYSTATION_INPUT_TAG: usize = 0x464C_5953;
 
 fn inject(input: INPUT) -> Result<(), PlatformError> {
     // SAFETY: `input` is a fully initialized INPUT of the correct variant;
@@ -54,7 +68,7 @@ impl VirtualKeyboard for SendInputKeyboard {
                     wScan: 0,
                     dwFlags: flags,
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: FLYSTATION_INPUT_TAG,
                 },
             },
         })
@@ -84,7 +98,7 @@ impl SendInputMouse {
                     mouseData: data,
                     dwFlags: flags,
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: FLYSTATION_INPUT_TAG,
                 },
             },
         }
@@ -125,10 +139,17 @@ impl VirtualMouse for SendInputMouse {
         inject(Self::mouse_input(
             0,
             0,
-            (delta * WHEEL_DELTA) as u32,
+            wheel_data(delta),
             MOUSEEVENTF_WHEEL,
         ))
     }
+}
+
+/// mouseData for a wheel delta: saturating scale by WHEEL_DELTA (an absurd
+/// delta must not overflow-panic in debug, audit 2026-12-18, P3-11), then
+/// the two's-complement u32 Windows expects for negative deltas.
+fn wheel_data(delta: i32) -> u32 {
+    delta.saturating_mul(WHEEL_DELTA) as u32
 }
 
 #[cfg(test)]
@@ -156,5 +177,17 @@ mod tests {
         let mut mouse = SendInputMouse;
         assert!(mouse.send_button("BTN_WHEEL_UP", false).is_ok());
         assert!(mouse.send_button("BTN_WHEEL_DOWN", false).is_ok());
+    }
+
+    #[test]
+    fn wheel_data_scales_and_saturates() {
+        // Audit 2026-12-18, P3-11: normal deltas scale by WHEEL_DELTA,
+        // negative deltas become the two's-complement u32 Windows expects,
+        // and an absurd delta saturates instead of overflow-panicking.
+        assert_eq!(wheel_data(1), 120);
+        assert_eq!(wheel_data(-1), (-120i32) as u32);
+        assert_eq!(wheel_data(0), 0);
+        assert_eq!(wheel_data(i32::MAX), i32::MAX as u32);
+        assert_eq!(wheel_data(i32::MIN), i32::MIN as u32);
     }
 }
