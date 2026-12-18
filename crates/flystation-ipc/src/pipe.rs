@@ -35,8 +35,8 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, INFINITE,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, ResetEvent,
+    WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -262,15 +262,20 @@ fn wait_overlapped(
         if w == WAIT_OBJECT_0 {
             return Ok(());
         }
+        // WAIT_TIMEOUT or WAIT_FAILED: cancel the operation and wait for the
+        // cancellation to complete, so the stack OVERLAPPED is never left in
+        // flight on ANY failure path (audit 2026-12-18, P3-1). Capture the
+        // error before the cancel/wait calls overwrite it.
+        let err = last_error();
+        CancelIoEx(handle, ov);
+        WaitForSingleObject(event, INFINITE);
         if w == WAIT_TIMEOUT {
-            CancelIoEx(handle, ov);
-            WaitForSingleObject(event, INFINITE);
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "IPC: дедлайн операции с pipe истёк",
             ));
         }
-        Err(last_error())
+        Err(err)
     }
 }
 
@@ -343,6 +348,9 @@ impl Read for PipeStream {
         // SAFETY: buf is valid for the requested length; ov stays alive until
         // the operation completes (wait_overlapped cancels and waits on timeout).
         unsafe {
+            // Explicit reset before a new operation: no dependence on the
+            // event semantics of a synchronous completion (audit P3-3).
+            ResetEvent(self.event);
             let ok = ReadFile(
                 self.handle,
                 buf.as_mut_ptr(),
@@ -381,6 +389,8 @@ impl Write for PipeStream {
         let mut n = 0u32;
         // SAFETY: buf is valid for the requested length; ov lifetime as above.
         unsafe {
+            // Explicit reset before a new operation (audit P3-3, as read).
+            ResetEvent(self.event);
             let ok = WriteFile(
                 self.handle,
                 buf.as_ptr(),

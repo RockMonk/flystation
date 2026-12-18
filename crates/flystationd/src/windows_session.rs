@@ -539,6 +539,9 @@ fn run_session_inner(
 
         // Read: auto — one report; throttled — drain the period and keep the
         // last input report (+ the info response), like the Linux session.
+        // read_start: the metrics semantics are shared with the Switch/XInput
+        // sessions — read→send latency of this iteration (audit P3-6).
+        let read_start = Instant::now();
         let mut pending_state: Option<flydigi_proto::state::DeviceState> = None;
         let mut info_report: Option<([u8; 64], usize)> = None;
         let mut got_any = false;
@@ -649,7 +652,7 @@ fn run_session_inner(
                         }
                     }
                 }
-                metrics.observe(last_input.elapsed());
+                metrics.observe(read_start.elapsed());
             }
             // Info is processed independently of an input report in the same
             // batch (audit 2026-12-13, P1-1).
@@ -657,7 +660,7 @@ fn run_session_inner(
                 apply_info_response(&info_buf[..info_len], &mut v1_model, shared_state);
                 info_received = true;
             }
-        } else if !got_any && last_input.elapsed() > STALL_TIMEOUT {
+        } else if last_input.elapsed() > STALL_TIMEOUT {
             anyhow::bail!("поток ввода завис: нет входных репортов дольше {STALL_TIMEOUT:?}");
         }
 
@@ -1120,7 +1123,8 @@ fn run_switch_session_inner(
 /// cannot be used: it returns the bus-internal index, which collides with a
 /// physical pad's slot (live W7a: physical slot 0, virtual slot 1, index 0).
 /// Runs once per virtual-pad creation; None if the probe was not seen yet
-/// (retried on the next loop iteration).
+/// (the session loop retries with backoff — the probe moves the sticks,
+/// retrying every frame would jitter them in games, audit P3-5).
 fn probe_virtual_slot(pad: &mut dyn platform::VirtualPad) -> Option<u32> {
     use platform::windows::xinput;
     let probe = flydigi_proto::state::DeviceState {
@@ -1221,6 +1225,10 @@ fn run_xinput_session_inner(
     // XInput slot of our own virtual pad, discovered by a probe right after
     // creation (ViGEm get_user_index is unreliable — see xinput.rs docs).
     let mut virtual_slot: Option<u32> = None;
+    // Probe backoff (audit 2026-12-18, P3-5): 100 ms → 1 s between attempts,
+    // give up after 10 (the collision guard stays off, warned once).
+    let mut probe_attempts: u32 = 0;
+    let mut next_probe_at: Option<Instant> = None;
     let mut ipc_rumble_until: Option<Instant> = None;
     let mut prev_buttons = flydigi_proto::state::Buttons::empty();
     let mut muted = false;
@@ -1253,7 +1261,10 @@ fn run_xinput_session_inner(
         // creation). If it ever lands on the slot we read (physical reconnect
         // race), end the session instead of reading our own output.
         if let Some(p) = pad.as_mut() {
-            if virtual_slot.is_none() {
+            if virtual_slot.is_none()
+                && probe_attempts < 10
+                && next_probe_at.map(|t| Instant::now() >= t).unwrap_or(true)
+            {
                 virtual_slot = probe_virtual_slot(p.as_mut());
                 if virtual_slot == Some(slot) {
                     tracing::warn!(
@@ -1262,9 +1273,26 @@ fn run_xinput_session_inner(
                     );
                     return Ok(());
                 }
+                if virtual_slot.is_none() {
+                    probe_attempts += 1;
+                    if probe_attempts >= 10 {
+                        tracing::warn!(
+                            slot,
+                            "слот собственного виртуального пада не определён за 10 проб: \
+                             защита от чтения своего выхода отключена"
+                        );
+                    } else {
+                        let delay = Duration::from_millis(100)
+                            .saturating_mul(1 << probe_attempts.min(3))
+                            .min(Duration::from_secs(1));
+                        next_probe_at = Some(Instant::now() + delay);
+                    }
+                }
             }
         } else {
             virtual_slot = None;
+            probe_attempts = 0;
+            next_probe_at = None;
         }
         let read_start = Instant::now();
         match pad_in.read() {
