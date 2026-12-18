@@ -14,6 +14,7 @@ use crate::xusb::{state_to_xusb, XusbReport};
 use crate::{PlatformError, RumbleCommand, VirtualPad};
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 type ClientHandle = *mut c_void;
 type TargetHandle = *mut c_void;
@@ -149,9 +150,30 @@ impl Drop for VigemClient {
 /// Rumble notification slot shared with the ViGEm worker thread.
 type FfSlot = Arc<Mutex<Option<RumbleCommand>>>;
 
+/// Retired FF slots kept alive for the process lifetime. ViGEmClient
+/// (pinned b66d02d) NEVER joins the detached notification thread:
+/// `vigem_target_x360_unregister_notification` only nulls the callback
+/// fields, so a late callback may still run with the registered userData
+/// after the pad is dropped. Reclaiming the leaked Arc in Drop would free
+/// the mutex under that callback (use-after-free). Instead the leaked
+/// reference is retired here: a late callback still finds live memory.
+/// Bounded by the number of pad creations (tens of bytes each).
+static RETIRED_FF: Mutex<Vec<FfSlot>> = Mutex::new(Vec::new());
+
+fn retire_ff_slot(slot: FfSlot) {
+    if let Ok(mut g) = RETIRED_FF.lock() {
+        g.push(slot);
+    } else {
+        // Poisoned retire list: leak the slot rather than free it under a
+        // possibly running callback (same safety argument as above).
+        std::mem::forget(slot);
+    }
+}
+
 /// SAFETY (callback contract): `user` is the FfSlot leaked via Arc::into_raw
-/// at registration. It is reclaimed only after unregister + target_remove,
-/// when no callback can run anymore, so the reference is always valid here.
+/// at registration. It is never freed: after unregister + target_remove the
+/// leaked reference moves to RETIRED_FF, so even a late callback (the SDK
+/// does not join its notification thread) dereferences live memory.
 unsafe extern "system" fn on_x360_notification(
     _client: ClientHandle,
     _target: TargetHandle,
@@ -266,22 +288,71 @@ impl VirtualPad for X360Pad {
 impl Drop for X360Pad {
     fn drop(&mut self) {
         let api = &self.client.api;
-        let _g = self.client.lock.lock();
-        // SAFETY: unregister waits for in-flight callbacks, target_remove
-        // unplugs the device; afterwards the leaked FfSlot Arc can be
-        // reclaimed safely (no callback will ever see it again).
-        unsafe {
-            (api.x360_unregister_notification)(self.target);
-            (api.target_remove)(self.client.handle, self.target);
-            (api.target_free)(self.target);
-            drop(Arc::from_raw(Arc::as_ptr(&self.ff)));
+        {
+            let _g = self.client.lock.lock();
+            // SAFETY: unregister nulls the callback fields; target_remove
+            // unplugs the device and aborts the pending notification IOCTL
+            // (the worker thread exits on ERROR_OPERATION_ABORTED).
+            unsafe {
+                (api.x360_unregister_notification)(self.target);
+                (api.target_remove)(self.client.handle, self.target);
+            }
         }
+        // ViGEmClient (b66d02d) does NOT join the detached notification
+        // thread: it may have read target->Notification just before the
+        // unregister and still be dispatching a callback. A bounded grace
+        // period lets it finish before the target struct is freed (the
+        // thread dereferences it). The upstream race cannot be fully closed
+        // without patching the EOL SDK; the grace period plus the retired
+        // FF slot make it practically unreachable and memory-safe for us.
+        std::thread::sleep(Duration::from_millis(100));
+        {
+            let _g = self.client.lock.lock();
+            // SAFETY: after the grace period no callback dispatch is in
+            // flight; the target is unplugged and owned by self.
+            unsafe {
+                (api.target_free)(self.target);
+            }
+        }
+        // Reclaim the LEAKED reference (from Arc::into_raw at registration)
+        // into the retired list — never free it: a late callback must still
+        // find a live mutex. self.ff keeps its own reference until drop.
+        let leaked = unsafe { Arc::from_raw(Arc::as_ptr(&self.ff)) };
+        retire_ff_slot(leaked);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_ff_slot_stays_alive_and_usable() {
+        // Regression (audit 2026-12-18, P1-1): the SDK does not join its
+        // detached notification thread, so the leaked Arc must never be
+        // freed in Drop. Simulate registration (into_raw) + retirement and
+        // invoke the callback through the raw pointer afterwards: the
+        // memory must still be live and writable.
+        let slot: FfSlot = Arc::new(Mutex::new(None));
+        let raw = Arc::into_raw(slot.clone());
+        let leaked = unsafe { Arc::from_raw(raw) };
+        retire_ff_slot(leaked);
+        // The retired list holds a reference: the slot is alive.
+        assert!(Arc::strong_count(&slot) >= 2);
+        unsafe {
+            on_x360_notification(
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                200,
+                100,
+                0,
+                raw as *mut c_void,
+            );
+        }
+        let g = slot.lock().unwrap();
+        let cmd = g.expect("callback записал команду");
+        assert_eq!((cmd.left, cmd.right), (200 << 8, 100 << 8));
+    }
 
     #[test]
     fn without_vigem_the_error_is_unsupported_not_a_panic() {
