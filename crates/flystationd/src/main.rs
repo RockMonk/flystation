@@ -348,7 +348,7 @@ fn run_session_inner(
         hid.set_grabbed(!input_engine::profile::is_native_output(
             &engine.profile().output_device,
         ));
-        hid_visibility.sync(&engine.profile().output_device);
+        hid_visibility.sync(&engine.profile().output_device, pad.is_some());
         if let Some((vid, pid)) = session_ids {
             hid_visibility::warn_if_native_sdl_ignored(
                 vid,

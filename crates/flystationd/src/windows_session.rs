@@ -89,8 +89,18 @@ fn is_managed_instance_path(path: &str) -> bool {
         || is_family_instance_path(PadFamily::SwitchPro, path)
 }
 
+/// Whether a hotplug disconnect refers to the session's own device (audit
+/// 2026-12-18, P2-8): unplugging a SECOND pad of a managed family (e.g. the
+/// V1 dongle during a Switch session) must not tear down the active session.
+/// The device-interface path is compared case-insensitively; the stall
+/// timeout remains a fallback if the path formats ever differ.
+fn disconnect_is_session_device(event_path: &str, session_path: &str) -> bool {
+    event_path.eq_ignore_ascii_case(session_path)
+}
+
 /// Manages HidHide hiding of the physical pad according to the output mode:
-/// hidden in virtual modes (xinput/switch-pro), visible in native.
+/// hidden in virtual modes (xinput/switch-pro) ONLY while a virtual pad
+/// actually exists, visible in native or when pad creation failed.
 ///
 /// Uses the PERSISTENT blacklist (SET_BLACKLIST): the process-lifetime
 /// session-blacklist IOCTLs exist only in HidHide master, not in the released
@@ -114,8 +124,13 @@ struct HidHideManager {
 }
 
 impl HidHideManager {
-    fn sync(&mut self, output_device: &str) {
-        let want_hidden = !input_engine::profile::is_native_output(output_device);
+    fn sync(&mut self, output_device: &str, pad_present: bool) {
+        // Hide only when a virtual pad actually exists (audit 2026-12-18,
+        // P2-3): a profile with an unsupported output standard (e.g.
+        // switch-pro carried over from Linux) or a persistent pad-creation
+        // failure (no ViGEmBus) must not hide the physical pad — otherwise
+        // the game sees nothing at all.
+        let want_hidden = pad_present && !input_engine::profile::is_native_output(output_device);
         if self.hidden == want_hidden || self.unavailable {
             return;
         }
@@ -450,12 +465,16 @@ fn run_session_inner(
 
     while !shutdown.load(Ordering::SeqCst) {
         // W5: instant disconnect via WM_DEVICECHANGE — don't wait for the 3 s
-        // stall timeout when the pad is physically unplugged.
+        // stall timeout when the pad is physically unplugged. Only the
+        // session's OWN device ends it (audit P2-8); a second pad of the
+        // family disconnecting is ignored, the stall timeout is the fallback.
         if let Ok(mut hp) = hotplug.lock() {
             while let Some(ev) = hp.next_event() {
-                if let HotplugEvent::Disconnected { .. } = ev {
-                    tracing::info!("устройство отключено (WM_DEVICECHANGE), завершение сессии");
-                    return Ok(());
+                if let HotplugEvent::Disconnected { path: ev_path, .. } = ev {
+                    if disconnect_is_session_device(&ev_path, path) {
+                        tracing::info!("устройство отключено (WM_DEVICECHANGE), завершение сессии");
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -472,7 +491,7 @@ fn run_session_inner(
             &engine.profile().output_device,
             &mut output_attempt,
         );
-        hidhide.sync(&engine.profile().output_device);
+        hidhide.sync(&engine.profile().output_device, pad.is_some());
         // Config/LED operations are disabled on Windows until hardware
         // verification: drain anything queued with an explicit error.
         reject_pending_device_op(shared_state, "Windows (до проверки на железе)");
@@ -924,12 +943,15 @@ fn run_switch_session_inner(
 
     while !shutdown.load(Ordering::SeqCst) {
         // Instant disconnect via WM_DEVICECHANGE (the W7b hotplug filter
-        // accepts 057e:2009); the stall timeout remains a fallback.
+        // accepts 057e:2009); only the session's OWN device ends it (audit
+        // P2-8), the stall timeout remains a fallback.
         if let Ok(mut hp) = hotplug.lock() {
             while let Some(ev) = hp.next_event() {
-                if let HotplugEvent::Disconnected { .. } = ev {
-                    tracing::info!("устройство отключено (WM_DEVICECHANGE), завершение сессии");
-                    return Ok(());
+                if let HotplugEvent::Disconnected { path: ev_path, .. } = ev {
+                    if disconnect_is_session_device(&ev_path, path) {
+                        tracing::info!("устройство отключено (WM_DEVICECHANGE), завершение сессии");
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -945,7 +967,7 @@ fn run_switch_session_inner(
             &engine.profile().output_device,
             &mut output_attempt,
         );
-        hidhide.sync(&engine.profile().output_device);
+        hidhide.sync(&engine.profile().output_device, pad.is_some());
         reject_pending_device_op(shared_state, "Switch Pro");
 
         let read_start = Instant::now();
@@ -1374,9 +1396,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disconnect_filter_matches_only_the_session_device() {
+        // Regression (audit 2026-12-18, P2-8): unplugging a second pad of a
+        // managed family must not end the active session — only the
+        // session's own device path does (case-insensitive).
+        let session =
+            r"\\?\hid#vid_04b4&pid_2412&mi_02#8&abc&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let same_upper =
+            r"\\?\HID#VID_04B4&PID_2412&MI_02#8&ABC&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let other_instance =
+            r"\\?\HID#VID_04B4&PID_2412&MI_02#9&def&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let switch_pad =
+            r"\\?\HID#VID_057E&PID_2009#6&xyz&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        assert!(disconnect_is_session_device(session, session));
+        assert!(disconnect_is_session_device(same_upper, session));
+        assert!(!disconnect_is_session_device(other_instance, session));
+        assert!(!disconnect_is_session_device(switch_pad, session));
+    }
+
+    #[test]
     fn hidhide_manager_native_never_hides() {
         let mut m = HidHideManager::default();
-        m.sync("native");
+        m.sync("native", true);
+        assert!(!m.hidden);
+        assert!(m.hh.is_none());
+    }
+
+    #[test]
+    fn hidhide_manager_without_a_virtual_pad_never_hides() {
+        // Regression (audit 2026-12-18, P2-3): an unsupported output standard
+        // (switch-pro on Windows) or a failed pad creation leaves no virtual
+        // pad — the physical pad must stay visible, the driver untouched.
+        let mut m = HidHideManager::default();
+        m.sync("switch-pro", false);
+        assert!(!m.hidden);
+        assert!(m.hh.is_none(), "без виртуального пада драйвер не трогаем");
+        m.sync("xinput", false);
         assert!(!m.hidden);
         assert!(m.hh.is_none());
     }
@@ -1422,7 +1477,7 @@ mod tests {
     fn hidhide_manager_switch_native_never_hides() {
         let mut m = HidHideManager::default();
         m.family = PadFamily::SwitchPro;
-        m.sync("native");
+        m.sync("native", true);
         assert!(!m.hidden);
         assert!(m.hh.is_none());
     }
