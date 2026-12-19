@@ -218,6 +218,13 @@ pub enum Request {
     /// Applied by the Flydigi V1 (hidraw) and XInput (evdev) sessions:
     /// the daemon loop is paced to the given rate. For Switch Pro
     /// the value is stored, but the stream is not decimated.
+    ///
+    /// Host-side decimation ONLY: this never changes the device's own
+    /// report rate — Flydigi has no vendor command or config field for it
+    /// (the rate is fixed by firmware/connection: Vader 2 ~100 Hz DInput /
+    /// ~200 Hz XInput, V4P ~1000 Hz dongle / ~500 Hz USB). A target above
+    /// the native stream rate is a no-op; in `native` output mode the
+    /// setting does not affect the game's input at all.
     SetPollingRate {
         hz: u16,
     },

@@ -93,6 +93,27 @@ pub struct PollingView {
     pub mutable: bool,
 }
 
+/// Effectiveness hint for the host-polling card (user report 2026-12-19:
+/// "changing the polling rate on Vader 2 does nothing"). The setting is
+/// host-side decimation only — a target above the device's native stream
+/// rate cannot speed anything up (Flydigi has no report-rate setter).
+/// None when auto, when there is no measurement yet, when the target is
+/// at/below the measured stream, or when the rate is not mutable.
+pub fn polling_rate_hint(p: &PollingView) -> Option<String> {
+    if !p.mutable || p.current_hz == 0 || p.measured_hz == 0 {
+        return None;
+    }
+    if p.measured_hz >= u64::from(p.current_hz) {
+        return None;
+    }
+    Some(format!(
+        "Поток устройства ~{} Гц: цель {} Гц выше нативной частоты — демон \
+         уже обрабатывает каждый репорт. Ускорить сам геймпад нельзя: у \
+         Flydigi нет команды смены частоты репортов.",
+        p.measured_hz, p.current_hz
+    ))
+}
+
 /// Service state for the management card.
 pub struct ServiceView {
     pub installed: bool,
@@ -248,24 +269,25 @@ pub fn view<'a>(
     for hz in &polling.rates {
         rates_row = rates_row.push(rate_btn(*hz, format!("{hz} Гц")));
     }
-    let polling_col = column![
-        text("Частота опроса геймпада").size(15),
-        text(format!(
-            "{}: измерено демоном {} Гц{}",
-            polling.kind_label,
-            polling.measured_hz,
-            if polling.current_hz > 0 {
-                format!(" · цель {} Гц", polling.current_hz)
-            } else {
-                String::new()
-            }
-        ))
+    let mut polling_col = column![
+        text("Частота обработки демоном (хост-опрос)").size(15),
+        text(if polling.current_hz == 0 {
+            format!(
+                "{}: нативный поток ~{} Гц (измерено демоном)",
+                polling.kind_label, polling.measured_hz
+            )
+        } else {
+            format!(
+                "{}: измерено {} Гц · цель {} Гц",
+                polling.kind_label, polling.measured_hz, polling.current_hz
+            )
+        })
         .size(12)
         .font(theme::MONO)
         .style(theme::muted_style),
         rates_row.wrap(),
         text(if polling.mutable {
-            "Демон будет опрашивать устройство с выбранной частотой и обрабатывать последний репорт периода. Выше нативной частоты потока (донгл ~1000 Гц, провод ~500 Гц) эффект ограничен потоком устройства."
+            "Это частота обработки демоном, а не настройка геймпада: демон читает поток устройства и обрабатывает последний репорт периода (децимация). Ниже нативной частоты поток прореживается (меньше нагрузка, больше задержка); выше — эффекта нет. Частоту репортов задаёт прошивка и подключение (Vader 2: DInput ~100 Гц, XInput ~200 Гц; Vader 4 Pro: донгл ~1000 Гц, провод ~500 Гц) — команды смены частоты у Flydigi нет."
         } else {
             "Программной смены частоты у этого подключения нет: поток задаёт сам геймпад/драйвер (Switch Pro — HID-стрим с фиксированной частотой)."
         })
@@ -273,6 +295,9 @@ pub fn view<'a>(
         .style(theme::muted_style),
     ]
     .spacing(8);
+    if let Some(hint) = polling_rate_hint(polling) {
+        polling_col = polling_col.push(text(hint).size(12).style(theme::warning_style));
+    }
 
     column![
         container(
@@ -351,5 +376,35 @@ mod tests {
         let s = AppSettings::from_toml("unknown = true\ndark_theme = false\n");
         assert!(!s.dark_theme);
         assert!(s.live_monitor);
+    }
+
+    fn polling_view(current_hz: u16, measured_hz: u64) -> PollingView {
+        PollingView {
+            kind_label: "Vader 2".into(),
+            measured_hz,
+            current_hz,
+            rates: vec![125, 250, 500, 1000],
+            mutable: true,
+        }
+    }
+
+    #[test]
+    fn polling_hint_only_when_target_above_measured_stream() {
+        // Auto: the measured rate IS the native stream — no hint.
+        assert!(polling_rate_hint(&polling_view(0, 100)).is_none());
+        // No measurement yet — no hint.
+        assert!(polling_rate_hint(&polling_view(500, 0)).is_none());
+        // Decimation active (200 Hz stream thinned to 125) — no hint.
+        assert!(polling_rate_hint(&polling_view(125, 125)).is_none());
+        // Target below the native stream — decimation works, no hint.
+        assert!(polling_rate_hint(&polling_view(125, 200)).is_none());
+        // Vader 2 DInput: every offered rate is above the 100 Hz stream.
+        let hint = polling_rate_hint(&polling_view(500, 100)).unwrap();
+        assert!(hint.contains("100"), "{hint}");
+        assert!(hint.contains("500"), "{hint}");
+        // Not mutable (Switch Pro): the card already explains it — no hint.
+        let mut p = polling_view(500, 100);
+        p.mutable = false;
+        assert!(polling_rate_hint(&p).is_none());
     }
 }

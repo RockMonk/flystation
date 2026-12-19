@@ -185,6 +185,15 @@ at 30 Hz, profiles, device config writes, mute, polling, events for macros.
 6. At V1 session start the journal of an unfinished config write is checked —
    if present, a verified rollback runs before normal operation begins.
 
+**Polling rate is host-side processing only.** `SetPollingRate` paces the
+daemon loop (decimation: the last report of each period is processed). The
+gamepad's own report rate never changes: Flydigi V1 has no such command or
+config field — the rate is fixed by firmware and connection (Vader 2:
+DInput ~100 Hz, XInput ~200 Hz; V4P: dongle ~1000 Hz, USB ~500 Hz). A target
+above the native stream rate is a no-op; in `native` output mode the
+setting does not affect the game's input at all. The UI shows the measured
+rate and warns when the target is above the stream (2026-12-19).
+
 ### Output modes (`output_device` in the profile)
 
 - `xinput` — a virtual Xbox 360 via uinput (the default).
