@@ -422,15 +422,11 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         }
         MappingPanel::Tester => tester_view(state),
     };
-    let right = container(
-        scrollable(inspector_body)
-            .style(theme::scrollable_style)
-            .height(Length::Fill),
-    )
-    .style(theme::card_style)
-    .padding(14)
-    .width(Length::FillPortion(10))
-    .height(Length::Fill);
+    let right = container(theme::thin_scrollable(inspector_body).height(Length::Fill))
+        .style(theme::card_style)
+        .padding(14)
+        .width(Length::FillPortion(10))
+        .height(Length::Fill);
 
     // Layout responsiveness: <1200px the inspector moves below the render.
     if state.window_width < 1200.0 {

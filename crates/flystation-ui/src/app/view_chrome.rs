@@ -285,9 +285,7 @@ pub(crate) fn palette_panel(state: &FlyStation) -> Element<'_, Message> {
                 .on_input(Message::PaletteQuery)
                 .style(theme::text_input_style)
                 .padding([8, 12]),
-            scrollable(list)
-                .style(theme::scrollable_style)
-                .height(Length::Fixed(280.0)),
+            theme::thin_scrollable(list).height(Length::Fixed(280.0)),
         ]
         .spacing(8),
     )

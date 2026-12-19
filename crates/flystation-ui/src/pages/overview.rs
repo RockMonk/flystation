@@ -6,7 +6,7 @@
 
 use crate::app::Message;
 use crate::theme;
-use iced::widget::{column, container, row, scrollable, text};
+use iced::widget::{column, container, row, text};
 use iced::{Element, Length};
 
 pub fn view<'a>(pad: Element<'a, Message>, profiles: Element<'a, Message>) -> Element<'a, Message> {
@@ -30,9 +30,7 @@ pub fn view<'a>(pad: Element<'a, Message>, profiles: Element<'a, Message>) -> El
     let profiles_card = container(
         column![
             text("Профили").size(15),
-            scrollable(profiles)
-                .style(theme::scrollable_style)
-                .height(Length::Fill),
+            theme::thin_scrollable(profiles).height(Length::Fill),
         ]
         .spacing(10)
         .height(Length::Fill),
