@@ -2790,6 +2790,7 @@ mod tests {
                 crate::rumble::RumbleStep::Pause { ms: 40 },
             ],
             looped,
+            description: None,
         });
         p.layers[0].rumble.insert(
             "RB".into(),

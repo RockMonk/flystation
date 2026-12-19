@@ -547,6 +547,7 @@ mod tests {
                 duration_ms: 100,
             }],
             looped: true,
+            description: None,
         };
         let mut player = ComboPlayer::new(pattern.to_combo());
         player.start(now_wall_ms());

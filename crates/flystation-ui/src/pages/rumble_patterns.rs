@@ -22,6 +22,8 @@ pub enum RumblePatternsMessage {
     Preview,
     StopPreview,
     NameChanged(String),
+    /// Optional short description shown in the library list (2026-12-19).
+    DescriptionChanged(String),
     AddRumbleStep,
     AddPauseStep,
     DeleteStep(usize),
@@ -178,6 +180,10 @@ pub fn view<'a>(state: RumblePatternsViewState<'a>) -> Element<'a, RumblePattern
             .align_y(iced::Alignment::Center)
             .wrap(),
         );
+        // Short description (bundled patterns explain what they feel like).
+        if let Some(desc) = p.description.as_deref().filter(|d| !d.trim().is_empty()) {
+            col = col.push(text(desc.to_string()).size(12).style(theme::muted_style));
+        }
         // Sequence preview — view the contents without opening the editor.
         col = col.push(
             text(pattern_preview(p))
@@ -216,6 +222,18 @@ fn editor<'a>(
                 .on_input(RumblePatternsMessage::NameChanged)
                 .padding(6)
                 .size(13),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center),
+        row![
+            text("Описание:").size(13),
+            text_input(
+                "короткое описание (необязательно)",
+                p.description.as_deref().unwrap_or(""),
+            )
+            .on_input(RumblePatternsMessage::DescriptionChanged)
+            .padding(6)
+            .size(13),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),

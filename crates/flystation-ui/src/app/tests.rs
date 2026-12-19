@@ -566,6 +566,7 @@ fn draft_with_library_rumble_ref_validates_after_resolve() {
             duration_ms: 60,
         }],
         looped: true,
+        description: None,
     }];
     // Resolving the reference against the library makes the draft valid (the apply path).
     let resolved = resolved_profile(&state, state.draft.as_ref().unwrap().current());
@@ -633,6 +634,7 @@ fn rumble_patterns_editor_mutates_and_clamps() {
         name: "lib".into(),
         steps: vec![RumbleStep::Pause { ms: 5 }],
         looped: false,
+        description: None,
     }];
     let _ = update(
         &mut state,
@@ -647,6 +649,31 @@ fn rumble_patterns_editor_mutates_and_clamps() {
         Message::RumblePatterns(RumblePatternsMessage::ToggleAdvanced),
     );
     assert_ne!(state.rumble_advanced, adv);
+    // Description: set, Select carries it from the library, blank clears.
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::DescriptionChanged(
+            "короткое описание".into(),
+        )),
+    );
+    assert_eq!(
+        state.rumble_edit.as_ref().unwrap().description.as_deref(),
+        Some("короткое описание")
+    );
+    state.rumble_lib[0].description = Some("из библиотеки".into());
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::Select(0)),
+    );
+    assert_eq!(
+        state.rumble_edit.as_ref().unwrap().description.as_deref(),
+        Some("из библиотеки")
+    );
+    let _ = update(
+        &mut state,
+        Message::RumblePatterns(RumblePatternsMessage::DescriptionChanged("   ".into())),
+    );
+    assert!(state.rumble_edit.as_ref().unwrap().description.is_none());
 }
 
 #[test]
