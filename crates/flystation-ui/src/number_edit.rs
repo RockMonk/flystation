@@ -21,6 +21,8 @@ pub enum NumberTarget {
     ActivatorWindow,
     ActivatorLong,
     Deadzone(AnalogControl),
+    /// Outer deadzone of the two-handle range slider (2026-12-19).
+    OuterDeadzone(AnalogControl),
     Exponent(AnalogControl),
     ZoneMin(AnalogControl, usize),
     ZoneMax(AnalogControl, usize),
@@ -77,6 +79,7 @@ pub fn input_id(target: &NumberTarget) -> text_input::Id {
         NumberTarget::ActivatorWindow => "num-activator-window".to_string(),
         NumberTarget::ActivatorLong => "num-activator-long".to_string(),
         NumberTarget::Deadzone(c) => format!("num-deadzone-{c:?}"),
+        NumberTarget::OuterDeadzone(c) => format!("num-outer-deadzone-{c:?}"),
         NumberTarget::Exponent(c) => format!("num-exponent-{c:?}"),
         NumberTarget::ZoneMin(c, i) => format!("num-zone-min-{c:?}-{i}"),
         NumberTarget::ZoneMax(c, i) => format!("num-zone-max-{c:?}-{i}"),

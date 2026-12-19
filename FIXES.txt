@@ -2700,3 +2700,30 @@ C4 (P2-10+P3-12/13, 64e47a1): installer — SHA256 драйверов проти
   на коротких страницах не виден. Заменены все 4 места (страницы настроек,
   инспектор маппинга, палитра команд, список профилей). Smoke-тест хелпера.
 Проверка: fmt, clippy -D warnings оба таргета, 469 тестов (+1).
+
+2026-12-19 — Внутренняя + наружная мёртвая зона, двухручковый слайдер (t2)
+Файлы: input-engine/analog.rs, profile.rs, engine.rs (тест);
+  flystation-ui/widgets/range_slider.rs (новый), widgets/stick_view.rs,
+  widgets/mod.rs, pages/analog.rs, app/update_analog.rs, number_edit.rs,
+  app/helpers.rs, app/tests.rs; docs/PROFILES.md/.en.md.
+Запрос владельца: настройка и внутренней, и наружной мёртвой зоны для стиков
+  и триггеров; на слайдере две точки — левая внутренняя, правая наружная.
+Движок: StickSettings/TriggerSettings получили outer_deadzone (serde default
+  1.0 = выключена, skip_serializing_if — старые профили не меняются);
+  apply_deadzone_ranged/process_stick_ranged/process_trigger_ranged:
+  |v|<=inner → 0, |v|>=outer → полный ход, между — линейное растяжение,
+  затем кривая; старые функции — обёртки с outer=1.0 (поведение сохранено).
+  Валидация: outer строго > inner и <= 1.0 (RU-сообщения).
+UI: новый canvas-виджет RangeSlider (паттерн curve_view): rail 4px как у
+  slider_style, рабочий диапазон между ручками — accent, мёртвые сегменты
+  подкрашены danger; перетаскивание любой ручки, клик по rail двигает
+  ближайшую, min gap 0.01, шаг 0.01, release = один undo-шаг; ручные поля
+  «внутр.»/«наруж.» (NumberTarget::OuterDeadzone). StickView рисует кольцо
+  наружной зоны и подсвечивает полный ход. Сообщения DeadzoneChanged/
+  OuterDeadzoneChanged взаимно ограничивают ручки.
+Тесты (+11): ranged-зоны (нули/растяжение/полный ход/инверсии/legacy-
+  эквивалентность), serde default/roundtrip, валидация outer, proptest
+  радиуса и триггера, интеграционный тест движка (полный ход раньше
+  физического конца), UI-тест правок и min gap, логика виджета (шаг,
+  clamp, выбор ручки).
+Проверка: fmt, clippy -D warnings оба таргета, 480 тестов.
