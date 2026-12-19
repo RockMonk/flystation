@@ -345,7 +345,11 @@ impl MockBackend {
         let toml = profile.to_toml().unwrap_or_default();
         Self {
             profile_toml: std::sync::Mutex::new(toml),
-            rumble_library: std::sync::Mutex::new(Vec::new()),
+            // Offline demo: the bundled default library is browsable
+            // without a daemon (user request 2026-12-19).
+            rumble_library: std::sync::Mutex::new(
+                input_engine::rumble::RumblePatternLibrary::bundled_defaults().patterns,
+            ),
         }
     }
 
@@ -680,5 +684,38 @@ mod tests {
         assert!(profile.validate().is_ok());
         let applied = mock.apply_profile(toml).await.expect("mock apply");
         assert!(!applied.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mock_backend_seeds_bundled_rumble_library() {
+        use input_engine::rumble::{RumblePattern, RumbleStep};
+        let mock = MockBackend::new();
+        let lib = mock.list_rumble_patterns().await.expect("mock library");
+        assert_eq!(lib.len(), 12);
+        assert!(lib.iter().any(|p| p.name == "pistol"));
+        // Descriptions survive a save round-trip; delete removes the pattern.
+        let mut edited = lib.iter().find(|p| p.name == "pistol").unwrap().clone();
+        edited.description = Some("свой пистолет".into());
+        mock.save_rumble_pattern(edited).await.unwrap();
+        let lib = mock.list_rumble_patterns().await.unwrap();
+        assert_eq!(lib.len(), 12);
+        assert_eq!(
+            lib.iter()
+                .find(|p| p.name == "pistol")
+                .unwrap()
+                .description
+                .as_deref(),
+            Some("свой пистолет")
+        );
+        let own = RumblePattern {
+            name: "custom".into(),
+            steps: vec![RumbleStep::Pause { ms: 5 }],
+            looped: false,
+            description: None,
+        };
+        mock.save_rumble_pattern(own).await.unwrap();
+        assert_eq!(mock.list_rumble_patterns().await.unwrap().len(), 13);
+        mock.delete_rumble_pattern("custom".into()).await.unwrap();
+        assert_eq!(mock.list_rumble_patterns().await.unwrap().len(), 12);
     }
 }

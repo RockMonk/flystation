@@ -2755,3 +2755,31 @@ UI: новый canvas-виджет RangeSlider (паттерн curve_view): rail
   reset/переключение режимов, proptest диапазона, serde default/roundtrip,
   валидация, интеграционный тест движка, UI-тест clamp/маршрутизации.
 Проверка: fmt, clippy -D warnings оба таргета, 488 тестов.
+
+2026-12-19 — Библиотека из 12 вибропаттернов + описания (t4)
+Файлы: assets/rumble-patterns.toml (новый), input-engine/rumble.rs, profile.rs
+  (тест), engine.rs (тест); flystationd/ipc.rs (seed+тесты), session_common.rs
+  (тест); flystation-ui/pages/rumble_patterns.rs, app/update_rumble_patterns.rs,
+  adapter.rs (MockBackend+тест), app/tests.rs; docs/PROFILES.md/.en.md.
+Запрос владельца: ~12 разных паттернов вибрации в библиотеку (пистолет —
+  короткое вибро, автомат — повторяющееся и т.п.), описания короткие но понятные.
+Реализация: RumblePattern получил необязательное description (serde default,
+  skip_serializing_if — старые файлы не меняются); RumblePatternLibrary —
+  поле seeded (маркеры) и bundled_defaults() через include_str! из
+  assets/rumble-patterns.toml: pistol, rifle (цикл), burst (очередь по 3),
+  shotgun, sniper, machinegun (цикл), explosion, heartbeat (цикл), engine
+  (цикл), phone (цикл), notify, sword — у каждого короткое RU-описание.
+  merge_bundled_defaults(): каждый паттерн предлагается ОДИН раз по имени;
+  удалённые/заменённые пользователем не воскрешаются, лимит 64 соблюдён.
+  Демон: load_rumble_library_at() мержит defaults в память при чтении
+  (файл не переписывается чтением; персист на следующем Save/Delete).
+  UI: описание в списке библиотеки (muted, под именем) и поле «Описание»
+  в редакторе (DescriptionChanged, пустое → None); MockBackend seeded для
+  офлайн-демо. Имена не конфликтуют с занятыми shot/recoil/preview/patternN.
+Тесты (+5): валидация/полнота shipped TOML (12 имён, описания, looped-флаги,
+  отсутствие коллизий), merge once/user-wins/лимит 64, serde description+seeded
+  (старые файлы парсятся), seed-персист в демоне (удалённый не возвращается,
+  свой вариант имени сохраняется, чтение не пишет файл), UI-описание
+  (правка/Select из библиотеки/пустое очищает), mock-библиотека (12 паттернов,
+  save/delete roundtrip с описанием).
+Проверка: fmt, clippy -D warnings оба таргета, 493 теста.

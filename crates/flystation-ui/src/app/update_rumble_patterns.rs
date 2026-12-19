@@ -34,6 +34,7 @@ pub(crate) fn update_rumble_patterns(
                 name: format!("pattern{n}"),
                 steps: vec![default_rumble_step()],
                 looped: false,
+                description: None,
             });
             Task::none()
         }
@@ -72,6 +73,12 @@ pub(crate) fn update_rumble_patterns(
         RumblePatternsMessage::NameChanged(s) => {
             if let Some(p) = &mut state.rumble_edit {
                 p.name = s;
+            }
+            Task::none()
+        }
+        RumblePatternsMessage::DescriptionChanged(s) => {
+            if let Some(p) = &mut state.rumble_edit {
+                p.description = if s.trim().is_empty() { None } else { Some(s) };
             }
             Task::none()
         }

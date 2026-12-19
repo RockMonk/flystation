@@ -776,6 +776,7 @@ impl IpcServer {
                     name: "preview".into(),
                     steps,
                     looped,
+                    description: None,
                 };
                 if let Err(e) = pattern.validate() {
                     return Response::error(format!("неверный паттерн: {e}"));
@@ -1398,23 +1399,42 @@ pub fn rumble_library_path() -> PathBuf {
         .join("rumble-patterns.toml")
 }
 
-/// Reads the library; a missing/invalid file → empty library
-/// (the daemon keeps working, as with profiles).
+/// Reads the library; a missing/invalid file → the bundled defaults
+/// (the daemon keeps working, as with profiles). Bundled defaults are
+/// seeded ONCE per name (user request 2026-12-19): patterns the user
+/// deleted or replaced are never resurrected — the `seeded` marker list
+/// in the library file tracks what was already offered.
 fn load_rumble_library() -> input_engine::rumble::RumblePatternLibrary {
-    let Ok(text) = std::fs::read_to_string(rumble_library_path()) else {
-        return Default::default();
-    };
-    toml::from_str(&text).unwrap_or_default()
+    load_rumble_library_at(&rumble_library_path())
+}
+
+/// Path-parameterized load (testable). The merge happens in memory; it is
+/// persisted on the next save (a Save/Delete request), so an untouched
+/// library file is not rewritten just by reading it.
+fn load_rumble_library_at(path: &std::path::Path) -> input_engine::rumble::RumblePatternLibrary {
+    let mut lib: input_engine::rumble::RumblePatternLibrary = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| toml::from_str(&text).ok())
+        .unwrap_or_default();
+    lib.merge_bundled_defaults();
+    lib
 }
 
 fn save_rumble_library(lib: &input_engine::rumble::RumblePatternLibrary) -> std::io::Result<()> {
-    let path = rumble_library_path();
+    save_rumble_library_to(&rumble_library_path(), lib)
+}
+
+/// Path-parameterized save (testable): atomic write, parent dirs created.
+fn save_rumble_library_to(
+    path: &std::path::Path,
+    lib: &input_engine::rumble::RumblePatternLibrary,
+) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let text = toml::to_string(lib)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    write_file_atomic(&path, &text)
+    write_file_atomic(path, &text)
 }
 
 /// Resolves `Layer.rumble` references to patterns: definitions embedded in
@@ -1530,6 +1550,50 @@ mod tests {
         ));
         std::fs::create_dir_all(d.join("profiles")).unwrap();
         d
+    }
+
+    #[test]
+    fn rumble_library_seeds_bundled_defaults_once() {
+        let base = tmp_base("rumble-seed");
+        let path = base.join("rumble-patterns.toml");
+        // Missing file → the 12 bundled defaults appear.
+        let lib = load_rumble_library_at(&path);
+        assert_eq!(lib.patterns.len(), 12);
+        assert!(lib.get("pistol").is_some());
+        assert!(lib.get("sword").is_some());
+        assert_eq!(lib.seeded.len(), 12);
+        // Reading does not write the file.
+        assert!(!path.exists());
+        // Persisted library: a deleted default stays deleted (seeded marker).
+        let mut lib = lib;
+        assert!(lib.remove("pistol"));
+        save_rumble_library_to(&path, &lib).unwrap();
+        let back = load_rumble_library_at(&path);
+        assert_eq!(back.patterns.len(), 11);
+        assert!(back.get("pistol").is_none());
+        // A user pattern with a bundled name is kept, not overwritten.
+        let mut lib = back;
+        let own = input_engine::rumble::RumblePattern {
+            name: "rifle".into(),
+            steps: vec![input_engine::rumble::RumbleStep::Rumble {
+                left: 10,
+                right: 10,
+                left_trigger: 0,
+                right_trigger: 0,
+                duration_ms: 20,
+            }],
+            looped: false,
+            description: Some("мой вариант".into()),
+        };
+        lib.upsert(own);
+        save_rumble_library_to(&path, &lib).unwrap();
+        let back = load_rumble_library_at(&path);
+        assert_eq!(
+            back.get("rifle").unwrap().description.as_deref(),
+            Some("мой вариант")
+        );
+        assert_eq!(back.patterns.len(), 11);
+        std::fs::remove_dir_all(base).ok();
     }
 
     #[test]
@@ -1828,6 +1892,7 @@ mod tests {
                 duration_ms: 60,
             }],
             looped: true,
+            description: None,
         };
         // The profile references a pattern but does not embed it.
         let mut p = input_engine::profile::Profile::default();
@@ -1853,6 +1918,7 @@ mod tests {
             name: "recoil".into(),
             steps: vec![RumbleStep::Pause { ms: 10 }],
             looped: false,
+            description: None,
         });
         p2.layers[0].rumble.insert(
             "RB".into(),

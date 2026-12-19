@@ -1310,6 +1310,7 @@ mod tests {
                 duration_ms: 60,
             }],
             looped: true,
+            description: None,
         }];
         p.resolve_rumble_library(&lib);
         assert_eq!(p.rumble_patterns.len(), 1);

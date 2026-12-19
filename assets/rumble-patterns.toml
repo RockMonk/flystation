@@ -1,0 +1,269 @@
+# Bundled rumble pattern library (user request 2026-12-19).
+# Seeded into the user's global library (~/.config/flystation/rumble-patterns.toml
+# or %APPDATA%\flystation\rumble-patterns.toml) ONCE per name: patterns the user
+# deleted or replaced are never resurrected (the `seeded` marker list in the
+# library file tracks what was already offered).
+# Format: input_engine::rumble::RumblePatternLibrary. Strengths 0..=255,
+# rumble duration 1..=10000 ms, pause 0..=60000 ms, <= 64 steps/pattern.
+# Trigger motors (left_trigger/right_trigger) default to 0 — they exist only
+# on the Vader 4 Pro; the daemon zeroes them on other models anyway.
+
+[[patterns]]
+name = "pistol"
+description = "Пистолет: одиночный короткий выстрел."
+looped = false
+
+[[patterns.steps]]
+type = "rumble"
+left = 255
+right = 255
+duration_ms = 70
+
+[[patterns]]
+name = "rifle"
+description = "Автомат: очередь коротких импульсов (цикл, пока зажата кнопка)."
+looped = true
+
+[[patterns.steps]]
+type = "rumble"
+left = 220
+right = 220
+duration_ms = 55
+
+[[patterns.steps]]
+type = "pause"
+ms = 45
+
+[[patterns]]
+name = "burst"
+description = "Очередь из трёх выстрелов (отсечка по 3)."
+looped = false
+
+[[patterns.steps]]
+type = "rumble"
+left = 235
+right = 235
+duration_ms = 50
+
+[[patterns.steps]]
+type = "pause"
+ms = 45
+
+[[patterns.steps]]
+type = "rumble"
+left = 235
+right = 235
+duration_ms = 50
+
+[[patterns.steps]]
+type = "pause"
+ms = 45
+
+[[patterns.steps]]
+type = "rumble"
+left = 235
+right = 235
+duration_ms = 50
+
+[[patterns]]
+name = "shotgun"
+description = "Дробовик: мощный удар с быстрым затуханием."
+looped = false
+
+[[patterns.steps]]
+type = "rumble"
+left = 255
+right = 255
+duration_ms = 120
+
+[[patterns.steps]]
+type = "rumble"
+left = 150
+right = 150
+duration_ms = 90
+
+[[patterns.steps]]
+type = "rumble"
+left = 70
+right = 70
+duration_ms = 70
+
+[[patterns]]
+name = "sniper"
+description = "Снайперская винтовка: тяжёлый одиночный выстрел с отдачей."
+looped = false
+
+[[patterns.steps]]
+type = "rumble"
+left = 255
+right = 255
+duration_ms = 160
+
+[[patterns.steps]]
+type = "pause"
+ms = 30
+
+[[patterns.steps]]
+type = "rumble"
+left = 90
+right = 90
+duration_ms = 120
+
+[[patterns]]
+name = "machinegun"
+description = "Пулемёт: быстрая непрерывная очередь (цикл)."
+looped = true
+
+[[patterns.steps]]
+type = "rumble"
+left = 200
+right = 200
+duration_ms = 35
+
+[[patterns.steps]]
+type = "pause"
+ms = 25
+
+[[patterns]]
+name = "explosion"
+description = "Взрыв: мощный удар и долгое затухание."
+looped = false
+
+[[patterns.steps]]
+type = "rumble"
+left = 255
+right = 255
+duration_ms = 350
+
+[[patterns.steps]]
+type = "rumble"
+left = 180
+right = 180
+duration_ms = 300
+
+[[patterns.steps]]
+type = "rumble"
+left = 100
+right = 100
+duration_ms = 250
+
+[[patterns.steps]]
+type = "rumble"
+left = 45
+right = 45
+duration_ms = 250
+
+[[patterns]]
+name = "heartbeat"
+description = "Сердцебиение: два удара и пауза (цикл)."
+looped = true
+
+[[patterns.steps]]
+type = "rumble"
+left = 190
+right = 190
+duration_ms = 90
+
+[[patterns.steps]]
+type = "pause"
+ms = 130
+
+[[patterns.steps]]
+type = "rumble"
+left = 150
+right = 150
+duration_ms = 80
+
+[[patterns.steps]]
+type = "pause"
+ms = 550
+
+[[patterns]]
+name = "engine"
+description = "Двигатель: низкая вибрация с пульсацией (цикл)."
+looped = true
+
+[[patterns.steps]]
+type = "rumble"
+left = 65
+right = 65
+duration_ms = 400
+
+[[patterns.steps]]
+type = "rumble"
+left = 95
+right = 95
+duration_ms = 120
+
+[[patterns.steps]]
+type = "rumble"
+left = 65
+right = 65
+duration_ms = 280
+
+[[patterns]]
+name = "phone"
+description = "Звонок телефона: двойные гудки (цикл)."
+looped = true
+
+[[patterns.steps]]
+type = "rumble"
+left = 200
+right = 200
+duration_ms = 350
+
+[[patterns.steps]]
+type = "pause"
+ms = 150
+
+[[patterns.steps]]
+type = "rumble"
+left = 200
+right = 200
+duration_ms = 350
+
+[[patterns.steps]]
+type = "pause"
+ms = 900
+
+[[patterns]]
+name = "notify"
+description = "Уведомление: два лёгких импульса."
+looped = false
+
+[[patterns.steps]]
+type = "rumble"
+left = 150
+right = 150
+duration_ms = 60
+
+[[patterns.steps]]
+type = "pause"
+ms = 70
+
+[[patterns.steps]]
+type = "rumble"
+left = 150
+right = 150
+duration_ms = 60
+
+[[patterns]]
+name = "sword"
+description = "Удар мечом: резкий удар с коротким отзвуком."
+looped = false
+
+[[patterns.steps]]
+type = "rumble"
+left = 255
+right = 255
+duration_ms = 45
+
+[[patterns.steps]]
+type = "pause"
+ms = 30
+
+[[patterns.steps]]
+type = "rumble"
+left = 110
+right = 110
+duration_ms = 90

@@ -51,6 +51,11 @@ pub struct RumblePattern {
     pub steps: Vec<RumbleStep>,
     #[serde(default)]
     pub looped: bool,
+    /// Optional short human-readable description (user request 2026-12-19:
+    /// the bundled library patterns explain what they feel like). Shown in
+    /// the library panel; not used by the engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 impl RumblePattern {
@@ -159,9 +164,43 @@ pub struct RumbleBinding {
 pub struct RumblePatternLibrary {
     #[serde(default)]
     pub patterns: Vec<RumblePattern>,
+    /// Names of bundled defaults already offered to this library (user
+    /// request 2026-12-19). Seeding adds each bundled pattern once; a
+    /// deleted or user-replaced default is never resurrected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seeded: Vec<String>,
 }
 
 impl RumblePatternLibrary {
+    /// The bundled default library shipped with the app (12 patterns:
+    /// pistol, rifle, burst, shotgun, sniper, machinegun, explosion,
+    /// heartbeat, engine, phone, notify, sword). Embedded at compile time
+    /// from `assets/rumble-patterns.toml`; a test validates the file.
+    pub fn bundled_defaults() -> Self {
+        const TOML: &str = include_str!("../../../assets/rumble-patterns.toml");
+        toml::from_str(TOML).expect("bundled rumble-patterns.toml must parse")
+    }
+
+    /// Seed bundled defaults not present in this library yet. Each name is
+    /// offered ONCE (recorded in `seeded`): user edits and deletions win.
+    /// Existing user patterns with a bundled name are kept untouched.
+    /// Respects MAX_RUMBLE_PATTERNS.
+    pub fn merge_bundled_defaults(&mut self) {
+        for p in Self::bundled_defaults().patterns {
+            if self.seeded.iter().any(|n| n == &p.name) {
+                continue;
+            }
+            self.seeded.push(p.name.clone());
+            if self.patterns.iter().any(|e| e.name == p.name) {
+                continue; // the user's own version wins
+            }
+            if self.patterns.len() >= MAX_RUMBLE_PATTERNS {
+                continue;
+            }
+            self.patterns.push(p);
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.patterns.len() > MAX_RUMBLE_PATTERNS {
             return Err(format!("паттернов не больше {MAX_RUMBLE_PATTERNS}"));
@@ -215,6 +254,7 @@ mod tests {
                 RumbleStep::Pause { ms: 40 },
             ],
             looped: true,
+            description: None,
         }
     }
 
@@ -255,6 +295,7 @@ mod tests {
             name: "p".into(),
             steps: vec![RumbleStep::Pause { ms: 10 }],
             looped: true,
+            description: None,
         };
         assert!(no_rumble.validate().is_err(), "looped без rumble");
         no_rumble.looped = false;
@@ -329,5 +370,101 @@ mod tests {
         assert_eq!(lib, back);
         let empty: RumblePatternLibrary = toml::from_str("").unwrap();
         assert!(empty.patterns.is_empty());
+    }
+
+    #[test]
+    fn bundled_defaults_are_valid_and_complete() {
+        let lib = RumblePatternLibrary::bundled_defaults();
+        lib.validate().unwrap();
+        assert_eq!(lib.patterns.len(), 12);
+        for name in [
+            "pistol",
+            "rifle",
+            "burst",
+            "shotgun",
+            "sniper",
+            "machinegun",
+            "explosion",
+            "heartbeat",
+            "engine",
+            "phone",
+            "notify",
+            "sword",
+        ] {
+            let p = lib
+                .get(name)
+                .unwrap_or_else(|| panic!("нет паттерна {name}"));
+            // Every bundled pattern carries a short description.
+            assert!(
+                p.description
+                    .as_deref()
+                    .is_some_and(|d| !d.trim().is_empty()),
+                "{name}"
+            );
+        }
+        // No collisions with profile-embedded names or UI auto-naming.
+        for taken in ["shot", "recoil", "preview", "pattern1"] {
+            assert!(lib.get(taken).is_none(), "{taken}");
+        }
+        assert!(lib.get("rifle").unwrap().looped);
+        assert!(!lib.get("pistol").unwrap().looped);
+    }
+
+    #[test]
+    fn merge_bundled_defaults_once_and_user_wins() {
+        let mut lib = RumblePatternLibrary::default();
+        lib.merge_bundled_defaults();
+        assert_eq!(lib.patterns.len(), 12);
+        assert_eq!(lib.seeded.len(), 12);
+        // Idempotent.
+        lib.merge_bundled_defaults();
+        assert_eq!(lib.patterns.len(), 12);
+        // A deleted default does not come back.
+        assert!(lib.remove("pistol"));
+        lib.merge_bundled_defaults();
+        assert!(lib.get("pistol").is_none());
+        assert_eq!(lib.patterns.len(), 11);
+        // A user pattern with a bundled name is kept untouched.
+        let mut own = recoil();
+        own.name = "rifle".into();
+        own.description = Some("свой".into());
+        lib.upsert(own);
+        lib.merge_bundled_defaults();
+        assert_eq!(
+            lib.get("rifle").unwrap().description.as_deref(),
+            Some("свой")
+        );
+        assert_eq!(lib.patterns.len(), 11);
+        // The 64-pattern cap is respected; names are still marked offered.
+        let mut full = RumblePatternLibrary::default();
+        for i in 0..MAX_RUMBLE_PATTERNS {
+            let mut p = recoil();
+            p.name = format!("user{i}");
+            full.upsert(p);
+        }
+        full.merge_bundled_defaults();
+        assert_eq!(full.patterns.len(), MAX_RUMBLE_PATTERNS);
+        assert!(full.validate().is_ok());
+        assert_eq!(full.seeded.len(), 12);
+    }
+
+    #[test]
+    fn description_and_seeded_serde() {
+        let mut lib = RumblePatternLibrary::default();
+        lib.merge_bundled_defaults();
+        let text = toml::to_string(&lib).unwrap();
+        assert!(text.contains("seeded"));
+        assert!(text.contains("description"));
+        let back: RumblePatternLibrary = toml::from_str(&text).unwrap();
+        assert_eq!(lib, back);
+        // Old files without seeded/description parse with defaults.
+        let old: RumblePatternLibrary = toml::from_str(
+            "[[patterns]]\nname = \"x\"\nlooped = false\n[[patterns.steps]]\ntype = \"pause\"\nms = 5\n",
+        )
+        .unwrap();
+        assert!(old.seeded.is_empty());
+        assert!(old.patterns[0].description.is_none());
+        // A None description is not serialized.
+        assert!(!toml::to_string(&recoil()).unwrap().contains("description"));
     }
 }
