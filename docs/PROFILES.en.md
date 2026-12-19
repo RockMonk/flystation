@@ -54,6 +54,8 @@ Layers are described by `[[layers]]` blocks. Inside a layer, `layers.map.<BUTTON
 
 A Shift action holds the target layer while the button is pressed. Slots are switched via `[[slot_hotkeys]]`, and button combinations via `[[shortcuts]]`.
 
+A detailed layer guide (chain/nesting semantics, zone Shift, resets on layer change, UI management, the 10-layer limit, FAQ) — [LAYERS.en.md](LAYERS.en.md).
+
 One button can have multiple actions on different activators: the main action (`layers.map` + an optional `layers.activators.<BUTTON>`) plus extra bindings `[[layers.activator_bindings]]` — each with its own activator kind (`single`/`double`/`triple`/`long`/`release`), window/threshold parameters and action. A binding firing launches its action as a 50 ms pulse, like the main action with a legacy activator. One activator kind per button is occupied by only one binding (the main action with a non-Start activator counts as an occupied kind); Start is not set for bindings (it is the main action), Shift is not supported in bindings. A binding's button must have a main action in `map`.
 
 ```toml

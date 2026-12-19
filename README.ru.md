@@ -198,6 +198,7 @@ CI: GitHub Actions, матрица **ubuntu + windows** (fmt/clippy/test) плю
 
 - [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) — как устроено, модуль за модулем
 - [`docs/PROFILES.md`](./docs/PROFILES.md) — справочник TOML-профилей
+- [`docs/LAYERS.md`](./docs/LAYERS.md) — инструкция по Shift-слоям (семантика, UI, FAQ)
 - [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md) — двойной ввод, native, права
 - [`docs/DEVICE_SUPPORT_RESEARCH.md`](./docs/DEVICE_SUPPORT_RESEARCH.md) — исследование протоколов
 - [`docs/WINDOWS.md`](./docs/WINDOWS.md) — Windows-порт (W0–W7): установка, запуск, чеклист живой проверки

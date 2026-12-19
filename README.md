@@ -199,6 +199,7 @@ originals); the README itself is English-first with a [Russian version](./README
 
 - [`docs/ARCHITECTURE.en.md`](./docs/ARCHITECTURE.en.md) — how it works, module by module
 - [`docs/PROFILES.en.md`](./docs/PROFILES.en.md) — TOML profile reference
+- [`docs/LAYERS.en.md`](./docs/LAYERS.en.md) — Shift layers guide (semantics, UI, FAQ)
 - [`docs/TROUBLESHOOTING.en.md`](./docs/TROUBLESHOOTING.en.md) — double input, native mode, permissions
 - [`docs/DEVICE_SUPPORT_RESEARCH.en.md`](./docs/DEVICE_SUPPORT_RESEARCH.en.md) — protocol & device research
 - [`docs/PROTOCOL-V4P.en.md`](./docs/PROTOCOL-V4P.en.md) — Vader 4 Pro protocol notes
