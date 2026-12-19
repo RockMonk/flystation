@@ -729,6 +729,9 @@ impl Profile {
                         .into(),
                 );
             }
+            if !s.filtering.is_finite() || !(-1.0..=1.0).contains(&s.filtering) {
+                return Err("фильтрация стика вне -1.0..=1.0".into());
+            }
             if !s.curve.is_valid() {
                 return Err("невалидная кривая стика".into());
             }
@@ -1273,6 +1276,8 @@ mod tests {
             "[analog.left_stick]\ndeadzone = 0.2\nouter_deadzone = 0.1\n",
             "[analog.left_stick]\ndeadzone = 0.2\nouter_deadzone = 0.2\n",
             "[analog.right_trigger]\ndeadzone = 0.1\nouter_deadzone = 1.5\n",
+            "[analog.left_stick]\nfiltering = 1.5\n",
+            "[analog.right_stick]\nfiltering = -2.0\n",
         ] {
             assert!(
                 Profile::from_toml(&format!("{base}{bad}")).is_err(),

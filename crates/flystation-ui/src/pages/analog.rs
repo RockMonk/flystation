@@ -145,6 +145,8 @@ pub enum AnalogMessage {
     DeadzoneChanged(f32),
     /// Outer deadzone handle of the two-handle range slider (2026-12-19).
     OuterDeadzoneChanged(f32),
+    /// Stick filtering slider: -1 (jitter) ..= 1 (smooth), 0 = raw.
+    StickFilteringChanged(f32),
     ApplyCurvePreset(CurvePreset),
     ExponentChanged(f32),
     /// Dragging a custom-curve point on the graph.
@@ -478,6 +480,23 @@ pub fn outer_deadzone_mut(profile: &mut Profile, control: AnalogControl) -> &mut
         AnalogControl::RightStick => &mut profile.analog.right_stick.outer_deadzone,
         AnalogControl::LeftTrigger => &mut profile.analog.left_trigger.outer_deadzone,
         AnalogControl::RightTrigger => &mut profile.analog.right_trigger.outer_deadzone,
+    }
+}
+
+/// Stick filtering (-1 jitter ..= 1 smooth); triggers have none.
+pub fn filtering_of(profile: &Profile, control: AnalogControl) -> f32 {
+    match control {
+        AnalogControl::LeftStick => profile.analog.left_stick.filtering,
+        AnalogControl::RightStick => profile.analog.right_stick.filtering,
+        _ => 0.0,
+    }
+}
+
+pub fn filtering_mut(profile: &mut Profile, control: AnalogControl) -> Option<&mut f32> {
+    match control {
+        AnalogControl::LeftStick => Some(&mut profile.analog.left_stick.filtering),
+        AnalogControl::RightStick => Some(&mut profile.analog.right_stick.filtering),
+        _ => None,
     }
 }
 
@@ -977,6 +996,34 @@ pub fn control_editor<'a>(
             .size(12)
             .style(theme::muted_style),
     );
+    // Stick filtering (user request 2026-12-19): jitter↔smooth, an analog
+    // of the GameSir Nexus RC-filtering slider. Sticks only.
+    if control.is_stick() {
+        let filtering = filtering_of(profile, control);
+        col = col.push(
+            row![
+                text("Фильтрация").size(13),
+                text("Jitter").size(11).style(theme::muted_style),
+                slider(-1.0..=1.0, filtering, AnalogMessage::StickFilteringChanged)
+                    .style(theme::slider_style)
+                    .step(0.05_f32)
+                    .on_release(AnalogMessage::SliderReleased),
+                text("Smooth").size(11).style(theme::muted_style),
+                nf(
+                    NumberTarget::StickFiltering(control),
+                    format!("{filtering:.2}"),
+                    number_edit,
+                ),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+        );
+        col = col.push(
+            text("Jitter — сырой сигнал, резкие движения усиливаются (точнее, но шумнее); 0 — без обработки; Smooth — сглаживание дрожания ценой небольшой задержки. Аналог RC-фильтра GameSir Nexus; искусственный шум не добавляется.")
+                .size(12)
+                .style(theme::muted_style),
+        );
+    }
     let curve = curve_of(profile, control);
     let mut curve_row = row![text("Кривая").size(13).style(theme::muted_style)]
         .spacing(6)

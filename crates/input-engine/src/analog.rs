@@ -377,6 +377,16 @@ pub struct StickSettings {
         skip_serializing_if = "is_default_outer_deadzone"
     )]
     pub outer_deadzone: f32,
+    /// Stick signal filtering, -1.0..=1.0 (user request 2026-12-19, an
+    /// analog of the GameSir Nexus "RC filtering" jitter↔smooth slider):
+    /// 0 — raw passthrough; >0 — low-pass smoothing (EMA, time constant up
+    /// to 150 ms) that suppresses sensor noise/tremor at the cost of a
+    /// small lag; <0 — velocity emphasis ("jitter" end): changes are
+    /// amplified up to 2x for a snappier, rawer feel. No artificial noise
+    /// is injected (the GameSir dither variant became an aim-assist exploit
+    /// and was removed by the vendor — we deliberately do not replicate it).
+    #[serde(default, skip_serializing_if = "is_default_filtering")]
+    pub filtering: f32,
     #[serde(default)]
     pub curve: Curve,
     #[serde(default)]
@@ -400,11 +410,16 @@ fn is_default_outer_deadzone(v: &f32) -> bool {
     *v == 1.0
 }
 
+fn is_default_filtering(v: &f32) -> bool {
+    *v == 0.0
+}
+
 impl Default for StickSettings {
     fn default() -> Self {
         Self {
             deadzone: default_stick_deadzone(),
             outer_deadzone: default_outer_deadzone(),
+            filtering: 0.0,
             curve: Curve::Linear,
             invert_x: false,
             invert_y: false,
@@ -553,6 +568,75 @@ pub fn process_trigger_ranged(value: u8, inner: f32, outer: f32, curve: &Curve) 
     (curved * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
+/// Maximum time constant of the smooth low-pass at filtering = 1.0 (ms).
+/// 150 ms is a strong but usable smoothing for aiming; the alpha is
+/// dt-based, so the feel is independent of the device report rate.
+pub const FILTER_TAU_MAX_MS: f32 = 150.0;
+
+/// Per-stick filter state (user request 2026-12-19, GameSir Nexus-style
+/// jitter↔smooth filtering). Pure logic; the engine owns one per stick
+/// and resets them on profile switch like the other processors.
+#[derive(Debug, Clone, Default)]
+pub struct StickFilter {
+    prev_raw_x: f32,
+    prev_raw_y: f32,
+    prev_smooth_x: f32,
+    prev_smooth_y: f32,
+    primed: bool,
+}
+
+impl StickFilter {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Filter normalized axes (-1.0..=1.0). `filtering`: >0 — EMA low-pass
+    /// (smooth): out = prev + alpha*(raw - prev), alpha = 1 - exp(-dt/tau),
+    /// tau = filtering * FILTER_TAU_MAX_MS; <0 — velocity emphasis (jitter):
+    /// out = raw + k*(raw - prev_raw), k = -filtering (a stable FIR
+    /// high-boost — changes are amplified, constant input stays exact);
+    /// 0 — passthrough. The first frame primes the state with the raw value.
+    pub fn apply(&mut self, x: f32, y: f32, filtering: f32, dt_ms: f32) -> (f32, f32) {
+        let x = x.clamp(-1.0, 1.0);
+        let y = y.clamp(-1.0, 1.0);
+        let f = filtering.clamp(-1.0, 1.0);
+        if !self.primed {
+            self.primed = true;
+            self.prev_raw_x = x;
+            self.prev_raw_y = y;
+            self.prev_smooth_x = x;
+            self.prev_smooth_y = y;
+            return (x, y);
+        }
+        let (ox, oy) = if f > 0.0 {
+            let tau = f * FILTER_TAU_MAX_MS;
+            let alpha = if dt_ms > 0.0 {
+                1.0 - (-dt_ms / tau).exp()
+            } else {
+                0.0
+            };
+            (
+                self.prev_smooth_x + alpha * (x - self.prev_smooth_x),
+                self.prev_smooth_y + alpha * (y - self.prev_smooth_y),
+            )
+        } else if f < 0.0 {
+            let k = -f;
+            (x + k * (x - self.prev_raw_x), y + k * (y - self.prev_raw_y))
+        } else {
+            (x, y)
+        };
+        let ox = ox.clamp(-1.0, 1.0);
+        let oy = oy.clamp(-1.0, 1.0);
+        self.prev_raw_x = x;
+        self.prev_raw_y = y;
+        // The smooth state tracks the raw value while smoothing is off, so
+        // re-enabling it continues from the current position (no jump).
+        self.prev_smooth_x = if f > 0.0 { ox } else { x };
+        self.prev_smooth_y = if f > 0.0 { oy } else { y };
+        (ox, oy)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,6 +744,18 @@ mod tests {
         let x = (0.75 * 32768.0) as i16;
         assert_eq!(s.process(x, 0), (32767, 0));
         assert_eq!(t.process(153), 255); // 0.6 >= outer 0.6
+                                         // Filtering defaults to 0, is skipped when default, and roundtrips.
+        let s0: StickSettings = toml::from_str("").unwrap();
+        assert_eq!(s0.filtering, 0.0);
+        assert!(!toml::to_string(&StickSettings::default())
+            .unwrap()
+            .contains("filtering"));
+        let sf = StickSettings {
+            filtering: -0.5,
+            ..Default::default()
+        };
+        let back: StickSettings = toml::from_str(&toml::to_string(&sf).unwrap()).unwrap();
+        assert_eq!(back, sf);
     }
 
     #[test]
@@ -827,6 +923,89 @@ mod tests {
         assert_eq!(process_trigger(128, 0.0, &exp), 64);
     }
 
+    #[test]
+    fn stick_filter_passthrough_and_prime() {
+        let mut f = StickFilter::default();
+        assert_eq!(f.apply(0.5, -0.5, 0.0, 10.0), (0.5, -0.5));
+        assert_eq!(f.apply(-0.2, 0.1, 0.0, 10.0), (-0.2, 0.1));
+        // The first frame primes the state with the raw value even when
+        // smoothing is on (no jump from an assumed zero).
+        let mut f = StickFilter::default();
+        assert_eq!(f.apply(0.5, 0.0, 1.0, 10.0), (0.5, 0.0));
+    }
+
+    #[test]
+    fn stick_filter_smooth_lags_then_converges() {
+        let mut f = StickFilter::default();
+        f.apply(0.0, 0.0, 1.0, 10.0); // prime at zero
+        let (mut x, _) = f.apply(1.0, 0.0, 1.0, 10.0);
+        assert!(x > 0.0 && x < 1.0, "{x}"); // lag: not full scale yet
+        let mut prev = x;
+        for _ in 0..300 {
+            x = f.apply(1.0, 0.0, 1.0, 10.0).0;
+            assert!(x >= prev - 1e-6, "monotonic approach: {x} < {prev}");
+            prev = x;
+        }
+        assert!((x - 1.0).abs() < 1e-3, "{x}");
+        // Zero dt freezes the smooth output (no time passed).
+        let frozen = f.apply(0.0, 0.0, 1.0, 0.0).0;
+        assert!((frozen - x).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stick_filter_smooth_is_report_rate_independent() {
+        // Same total time (100 ms), different frame granularity: the
+        // dt-based alpha composes exactly, so the results match.
+        let mut a = StickFilter::default();
+        a.apply(0.0, 0.0, 0.5, 1.0);
+        let mut xa = 0.0;
+        for _ in 0..100 {
+            xa = a.apply(1.0, 0.0, 0.5, 1.0).0;
+        }
+        let mut b = StickFilter::default();
+        b.apply(0.0, 0.0, 0.5, 10.0);
+        let mut xb = 0.0;
+        for _ in 0..10 {
+            xb = b.apply(1.0, 0.0, 0.5, 10.0).0;
+        }
+        assert!((xa - xb).abs() < 1e-3, "{xa} vs {xb}");
+    }
+
+    #[test]
+    fn stick_filter_jitter_boosts_changes_not_constants() {
+        let mut f = StickFilter::default();
+        f.apply(0.0, 0.0, -1.0, 10.0); // prime at zero
+                                       // k = 1: a 0.4 step is doubled for one frame (velocity emphasis).
+        let (x, _) = f.apply(0.4, 0.0, -1.0, 10.0);
+        assert!((x - 0.8).abs() < 1e-6, "{x}");
+        // A constant input settles back to the exact raw value.
+        let (x2, _) = f.apply(0.4, 0.0, -1.0, 10.0);
+        assert!((x2 - 0.4).abs() < 1e-6, "{x2}");
+        // The boost is clamped to the normalized range.
+        let (x3, _) = f.apply(1.0, 0.0, -1.0, 10.0);
+        assert!(x3 <= 1.0);
+        // Half strength: k = 0.5.
+        let mut g = StickFilter::default();
+        g.apply(0.0, 0.0, -0.5, 10.0);
+        let (xg, _) = g.apply(0.4, 0.0, -0.5, 10.0);
+        assert!((xg - 0.6).abs() < 1e-6, "{xg}");
+    }
+
+    #[test]
+    fn stick_filter_reset_and_mode_switch() {
+        let mut f = StickFilter::default();
+        f.apply(1.0, 1.0, 1.0, 10.0);
+        f.reset();
+        assert_eq!(f.apply(0.2, 0.2, 1.0, 10.0), (0.2, 0.2)); // re-prime
+                                                              // Switching smoothing off tracks the raw value: re-enabling it
+                                                              // continues from the current position instead of jumping.
+        let mut f = StickFilter::default();
+        f.apply(0.0, 0.0, 1.0, 10.0);
+        f.apply(1.0, 0.0, 0.0, 10.0);
+        let (x, _) = f.apply(1.0, 0.0, 1.0, 10.0);
+        assert!((x - 1.0).abs() < 1e-6, "{x}");
+    }
+
     proptest! {
         #[test]
         fn deadzone_output_in_range(v in -1.0f32..=1.0, dz in 0.0f32..=0.9) {
@@ -878,6 +1057,24 @@ mod tests {
             if (v as f32 / 255.0) <= inner {
                 prop_assert_eq!(out, 0);
             }
+        }
+
+        #[test]
+        fn stick_filter_output_in_range(
+            x in -1.0f32..=1.0,
+            y in -1.0f32..=1.0,
+            filtering in -1.0f32..=1.0,
+            dt_ms in 0.0f32..=100.0,
+        ) {
+            let mut f = StickFilter::default();
+            f.apply(0.0, 0.0, filtering, dt_ms);
+            let (ox, oy) = f.apply(x, y, filtering, dt_ms);
+            prop_assert!((-1.0..=1.0).contains(&ox));
+            prop_assert!((-1.0..=1.0).contains(&oy));
+            // Passthrough is exact.
+            let mut g = StickFilter::default();
+            g.apply(x, y, 0.0, dt_ms);
+            prop_assert_eq!(g.apply(x, y, 0.0, dt_ms), (x, y));
         }
 
         #[test]

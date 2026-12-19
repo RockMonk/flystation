@@ -1319,6 +1319,57 @@ fn outer_deadzone_edits_and_keeps_gap_with_inner() {
 }
 
 #[test]
+fn stick_filtering_edits_clamp_and_route() {
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        analog_control: AnalogControl::RightStick,
+        ..Default::default()
+    };
+    let filtering_of = |s: &FlyStation| {
+        s.draft
+            .as_ref()
+            .unwrap()
+            .current()
+            .analog
+            .right_stick
+            .filtering
+    };
+    // Slider towards smooth.
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::StickFilteringChanged(0.7)),
+    );
+    assert!((filtering_of(&state) - 0.7).abs() < 1e-6);
+    // Clamped to the engine limits.
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::StickFilteringChanged(5.0)),
+    );
+    assert_eq!(filtering_of(&state), 1.0);
+    // Manual entry towards jitter (comma separator accepted).
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::NumberEditStarted(
+            NumberTarget::StickFiltering(AnalogControl::RightStick),
+        )),
+    );
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::NumberTextChanged("-0,5".into())),
+    );
+    let _ = update(&mut state, Message::Analog(AnalogMessage::NumberSubmitted));
+    assert!((filtering_of(&state) + 0.5).abs() < 1e-6);
+    // Triggers have no filtering: the message is a no-op there.
+    state.analog_control = AnalogControl::LeftTrigger;
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::StickFilteringChanged(0.9)),
+    );
+    assert!((filtering_of(&state) + 0.5).abs() < 1e-6);
+    assert!(state.draft.as_ref().unwrap().current().validate().is_ok());
+}
+
+#[test]
 fn number_edit_routes_to_analog_device_and_motion() {
     let mut state = FlyStation {
         draft: Some(ProfileDraft::new(Profile::default())),

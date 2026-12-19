@@ -37,6 +37,17 @@ pub(crate) fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<
             });
             Task::none()
         }
+        AnalogMessage::StickFilteringChanged(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit_transient(|p| {
+                if let Some(f) = analog::filtering_mut(p, control) {
+                    *f = v.clamp(-1.0, 1.0);
+                }
+            });
+            Task::none()
+        }
         AnalogMessage::ApplyCurvePreset(preset) => {
             let Some(draft) = &mut state.draft else {
                 return Task::none();

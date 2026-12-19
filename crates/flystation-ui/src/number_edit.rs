@@ -23,6 +23,8 @@ pub enum NumberTarget {
     Deadzone(AnalogControl),
     /// Outer deadzone of the two-handle range slider (2026-12-19).
     OuterDeadzone(AnalogControl),
+    /// Stick filtering slider (-1 jitter ..= 1 smooth).
+    StickFiltering(AnalogControl),
     Exponent(AnalogControl),
     ZoneMin(AnalogControl, usize),
     ZoneMax(AnalogControl, usize),
@@ -80,6 +82,7 @@ pub fn input_id(target: &NumberTarget) -> text_input::Id {
         NumberTarget::ActivatorLong => "num-activator-long".to_string(),
         NumberTarget::Deadzone(c) => format!("num-deadzone-{c:?}"),
         NumberTarget::OuterDeadzone(c) => format!("num-outer-deadzone-{c:?}"),
+        NumberTarget::StickFiltering(c) => format!("num-stick-filtering-{c:?}"),
         NumberTarget::Exponent(c) => format!("num-exponent-{c:?}"),
         NumberTarget::ZoneMin(c, i) => format!("num-zone-min-{c:?}-{i}"),
         NumberTarget::ZoneMax(c, i) => format!("num-zone-max-{c:?}-{i}"),
