@@ -2836,3 +2836,21 @@ UI: новый canvas-виджет RangeSlider (паттерн curve_view): rail
   артефакты CI windows-package (FlyStation-Setup-x64.exe +
   FlyStation-windows-x64.zip); релизы v0.2.0-alpha и v0.2.0-alpha-windows
   (pre-release, по существующему паттерну двух релизов).
+
+2026-12-19 — Публикация v0.2.0-alpha: релизы Linux + Windows опубликованы
+Релизы (pre-release, коммит 3d50d7a18f92ea6d71dc645e2d9fb5207cbf6d53):
+  - https://github.com/RockMonk/flystation/releases/tag/v0.2.0-alpha
+    FlyStation-0.2.0-alpha-x86_64.AppImage (11986112 байт)
+    sha256 6a69376b88595e765c18722b2b731d3e990ec35fb16440128bb8127df464dee6
+  - https://github.com/RockMonk/flystation/releases/tag/v0.2.0-alpha-windows
+    FlyStation-Setup-x64.exe (16391688 байт)
+    sha256 e3085a88322ace6e39570ca2a2ac0411a1637551ce186242333eab53a435b5fe
+    FlyStation-windows-x64.zip (9157546 байт)
+    sha256 cf46466394af0f395798cd2accc9f985b279f99862169a9f403f4ba10bb88c49
+Сборка: AppImage — packaging/build-appimage.sh локально (cli --version =
+  0.2.0-alpha, GUI smoke OK, libudev/libcap bundled); Windows — CI run
+  50526802727 (все 6 jobs success: test ubuntu/windows, windows-package,
+  vigem-client, audit, deny), артефакты скачаны и проверены (состав ZIP,
+  PE-заголовок, версия 0.2.0-alpha в cli/daemon/installer-ресурсах).
+Верификация публикации: ассеты скачаны обратно со страницы релизов,
+  sha256 всех трёх совпадают с исходными.
