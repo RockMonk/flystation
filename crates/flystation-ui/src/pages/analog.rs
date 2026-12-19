@@ -15,6 +15,7 @@ use crate::theme;
 use crate::widgets::curve_view::CurveView;
 use crate::widgets::icon::{self, Icon, Tone};
 use crate::widgets::number_field::number_field;
+use crate::widgets::range_slider::{RangeEdit, RangeSlider};
 use crate::widgets::stick_view::StickView;
 use flystation_ipc::LiveState;
 use iced::widget::{
@@ -142,6 +143,8 @@ pub enum AnalogMessage {
     Ignore,
     SelectControl(AnalogControl),
     DeadzoneChanged(f32),
+    /// Outer deadzone handle of the two-handle range slider (2026-12-19).
+    OuterDeadzoneChanged(f32),
     ApplyCurvePreset(CurvePreset),
     ExponentChanged(f32),
     /// Dragging a custom-curve point on the graph.
@@ -456,6 +459,25 @@ pub fn deadzone_mut(profile: &mut Profile, control: AnalogControl) -> &mut f32 {
         AnalogControl::RightStick => &mut profile.analog.right_stick.deadzone,
         AnalogControl::LeftTrigger => &mut profile.analog.left_trigger.deadzone,
         AnalogControl::RightTrigger => &mut profile.analog.right_trigger.deadzone,
+    }
+}
+
+/// Outer deadzone of the selected control (default 1.0 — no outer zone).
+pub fn outer_deadzone_of(profile: &Profile, control: AnalogControl) -> f32 {
+    match control {
+        AnalogControl::LeftStick => profile.analog.left_stick.outer_deadzone,
+        AnalogControl::RightStick => profile.analog.right_stick.outer_deadzone,
+        AnalogControl::LeftTrigger => profile.analog.left_trigger.outer_deadzone,
+        AnalogControl::RightTrigger => profile.analog.right_trigger.outer_deadzone,
+    }
+}
+
+pub fn outer_deadzone_mut(profile: &mut Profile, control: AnalogControl) -> &mut f32 {
+    match control {
+        AnalogControl::LeftStick => &mut profile.analog.left_stick.outer_deadzone,
+        AnalogControl::RightStick => &mut profile.analog.right_stick.outer_deadzone,
+        AnalogControl::LeftTrigger => &mut profile.analog.left_trigger.outer_deadzone,
+        AnalogControl::RightTrigger => &mut profile.analog.right_trigger.outer_deadzone,
     }
 }
 
@@ -835,17 +857,29 @@ pub fn control_editor<'a>(
     match live {
         Some(live) => {
             if control.is_stick() {
-                let (x, y, dz) = match control {
-                    AnalogControl::LeftStick => {
-                        (live.lx, live.ly, profile.analog.left_stick.deadzone)
-                    }
-                    _ => (live.rx, live.ry, profile.analog.right_stick.deadzone),
+                let (x, y, dz, odz) = match control {
+                    AnalogControl::LeftStick => (
+                        live.lx,
+                        live.ly,
+                        profile.analog.left_stick.deadzone,
+                        profile.analog.left_stick.outer_deadzone,
+                    ),
+                    _ => (
+                        live.rx,
+                        live.ry,
+                        profile.analog.right_stick.deadzone,
+                        profile.analog.right_stick.outer_deadzone,
+                    ),
                 };
-                let stick: Element<'a, String> =
-                    canvas::Canvas::new(StickView { x, y, deadzone: dz })
-                        .width(Length::Fixed(150.0))
-                        .height(Length::Fixed(150.0))
-                        .into();
+                let stick: Element<'a, String> = canvas::Canvas::new(StickView {
+                    x,
+                    y,
+                    deadzone: dz,
+                    outer_deadzone: odz,
+                })
+                .width(Length::Fixed(150.0))
+                .height(Length::Fixed(150.0))
+                .into();
                 col = col.push(
                     row![
                         stick.map(|_| AnalogMessage::Ignore),
@@ -896,21 +930,52 @@ pub fn control_editor<'a>(
     col = col.push(controls_row.wrap());
 
     let dz = deadzone_of(profile, control);
+    let odz = outer_deadzone_of(profile, control);
+    // Two-handle range slider (user request 2026-12-19): left handle —
+    // inner deadzone, right handle — outer deadzone (full scale from it).
+    let range: Element<'a, RangeEdit> = canvas::Canvas::new(RangeSlider {
+        inner: dz,
+        outer: odz,
+    })
+    .width(Length::Fill)
+    .height(Length::Fixed(24.0))
+    .into();
     col = col.push(
         row![
-            text(format!("Мёртвая зона: {dz:.2}")).size(13),
-            slider(0.0..=0.9, dz, AnalogMessage::DeadzoneChanged)
-                .style(theme::slider_style)
-                .step(0.01_f32)
-                .on_release(AnalogMessage::SliderReleased),
-            nf(
-                NumberTarget::Deadzone(control),
-                format!("{dz:.2}"),
-                number_edit,
-            ),
+            text("Мёртвая зона").size(13),
+            range.map(|e| match e {
+                RangeEdit::InnerChanged(v) => AnalogMessage::DeadzoneChanged(v),
+                RangeEdit::OuterChanged(v) => AnalogMessage::OuterDeadzoneChanged(v),
+                RangeEdit::Released => AnalogMessage::SliderReleased,
+            }),
+            column![
+                text("внутр.").size(11).style(theme::muted_style),
+                nf(
+                    NumberTarget::Deadzone(control),
+                    format!("{dz:.2}"),
+                    number_edit,
+                ),
+            ]
+            .spacing(2)
+            .align_x(iced::Alignment::Center),
+            column![
+                text("наруж.").size(11).style(theme::muted_style),
+                nf(
+                    NumberTarget::OuterDeadzone(control),
+                    format!("{odz:.2}"),
+                    number_edit,
+                ),
+            ]
+            .spacing(2)
+            .align_x(iced::Alignment::Center),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),
+    );
+    col = col.push(
+        text("Левая точка — внутренняя зона (до неё вход = 0), правая — наружная (от неё — полный ход). Между точками ход растягивается линейно.")
+            .size(12)
+            .style(theme::muted_style),
     );
     let curve = curve_of(profile, control);
     let mut curve_row = row![text("Кривая").size(13).style(theme::muted_style)]

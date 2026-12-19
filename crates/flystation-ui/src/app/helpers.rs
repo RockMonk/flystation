@@ -360,6 +360,13 @@ pub(crate) fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
                 AnalogMessage::DeadzoneChanged(value.clamp(0.0, 0.9) as f32),
             );
         }
+        NumberTarget::OuterDeadzone(c) => {
+            state.analog_control = c;
+            return update_analog(
+                state,
+                AnalogMessage::OuterDeadzoneChanged(value.clamp(0.0, 1.0) as f32),
+            );
+        }
         NumberTarget::Exponent(c) => {
             state.analog_control = c;
             return update_analog(

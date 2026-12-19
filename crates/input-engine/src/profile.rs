@@ -720,6 +720,15 @@ impl Profile {
             if !(0.0..=0.9).contains(&s.deadzone) {
                 return Err("deadzone стика вне 0.0..=0.9".into());
             }
+            if !s.outer_deadzone.is_finite()
+                || s.outer_deadzone <= s.deadzone
+                || s.outer_deadzone > 1.0
+            {
+                return Err(
+                    "наружная мёртвая зона стика должна быть больше внутренней и не выше 1.0"
+                        .into(),
+                );
+            }
             if !s.curve.is_valid() {
                 return Err("невалидная кривая стика".into());
             }
@@ -728,6 +737,15 @@ impl Profile {
         for t in [&self.analog.left_trigger, &self.analog.right_trigger] {
             if !(0.0..=0.9).contains(&t.deadzone) {
                 return Err("deadzone триггера вне 0.0..=0.9".into());
+            }
+            if !t.outer_deadzone.is_finite()
+                || t.outer_deadzone <= t.deadzone
+                || t.outer_deadzone > 1.0
+            {
+                return Err(
+                    "наружная мёртвая зона триггера должна быть больше внутренней и не выше 1.0"
+                        .into(),
+                );
             }
             if !t.curve.is_valid() {
                 return Err("невалидная кривая триггера".into());
@@ -1249,6 +1267,22 @@ mod tests {
         assert!(Profile::from_toml(bad_deadzone).is_err());
         let empty_layer_name = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"\"\n";
         assert!(Profile::from_toml(empty_layer_name).is_err());
+        // Outer deadzone must be above the inner one and at most 1.0.
+        let base = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n";
+        for bad in [
+            "[analog.left_stick]\ndeadzone = 0.2\nouter_deadzone = 0.1\n",
+            "[analog.left_stick]\ndeadzone = 0.2\nouter_deadzone = 0.2\n",
+            "[analog.right_trigger]\ndeadzone = 0.1\nouter_deadzone = 1.5\n",
+        ] {
+            assert!(
+                Profile::from_toml(&format!("{base}{bad}")).is_err(),
+                "{bad}"
+            );
+        }
+        // A valid inner+outer pair loads.
+        let good = format!("{base}[analog.right_stick]\ndeadzone = 0.1\nouter_deadzone = 0.8\n");
+        let p = Profile::from_toml(&good).unwrap();
+        assert_eq!(p.analog.right_stick.outer_deadzone, 0.8);
     }
 
     #[test]

@@ -16,7 +16,25 @@ pub(crate) fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<
             let Some(draft) = &mut state.draft else {
                 return Task::none();
             };
-            draft.edit_transient(|p| *analog::deadzone_mut(p, control) = v.clamp(0.0, 0.9));
+            draft.edit_transient(|p| {
+                // The inner handle stays below the outer one (min gap 0.01).
+                let outer = analog::outer_deadzone_of(p, control);
+                *analog::deadzone_mut(p, control) = v
+                    .clamp(0.0, 0.9)
+                    .min((outer - crate::widgets::range_slider::MIN_GAP).max(0.0));
+            });
+            Task::none()
+        }
+        AnalogMessage::OuterDeadzoneChanged(v) => {
+            let Some(draft) = &mut state.draft else {
+                return Task::none();
+            };
+            draft.edit_transient(|p| {
+                let inner = analog::deadzone_of(p, control);
+                *analog::outer_deadzone_mut(p, control) = v
+                    .clamp(0.0, 1.0)
+                    .max((inner + crate::widgets::range_slider::MIN_GAP).min(1.0));
+            });
             Task::none()
         }
         AnalogMessage::ApplyCurvePreset(preset) => {

@@ -2138,6 +2138,35 @@ mod tests {
     }
 
     #[test]
+    fn outer_deadzone_full_scale_early() {
+        // User request 2026-12-19: the outer deadzone reaches full travel
+        // before the physical end of the stick/trigger.
+        let mut p = profile_with(BTreeMap::new());
+        p.analog.left_stick.deadzone = 0.1;
+        p.analog.left_stick.outer_deadzone = 0.5;
+        p.analog.right_trigger.deadzone = 0.1;
+        p.analog.right_trigger.outer_deadzone = 0.5;
+        let mut e = Engine::new(p);
+        let input = DeviceState {
+            lx: (0.5 * 32768.0) as i16,
+            rt: 128, // ~0.502 >= outer 0.5
+            ..DeviceState::default()
+        };
+        let out = e.process(&input, 0);
+        assert_eq!(out.pad.lx, 32767);
+        assert_eq!(out.pad.rt, 255);
+        // Between inner and outer — proportional; inside inner — zero.
+        let input = DeviceState {
+            lx: (0.3 * 32768.0) as i16,
+            rt: 20, // ~0.078 <= inner 0.1
+            ..DeviceState::default()
+        };
+        let out = e.process(&input, 10);
+        assert!(out.pad.lx > 0 && out.pad.lx < 32767, "{}", out.pad.lx);
+        assert_eq!(out.pad.rt, 0);
+    }
+
+    #[test]
     fn mute_m1() {
         let mut map = BTreeMap::new();
         map.insert(

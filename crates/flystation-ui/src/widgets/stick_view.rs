@@ -1,4 +1,4 @@
-//! Stick visualizer on canvas (stage 6.4): circle, deadzone
+//! Stick visualizer on canvas (stage 6.4): circle, inner/outer deadzone
 //! and the current deflection dot from LiveState.
 
 use iced::widget::canvas::{self, Frame, Geometry, Path};
@@ -9,6 +9,9 @@ pub struct StickView {
     pub x: i16,
     pub y: i16,
     pub deadzone: f32,
+    /// Outer deadzone (user request 2026-12-19): the ring where deflection
+    /// becomes full scale. 1.0 — no outer zone (the ring is not drawn).
+    pub outer_deadzone: f32,
 }
 
 impl canvas::Program<String> for StickView {
@@ -44,6 +47,17 @@ impl canvas::Program<String> for StickView {
                     .with_width(1.0),
             );
         }
+        // Outer deadzone ring: deflections at/above it are full scale.
+        let oz_radius = radius * self.outer_deadzone.clamp(0.0, 1.0);
+        if self.outer_deadzone < 1.0 && oz_radius > dz_radius + 1.0 {
+            let oz = Path::circle(center, oz_radius);
+            frame.stroke(
+                &oz,
+                canvas::Stroke::default()
+                    .with_color(Color::from_rgb(0.80, 0.45, 0.45))
+                    .with_width(1.0),
+            );
+        }
         let cross_h = Path::line(
             Point::new(center.x - radius, center.y),
             Point::new(center.x + radius, center.y),
@@ -60,7 +74,10 @@ impl canvas::Program<String> for StickView {
         let px = center.x + (self.x as f32 / 32768.0) * radius;
         let py = center.y + (self.y as f32 / 32768.0) * radius;
         let mag = ((self.x as f32 / 32768.0).powi(2) + (self.y as f32 / 32768.0).powi(2)).sqrt();
-        let dot_color = if mag > self.deadzone {
+        let dot_color = if mag >= self.outer_deadzone {
+            // Full scale reached (outer deadzone) — bright accent.
+            Color::from_rgb(0.25, 0.85, 0.95)
+        } else if mag > self.deadzone {
             Color::from_rgb(0.20, 0.65, 0.30)
         } else {
             Color::from_rgb(0.60, 0.62, 0.66)

@@ -1251,6 +1251,74 @@ fn zone_mapping_editor_all_button_modes() {
 }
 
 #[test]
+fn outer_deadzone_edits_and_keeps_gap_with_inner() {
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        analog_control: AnalogControl::LeftTrigger,
+        ..Default::default()
+    };
+    let outer_of = |s: &FlyStation| {
+        s.draft
+            .as_ref()
+            .unwrap()
+            .current()
+            .analog
+            .left_trigger
+            .outer_deadzone
+    };
+    let inner_of = |s: &FlyStation| {
+        s.draft
+            .as_ref()
+            .unwrap()
+            .current()
+            .analog
+            .left_trigger
+            .deadzone
+    };
+    // Right handle of the range slider -> outer 0.6.
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::OuterDeadzoneChanged(0.6)),
+    );
+    assert!((outer_of(&state) - 0.6).abs() < 1e-6);
+    // The inner handle cannot cross the outer: min gap 0.01.
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::DeadzoneChanged(0.9)),
+    );
+    assert!(
+        (inner_of(&state) - 0.59).abs() < 1e-6,
+        "{}",
+        inner_of(&state)
+    );
+    // The outer handle cannot cross the inner either.
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::OuterDeadzoneChanged(0.1)),
+    );
+    assert!(
+        (outer_of(&state) - 0.60).abs() < 1e-6,
+        "{}",
+        outer_of(&state)
+    );
+    // Manual number entry routes to the outer deadzone too.
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::NumberEditStarted(
+            NumberTarget::OuterDeadzone(AnalogControl::LeftTrigger),
+        )),
+    );
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::NumberTextChanged("0,8".into())),
+    );
+    let _ = update(&mut state, Message::Analog(AnalogMessage::NumberSubmitted));
+    assert!((outer_of(&state) - 0.8).abs() < 1e-6);
+    // The resulting profile is valid (outer > inner).
+    assert!(state.draft.as_ref().unwrap().current().validate().is_ok());
+}
+
+#[test]
 fn number_edit_routes_to_analog_device_and_motion() {
     let mut state = FlyStation {
         draft: Some(ProfileDraft::new(Profile::default())),

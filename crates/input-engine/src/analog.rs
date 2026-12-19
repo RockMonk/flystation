@@ -94,12 +94,23 @@ impl Curve {
 /// Deadzone for a signed value -1.0..=1.0: values inside the zone become 0,
 /// the remainder is linearly stretched to 0.0..=1.0.
 pub fn apply_deadzone(value: f32, deadzone: f32) -> f32 {
-    let dz = deadzone.clamp(0.0, 0.9);
+    apply_deadzone_ranged(value, deadzone, 1.0)
+}
+
+/// Inner + outer deadzone for a signed value -1.0..=1.0 (user request
+/// 2026-12-19): |v| <= inner → 0; |v| >= outer → full scale (±1);
+/// in between — linearly stretched to 0.0..=1.0. The outer zone is
+/// clamped to (inner, 1.0]; outer = 1.0 is the legacy inner-only behavior.
+pub fn apply_deadzone_ranged(value: f32, inner: f32, outer: f32) -> f32 {
+    let inner = inner.clamp(0.0, 0.9);
+    let outer = outer.clamp(inner + 0.01, 1.0);
     let a = value.abs();
-    if a <= dz {
+    if a <= inner {
         0.0
+    } else if a >= outer {
+        value.signum()
     } else {
-        ((a - dz) / (1.0 - dz)).clamp(0.0, 1.0) * value.signum()
+        ((a - inner) / (outer - inner)).clamp(0.0, 1.0) * value.signum()
     }
 }
 
@@ -356,9 +367,16 @@ pub fn validate_zones(zones: &[AnalogZone], trigger: bool) -> Result<(), String>
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StickSettings {
-    /// Radial deadzone, 0.0..=0.9. Default is 0.08.
+    /// Radial inner deadzone, 0.0..=0.9. Default is 0.08.
     #[serde(default = "default_stick_deadzone")]
     pub deadzone: f32,
+    /// Radial outer deadzone, (deadzone, 1.0]: deflections at/above it are
+    /// full scale (user request 2026-12-19). Default 1.0 — no outer zone.
+    #[serde(
+        default = "default_outer_deadzone",
+        skip_serializing_if = "is_default_outer_deadzone"
+    )]
+    pub outer_deadzone: f32,
     #[serde(default)]
     pub curve: Curve,
     #[serde(default)]
@@ -374,10 +392,19 @@ fn default_stick_deadzone() -> f32 {
     0.08
 }
 
+fn default_outer_deadzone() -> f32 {
+    1.0
+}
+
+fn is_default_outer_deadzone(v: &f32) -> bool {
+    *v == 1.0
+}
+
 impl Default for StickSettings {
     fn default() -> Self {
         Self {
             deadzone: default_stick_deadzone(),
+            outer_deadzone: default_outer_deadzone(),
             curve: Curve::Linear,
             invert_x: false,
             invert_y: false,
@@ -387,13 +414,15 @@ impl Default for StickSettings {
 }
 
 impl StickSettings {
-    /// Process a pair of stick axes (i16). Radial deadzone + curve
-    /// on the magnitude, direction preserved. Inversions are applied afterwards.
+    /// Process a pair of stick axes (i16). Radial inner+outer deadzone +
+    /// curve on the magnitude, direction preserved. Inversions are applied
+    /// afterwards.
     pub fn process(&self, x: i16, y: i16) -> (i16, i16) {
-        process_stick(
+        process_stick_ranged(
             x,
             y,
             self.deadzone,
+            self.outer_deadzone,
             &self.curve,
             self.invert_x,
             self.invert_y,
@@ -407,6 +436,13 @@ impl StickSettings {
 pub struct TriggerSettings {
     #[serde(default = "default_trigger_deadzone")]
     pub deadzone: f32,
+    /// Outer deadzone, (deadzone, 1.0]: press depth at/above it is full
+    /// scale (user request 2026-12-19). Default 1.0 — no outer zone.
+    #[serde(
+        default = "default_outer_deadzone",
+        skip_serializing_if = "is_default_outer_deadzone"
+    )]
+    pub outer_deadzone: f32,
     #[serde(default)]
     pub curve: Curve,
     /// Zones by trigger press depth 0.0..=1.0 (Phase 4).
@@ -422,6 +458,7 @@ impl Default for TriggerSettings {
     fn default() -> Self {
         Self {
             deadzone: default_trigger_deadzone(),
+            outer_deadzone: default_outer_deadzone(),
             curve: Curve::Linear,
             zones: Vec::new(),
         }
@@ -430,16 +467,32 @@ impl Default for TriggerSettings {
 
 impl TriggerSettings {
     pub fn process(&self, value: u8) -> u8 {
-        process_trigger(value, self.deadzone, &self.curve)
+        process_trigger_ranged(value, self.deadzone, self.outer_deadzone, &self.curve)
     }
 }
 
-/// Radial stick processing: deadzone on the magnitude, then the curve.
+/// Radial stick processing: inner deadzone on the magnitude, then the curve.
 /// Input/output are i16 (-32768..=32767), direction preserved.
+/// Legacy inner-only form — outer = 1.0.
 pub fn process_stick(
     x: i16,
     y: i16,
     deadzone: f32,
+    curve: &Curve,
+    invert_x: bool,
+    invert_y: bool,
+) -> (i16, i16) {
+    process_stick_ranged(x, y, deadzone, 1.0, curve, invert_x, invert_y)
+}
+
+/// Radial stick processing with inner AND outer deadzone (user request
+/// 2026-12-19): magnitude <= inner → 0; >= outer → full scale; in between —
+/// linearly stretched, then the curve. Direction preserved, radius clamped.
+pub fn process_stick_ranged(
+    x: i16,
+    y: i16,
+    inner: f32,
+    outer: f32,
     curve: &Curve,
     invert_x: bool,
     invert_y: bool,
@@ -450,11 +503,16 @@ pub fn process_stick(
     if mag <= 1e-6 {
         return (0, 0);
     }
-    let dz = deadzone.clamp(0.0, 0.9);
-    if mag <= dz {
+    let inner = inner.clamp(0.0, 0.9);
+    let outer = outer.clamp(inner + 0.01, 1.0);
+    if mag <= inner {
         return (0, 0);
     }
-    let scaled = (mag - dz) / (1.0 - dz);
+    let scaled = if mag >= outer {
+        1.0
+    } else {
+        (mag - inner) / (outer - inner)
+    };
     let curved = curve.apply_unsigned(scaled);
     let scale = curved / mag;
     let mut ox = fx * scale;
@@ -478,11 +536,19 @@ pub fn process_stick(
     (ox_i, oy_i)
 }
 
-/// Trigger processing: deadzone + curve. Input/output are u8 (0..=255).
+/// Trigger processing: inner deadzone + curve. Input/output are u8 (0..=255).
+/// Legacy inner-only form — outer = 1.0.
 pub fn process_trigger(value: u8, deadzone: f32, curve: &Curve) -> u8 {
+    process_trigger_ranged(value, deadzone, 1.0, curve)
+}
+
+/// Trigger processing with inner AND outer deadzone (user request
+/// 2026-12-19): depth <= inner → 0; >= outer → 255; in between — linearly
+/// stretched, then the curve.
+pub fn process_trigger_ranged(value: u8, inner: f32, outer: f32, curve: &Curve) -> u8 {
     let v = value as f32 / 255.0;
-    let after_dz = apply_deadzone(v, deadzone);
-    // apply_deadzone on 0..=1 yields unsigned 0..=1, the curve is unsigned.
+    let after_dz = apply_deadzone_ranged(v, inner, outer);
+    // apply_deadzone_ranged on 0..=1 yields unsigned 0..=1, the curve is unsigned.
     let curved = curve.apply_unsigned(after_dz);
     (curved * 255.0).round().clamp(0.0, 255.0) as u8
 }
@@ -501,6 +567,99 @@ mod tests {
         assert!((apply_deadzone(-0.6, 0.2) + 0.5).abs() < 1e-6);
         assert_eq!(apply_deadzone(1.0, 0.2), 1.0);
         assert_eq!(apply_deadzone(0.5, 0.0), 0.5);
+    }
+
+    #[test]
+    fn ranged_deadzone_inner_outer_and_full_scale() {
+        // Inside the inner zone — zero; at/above the outer — full scale.
+        assert_eq!(apply_deadzone_ranged(0.1, 0.2, 0.6), 0.0);
+        assert_eq!(apply_deadzone_ranged(-0.2, 0.2, 0.6), 0.0);
+        assert_eq!(apply_deadzone_ranged(0.6, 0.2, 0.6), 1.0);
+        assert_eq!(apply_deadzone_ranged(-0.9, 0.2, 0.6), -1.0);
+        // Between: linear stretch inner..outer -> 0..1.
+        assert!((apply_deadzone_ranged(0.4, 0.2, 0.6) - 0.5).abs() < 1e-6);
+        assert!((apply_deadzone_ranged(-0.3, 0.2, 0.6) + 0.25).abs() < 1e-6);
+        // outer = 1.0 is exactly the legacy inner-only behavior.
+        for v in [-1.0, -0.5, -0.1, 0.0, 0.1, 0.5, 1.0] {
+            assert_eq!(apply_deadzone_ranged(v, 0.2, 1.0), apply_deadzone(v, 0.2));
+        }
+        // Defensive clamp: outer <= inner is lifted to inner + 0.01.
+        assert_eq!(apply_deadzone_ranged(0.5, 0.2, 0.1), 1.0);
+    }
+
+    #[test]
+    fn stick_ranged_reaches_full_scale_at_outer() {
+        // inner 0.2, outer 0.6: a deflection above 0.6 is already full scale
+        // (0.65 * 32768 truncates to an i16 slightly below 0.65, still >= 0.6).
+        let x = (0.65 * 32768.0) as i16;
+        let (ox, oy) = process_stick_ranged(x, 0, 0.2, 0.6, &Curve::Linear, false, false);
+        assert_eq!((ox, oy), (32767, 0));
+        // Halfway between inner and outer -> half scale.
+        let mid = (0.4 * 32768.0) as i16;
+        let (ox, _) = process_stick_ranged(mid, 0, 0.2, 0.6, &Curve::Linear, false, false);
+        assert!((ox as f32 - 16384.0).abs() < 2.0, "{ox}");
+        // Inside inner -> zero; direction and inversions preserved.
+        let small = (0.1 * 32768.0) as i16;
+        assert_eq!(
+            process_stick_ranged(small, 0, 0.2, 0.6, &Curve::Linear, false, false),
+            (0, 0)
+        );
+        let (ox, oy) = process_stick_ranged(0, x, 0.2, 0.6, &Curve::Linear, true, false);
+        assert_eq!((ox, oy), (0, 32767));
+        // Legacy wrapper unchanged.
+        assert_eq!(
+            process_stick(32767, 0, 0.0, &Curve::Linear, false, false),
+            (32767, 0)
+        );
+    }
+
+    #[test]
+    fn trigger_ranged_reaches_full_scale_at_outer() {
+        // inner 0.1, outer 0.5: depth 0.5 (~128) is already 255.
+        assert_eq!(process_trigger_ranged(128, 0.1, 0.5, &Curve::Linear), 255);
+        assert_eq!(process_trigger_ranged(255, 0.1, 0.5, &Curve::Linear), 255);
+        // Inside inner -> 0; halfway -> ~128.
+        assert_eq!(process_trigger_ranged(20, 0.1, 0.5, &Curve::Linear), 0);
+        let mid = process_trigger_ranged(77, 0.1, 0.5, &Curve::Linear); // ~0.3
+        assert!((mid as i32 - 128).abs() <= 2, "{mid}");
+        // outer = 1.0 equals the legacy form.
+        for v in [0u8, 10, 128, 200, 255] {
+            assert_eq!(
+                process_trigger_ranged(v, 0.1, 1.0, &Curve::Linear),
+                process_trigger(v, 0.1, &Curve::Linear)
+            );
+        }
+    }
+
+    #[test]
+    fn outer_deadzone_serde_default_and_roundtrip() {
+        // Old profiles without outer_deadzone parse with the 1.0 default.
+        let s: StickSettings = toml::from_str("deadzone = 0.1\n").unwrap();
+        assert_eq!(s.outer_deadzone, 1.0);
+        let t: TriggerSettings = toml::from_str("").unwrap();
+        assert_eq!(t.outer_deadzone, 1.0);
+        // The default is not serialized (profiles stay clean).
+        let text = toml::to_string(&StickSettings::default()).unwrap();
+        assert!(!text.contains("outer_deadzone"), "{text}");
+        // A custom outer roundtrips.
+        let s = StickSettings {
+            outer_deadzone: 0.7,
+            deadzone: 0.2,
+            ..Default::default()
+        };
+        let back: StickSettings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        let t = TriggerSettings {
+            outer_deadzone: 0.6,
+            deadzone: 0.1,
+            ..Default::default()
+        };
+        let back: TriggerSettings = toml::from_str(&toml::to_string(&t).unwrap()).unwrap();
+        assert_eq!(back, t);
+        // Settings::process uses the outer zone (0.75 is above outer 0.7).
+        let x = (0.75 * 32768.0) as i16;
+        assert_eq!(s.process(x, 0), (32767, 0));
+        assert_eq!(t.process(153), 255); // 0.6 >= outer 0.6
     }
 
     #[test]
@@ -696,6 +855,29 @@ mod tests {
             let (ox, oy) = process_stick(x, y, 0.08, &Curve::Linear, false, false);
             let mag = ((ox as f32).hypot(oy as f32)) as i32;
             prop_assert!(mag <= 32767);
+        }
+
+        #[test]
+        fn stick_ranged_magnitude_never_exceeds_max(
+            x in -32768i16..=32767,
+            y in -32768i16..=32767,
+            inner in 0.0f32..=0.9,
+            outer in 0.0f32..=1.0,
+        ) {
+            let (ox, oy) =
+                process_stick_ranged(x, y, inner, outer, &Curve::Linear, false, false);
+            let mag = ((ox as f32).hypot(oy as f32)) as i32;
+            prop_assert!(mag <= 32767);
+        }
+
+        #[test]
+        fn trigger_ranged_output_in_range(v in 0u8..=255, inner in 0.0f32..=0.9, outer in 0.0f32..=1.0) {
+            let out = process_trigger_ranged(v, inner, outer, &Curve::Linear);
+            // The outer zone can lift the output above the raw value (full
+            // scale before the physical end); u8 already caps it at 255.
+            if (v as f32 / 255.0) <= inner {
+                prop_assert_eq!(out, 0);
+            }
         }
 
         #[test]
