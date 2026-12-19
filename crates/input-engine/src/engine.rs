@@ -15,7 +15,7 @@
 //! in the virtual keyboard (audit 2026-12-04, P1).
 
 use crate::activators::{Activator, ActivatorConfig, ActivatorKind};
-use crate::analog::{parse_zone_action, parse_zone_target, ZoneAction};
+use crate::analog::{parse_zone_action, parse_zone_target, StickFilter, ZoneAction};
 use crate::combos::{ComboEvent, ComboPlayer};
 use crate::gyro::{virtual_gyro, GyroActivationMode, GyroProcessor};
 use crate::layers::{LayerStack, ShortcutDetector, SlotHotkeyDetector};
@@ -384,6 +384,9 @@ pub struct Engine {
     prev_gyro_activation_held: bool,
     prev_now_ms: Option<u64>,
     stick_mouse_processor: StickToMouseProcessor,
+    /// Per-stick jitter↔smooth filters (user request 2026-12-19): applied
+    /// to the raw signal before deadzone/curve; reset on profile switch.
+    stick_filters: [StickFilter; 2],
     mouse_stick_processor: MouseToStickProcessor,
     pending_mouse_delta: (i32, i32),
     /// Shift chain cache (audit 2026-12-13, P2-2): profiles without Shift
@@ -433,6 +436,13 @@ fn profile_zone_count(profile: &Profile) -> usize {
         + profile.analog.right_stick.zones.len()
         + profile.analog.left_trigger.zones.len()
         + profile.analog.right_trigger.zones.len()
+}
+
+/// Normalized stick-filter output back to the i16 stick scale. The 32768
+/// divisor/multiplier is a power of two, so with filtering off the
+/// i16 -> f32 -> i16 roundtrip is exact.
+fn filter_to_i16(v: f32) -> i16 {
+    (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16
 }
 
 /// Execute one source action (the button's main one or an activator
@@ -686,6 +696,7 @@ impl Engine {
             prev_gyro_activation_held: false,
             prev_now_ms: None,
             stick_mouse_processor: StickToMouseProcessor::new(),
+            stick_filters: Default::default(),
             mouse_stick_processor: MouseToStickProcessor::new(),
             pending_mouse_delta: (0, 0),
             profile,
@@ -817,6 +828,7 @@ impl Engine {
         self.prev_gyro_activation_held = false;
         self.prev_now_ms = None;
         self.stick_mouse_processor.reset();
+        self.stick_filters = Default::default();
         self.mouse_stick_processor.reset();
         self.pending_mouse_delta = (0, 0);
         let base = self
@@ -1002,8 +1014,28 @@ impl Engine {
                 *v = 0.0;
             }
         }
-        let (lx, ly) = self.profile.analog.left_stick.process(input.lx, input.ly);
-        let (rx, ry) = self.profile.analog.right_stick.process(input.rx, input.ry);
+        // Stick filtering (user request 2026-12-19, jitter↔smooth): applied
+        // to the raw signal before deadzone/curve. With filtering = 0 the
+        // i16 -> f32 -> i16 roundtrip is exact (32768 is a power of two), so
+        // the legacy behavior is preserved bit-for-bit.
+        let (flx, fly) = self.stick_filters[0].apply(
+            input.lx as f32 / 32768.0,
+            input.ly as f32 / 32768.0,
+            self.profile.analog.left_stick.filtering,
+            dt_ms,
+        );
+        let (frx, fry) = self.stick_filters[1].apply(
+            input.rx as f32 / 32768.0,
+            input.ry as f32 / 32768.0,
+            self.profile.analog.right_stick.filtering,
+            dt_ms,
+        );
+        let flx_i = filter_to_i16(flx);
+        let fly_i = filter_to_i16(fly);
+        let frx_i = filter_to_i16(frx);
+        let fry_i = filter_to_i16(fry);
+        let (lx, ly) = self.profile.analog.left_stick.process(flx_i, fly_i);
+        let (rx, ry) = self.profile.analog.right_stick.process(frx_i, fry_i);
         pad.lx = lx;
         pad.ly = ly;
         pad.rx = rx;
@@ -1023,21 +1055,22 @@ impl Engine {
         // the shifted layer was dead in a valid profile.
         // Zone magnitudes and zone lists are needed early: a zone's Shift mapping
         // affects the active layer of this very frame (like a Shift button).
-        // Magnitude is from the raw input, before deadzone and curve.
+        // Magnitude is from the filtered input (filtering = 0 → raw), before
+        // deadzone and curve — zones follow the same signal the pad gets.
         let stick_mag = |x: i16, y: i16| -> f32 {
             ((x as f32 / 32768.0).powi(2) + (y as f32 / 32768.0).powi(2))
                 .sqrt()
                 .clamp(0.0, 1.0)
         };
         let mags = [
-            stick_mag(input.lx, input.ly),
-            stick_mag(input.rx, input.ry),
+            stick_mag(flx_i, fly_i),
+            stick_mag(frx_i, fry_i),
             input.lt as f32 / 255.0,
             input.rt as f32 / 255.0,
         ];
         let stick_xy = [
-            (input.lx as f32 / 32768.0, input.ly as f32 / 32768.0),
-            (input.rx as f32 / 32768.0, input.ry as f32 / 32768.0),
+            (flx_i as f32 / 32768.0, fly_i as f32 / 32768.0),
+            (frx_i as f32 / 32768.0, fry_i as f32 / 32768.0),
             (0.0, 0.0),
             (0.0, 0.0),
         ];
@@ -2164,6 +2197,36 @@ mod tests {
         let out = e.process(&input, 10);
         assert!(out.pad.lx > 0 && out.pad.lx < 32767, "{}", out.pad.lx);
         assert_eq!(out.pad.rt, 0);
+    }
+
+    #[test]
+    fn stick_filtering_smooths_and_jitter_boosts() {
+        // User request 2026-12-19: per-stick jitter↔smooth filtering.
+        let mut p = profile_with(BTreeMap::new());
+        p.analog.left_stick.deadzone = 0.0;
+        p.analog.left_stick.filtering = 1.0; // smooth
+        p.analog.right_stick.deadzone = 0.0;
+        p.analog.right_stick.filtering = -1.0; // jitter (velocity emphasis)
+        let mut e = Engine::new(p);
+        let out = e.process(&DeviceState::default(), 0); // prime at zero
+        assert_eq!(out.pad.lx, 0);
+        assert_eq!(out.pad.rx, 0);
+        let step = DeviceState {
+            lx: 16384, // 0.5
+            rx: 8192,  // 0.25
+            ..DeviceState::default()
+        };
+        let out = e.process(&step, 10);
+        // Smooth: a partial deflection on the first step frame (lag).
+        assert!(out.pad.lx > 0 && out.pad.lx < 16384, "{}", out.pad.lx);
+        // Jitter: the change is boosted beyond the raw value (k=1 -> ~2x).
+        assert!(out.pad.rx > 8192, "{}", out.pad.rx);
+        // With filtering off the signal passes through exactly.
+        let mut p2 = profile_with(BTreeMap::new());
+        p2.analog.left_stick.deadzone = 0.0;
+        let mut e2 = Engine::new(p2);
+        let out = e2.process(&step, 0);
+        assert_eq!(out.pad.lx, 16384);
     }
 
     #[test]

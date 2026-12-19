@@ -2727,3 +2727,31 @@ UI: новый canvas-виджет RangeSlider (паттерн curve_view): rail
   физического конца), UI-тест правок и min gap, логика виджета (шаг,
   clamp, выбор ручки).
 Проверка: fmt, clippy -D warnings оба таргета, 480 тестов.
+
+2026-12-19 — Фильтрация стиков jitter↔smooth (t5, аналог GameSir Nexus RC filtering)
+Файлы: input-engine/analog.rs (StickFilter, filtering-поле), engine.rs
+  (интеграция+сброс), profile.rs (валидация); flystation-ui/pages/analog.rs,
+  app/update_analog.rs, number_edit.rs, app/helpers.rs, app/tests.rs;
+  docs/PROFILES.md/.en.md.
+Запрос владельца: слайдер фильтрации стиков как в GameSir Nexus (jitter↔smooth);
+  поискать в интернете что это и как работает, написать можно ли реализовать.
+Исследование (браузер, Google): у GameSir это «RC filtering» — по аналогии с
+  RC-фильтром нижних частот; smooth-сторона = low-pass (гасит шум/дрожь, ценой
+  лага на фликах); jitter-сторона = velocity emphasis/high-boost + у GameSir
+  также micro-jitter (dither) — dither стал aim-assist-эксплойтом (Apex/CDL,
+  ротационный аим-ассист), вендор убрал его в новых сборках после банов.
+Реализация: РЕАЛИЗУЕМО и реализовано. StickSettings.filtering -1..1 (default 0,
+  skip_serializing_if): >0 — EMA low-pass, alpha=1-exp(-dt/tau), tau=filtering*
+  150мс (dt-based → не зависит от частоты репортов 100/200/1000Гц); <0 —
+  устойчивый FIR high-boost out=raw+k*(raw-prev_raw), k=-filtering (усиление
+  изменений до 2x, константа проходит точно); 0 — passthrough. Искусственный
+  шум НЕ добавляется (сознательно не повторяем эксплойт). Состояние StickFilter
+  на стик в Engine, сброс при смене профиля; smooth-состояние следит за сырым
+  когда фильтр выключен (включение без скачка). Применяется до deadzone/curve;
+  зоны видят фильтрованный сигнал; radial — всегда сырой (как документировано).
+  UI: слайдер Jitter↔Smooth с ручным полем на каждого стика.
+Тесты (+8): passthrough/prime, лаг+монотонная сходимость, независимость от
+  частоты кадров (1мс×100 == 10мс×10), усиление шага и точность константы,
+  reset/переключение режимов, proptest диапазона, serde default/roundtrip,
+  валидация, интеграционный тест движка, UI-тест clamp/маршрутизации.
+Проверка: fmt, clippy -D warnings оба таргета, 488 тестов.
