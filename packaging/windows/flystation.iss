@@ -2,7 +2,7 @@
 ;
 ; Compile with Inno Setup 6 (ISCC.exe) - build-installer.ps1 does this and
 ; passes /DMyAppVersion from the workspace Cargo.toml (audit P2-10):
-;   ISCC /DMyAppVersion=0.1.1-alpha /DStagingDir=..\..\target\package\FlyStation flystation.iss
+;   ISCC /DMyAppVersion=0.2.0-alpha /DStagingDir=..\..\target\package\FlyStation flystation.iss
 ;
 ; StagingDir is produced by packaging\windows\package.ps1 (binaries + ViGEmClient.dll
 ; + licenses + sample profiles). Optional signed driver installers placed in
@@ -16,7 +16,7 @@
 ; visibility and virtual pads are restored before the files go away.
 
 #ifndef MyAppVersion
-#define MyAppVersion "0.1.1-alpha"
+#define MyAppVersion "0.2.0-alpha"
 #endif
 #ifndef StagingDir
 #define StagingDir "..\..\target\package\FlyStation"
