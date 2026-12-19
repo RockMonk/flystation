@@ -9,7 +9,7 @@
 //! values (ms, Hz, %, hex, key codes).
 
 use iced::widget::{button, container, scrollable, slider, text, text_input};
-use iced::{Background, Border, Color, Font, Theme};
+use iced::{Background, Border, Color, Element, Font, Theme};
 
 /// Dark theme — exact palette tokens.
 pub const BG: Color = hex(0x0B, 0x0E, 0x14);
@@ -452,8 +452,9 @@ pub fn danger_style_button(theme: &Theme, status: button::Status) -> button::Sty
     }
 }
 
-/// Custom scrollbar: 8px, thumb border_hover, hover/drag — accent,
-/// track transparent (mockup requirement).
+/// Custom scrollbar colors: thumb border_hover, hover/drag — accent,
+/// track transparent. The width is set by [`thin_scrollable`] (4 px rail
+/// and scroller, embedded with a 6 px gap); this style only colors it.
 pub fn scrollable_style(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
     let p = theme.palette();
     let dark = dark_flag(theme);
@@ -484,6 +485,26 @@ pub fn scrollable_style(theme: &Theme, status: scrollable::Status) -> scrollable
         horizontal_rail: rail(thumb),
         gap: None,
     }
+}
+
+/// Thin embedded scrollbar (user report 2026-12-19): iced's default
+/// scrollbar is 10 px wide and floats OVER the content, covering the right
+/// edge of settings panels (sticks/triggers/gyro inspectors). A 4 px rail
+/// and scroller with a 6 px spacing is embedded into the layout instead:
+/// it reserves its own space and never overlaps the content. The rail is
+/// transparent and the scroller is hidden when nothing overflows, so an
+/// always-present embedded scrollbar stays invisible on short pages.
+pub fn thin_scrollable<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> scrollable::Scrollable<'a, Message> {
+    scrollable(content)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(4.0)
+                .scroller_width(4.0)
+                .spacing(6),
+        ))
+        .style(scrollable_style)
 }
 
 /// Custom slider: rail SURFACE2/BORDER, accent fill,
@@ -608,5 +629,14 @@ mod tests {
             let _ = card_style(&th);
             let _ = ghost_style(&th, button::Status::Active);
         }
+    }
+
+    #[test]
+    fn thin_scrollable_builds_into_element() {
+        // Smoke: the thin embedded scrollbar helper (4 px rail/scroller,
+        // 6 px spacing — never floats over the content) builds into an
+        // Element for any message type.
+        let el: Element<'_, ()> = thin_scrollable(text("content")).into();
+        let _ = el;
     }
 }

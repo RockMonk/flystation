@@ -36,7 +36,7 @@ use crate::widgets::icon::{self, Icon, Tone};
 use crate::widgets::pad_diagram::{PadDiagram, PadLive, PadView};
 use flystation_ipc::{DaemonStatus, DeviceInfo, InputEvent, LiveState, MotionSettings};
 use iced::widget::{
-    button, canvas, column, container, pick_list, row, scrollable, text, text_input, vertical_space,
+    button, canvas, column, container, pick_list, row, text, text_input, vertical_space,
 };
 use iced::{Alignment, Element, Length, Subscription, Task};
 use input_engine::activators::{ActivatorConfig, ActivatorKind};
@@ -604,8 +604,7 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
                 .height(Length::Fill)
                 .into()
         } else {
-            scrollable(page_content)
-                .style(theme::scrollable_style)
+            theme::thin_scrollable(page_content)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
