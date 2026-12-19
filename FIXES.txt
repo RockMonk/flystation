@@ -2816,3 +2816,23 @@ UI: новый canvas-виджет RangeSlider (паттерн curve_view): rail
   base не удаляется), TOML-примеры обоих доков извлекаются и валидируются
   (защита от расхождения доков с движком).
 Проверка: fmt, clippy -D warnings оба таргета, 496 тестов.
+
+2026-12-19 — Релиз v0.2.0-alpha (Linux + Windows): bump версии и release notes
+Файлы: Cargo.toml, Cargo.lock, packaging/windows/flystation.iss, README.md,
+  README.ru.md; packaging/RELEASE_NOTES_v0.2.0-alpha.md,
+  packaging/RELEASE_NOTES_v0.2.0-alpha-windows.md (новые).
+Решение владельца: «Подготовь и опубликуй новую версию. И для linux и для
+  windows». Версия 0.1.1-alpha → 0.2.0-alpha (новые фичи t1-t6): workspace
+  Cargo.toml + Cargo.lock (cargo update --workspace), fallback-define и
+  пример в flystation.iss, download-секции обоих README. Release notes
+  RU/EN для обоих релизов: 6 фич 2026-12-19 (честный polling UI,
+  inner+outer deadzone, тонкий скроллбар, 12 вибропаттернов с описаниями,
+  jitter↔smooth фильтрация без dither, инструкция по слоям + фиксы UI).
+  Windows-notes фиксируют: гейт записи конфига/LED не ослаблен, бинарники
+  не подписаны (SmartScreen), SHA256-проверка драйверов, graceful stop
+  перед обновлением.
+Проверка: fmt, clippy -D warnings оба таргета, 496 тестов.
+Публикация: AppImage — packaging/build-appimage.sh локально; Windows —
+  артефакты CI windows-package (FlyStation-Setup-x64.exe +
+  FlyStation-windows-x64.zip); релизы v0.2.0-alpha и v0.2.0-alpha-windows
+  (pre-release, по существующему паттерну двух релизов).

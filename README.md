@@ -9,7 +9,7 @@ Written in **Rust**, GUI on **iced**, running on **Linux and Windows**.
 
 **[Русская версия / Russian version](./README.ru.md)**
 
-> ## ⚠️ Early alpha — v0.1.1-alpha
+> ## ⚠️ Early alpha — v0.2.0-alpha
 > This is an **early alpha** release. The core is covered by **400+ automated tests**
 > (unit, property-based, fuzzing, mock-IPC integration) and runs on real hardware,
 > but only some device paths have been hardware-verified (see the honest status
@@ -89,12 +89,12 @@ talk to the daemon over a Unix-socket JSON IPC.
 
 ## Download & run (AppImage, early alpha)
 
-Grab `FlyStation-0.1.1-alpha-x86_64.AppImage` from
+Grab `FlyStation-0.2.0-alpha-x86_64.AppImage` from
 [Releases](https://github.com/RockMonk/flystation/releases):
 
 ```bash
-chmod +x FlyStation-0.1.1-alpha-x86_64.AppImage
-./FlyStation-0.1.1-alpha-x86_64.AppImage
+chmod +x FlyStation-0.2.0-alpha-x86_64.AppImage
+./FlyStation-0.2.0-alpha-x86_64.AppImage
 ```
 
 The AppImage bundles the GUI, the daemon and the CLI; the GUI auto-starts the
