@@ -397,6 +397,24 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                 push_toast(state, format!("слой {name} уже существует"));
                 return Task::none();
             }
+            // t6 (2026-12-19): the engine caps layers at MAX_LAYERS and
+            // profile validation rejects an over-limit draft — stop here
+            // with a clear message instead of creating an unappliable layer.
+            let layer_count = state
+                .draft
+                .as_ref()
+                .map(|d| d.current().layers.len())
+                .unwrap_or(0);
+            if layer_count >= input_engine::layers::MAX_LAYERS {
+                push_toast(
+                    state,
+                    format!(
+                        "слоёв не больше {} — удалите ненужный слой",
+                        input_engine::layers::MAX_LAYERS
+                    ),
+                );
+                return Task::none();
+            }
             let source_name = layout_layer_name(state);
             let Some(draft) = &mut state.draft else {
                 return Task::none();
@@ -432,6 +450,57 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
             };
             if len <= 1 || is_first {
                 push_toast(state, "базовый слой удалить нельзя".into());
+                return Task::none();
+            }
+            // t6 (2026-12-19): deleting a layer used to leave dangling Shift
+            // references (button actions in other layers and `shift:<name>`
+            // zone mappings) — the draft then failed validation on apply.
+            // Refuse and point at the referencing bindings/zones instead.
+            let mut refs: Vec<String> = Vec::new();
+            if let Some(d) = state.draft.as_ref() {
+                let p = d.current();
+                for l in &p.layers {
+                    if l.name == layer_name {
+                        continue;
+                    }
+                    for (src, action) in &l.map {
+                        if matches!(action, Action::Shift { layer } if layer == &layer_name) {
+                            refs.push(format!("{src} (слой {})", l.name));
+                        }
+                    }
+                }
+                for (src_label, zones) in [
+                    ("LS", &p.analog.left_stick.zones),
+                    ("RS", &p.analog.right_stick.zones),
+                    ("LT", &p.analog.left_trigger.zones),
+                    ("RT", &p.analog.right_trigger.zones),
+                ] {
+                    for z in zones.iter() {
+                        let hit = z.mappings.iter().any(|m| {
+                            matches!(
+                                input_engine::analog::parse_zone_action(m),
+                                Some(input_engine::analog::ZoneAction::Shift(t))
+                                    if t.trim() == layer_name
+                            )
+                        });
+                        if hit {
+                            refs.push(format!("зона {} ({src_label})", z.name));
+                        }
+                    }
+                }
+            }
+            if !refs.is_empty() {
+                let shown = if refs.len() > 3 {
+                    format!("{}, … (+{})", refs[..3].join(", "), refs.len() - 3)
+                } else {
+                    refs.join(", ")
+                };
+                push_toast(
+                    state,
+                    format!(
+                        "слой {layer_name} используется: {shown} — сначала уберите Shift-ссылки на него"
+                    ),
+                );
                 return Task::none();
             }
             let Some(draft) = &mut state.draft else {

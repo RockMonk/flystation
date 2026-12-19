@@ -1031,6 +1031,45 @@ mod tests {
     }
 
     #[test]
+    fn layers_guide_examples_parse_and_validate() {
+        // t6 (2026-12-19): the TOML examples in docs/LAYERS.md/.en.md must
+        // stay appliable — extract every ```toml block and validate the
+        // union (the full example plus the zone fragment referencing its
+        // layers). Keeps the guide from drifting from the engine.
+        for doc in [
+            include_str!("../../../docs/LAYERS.md"),
+            include_str!("../../../docs/LAYERS.en.md"),
+        ] {
+            let mut joined = String::new();
+            let mut in_block = false;
+            for line in doc.lines() {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("```toml") {
+                    in_block = true;
+                    continue;
+                }
+                if in_block && trimmed.starts_with("```") {
+                    in_block = false;
+                    joined.push('\n');
+                    continue;
+                }
+                if in_block {
+                    joined.push_str(line);
+                    joined.push('\n');
+                }
+            }
+            let p = Profile::from_toml(&joined).unwrap();
+            p.validate().unwrap();
+            assert_eq!(p.layers.len(), 3);
+            assert_eq!(p.layers[0].name, "base");
+            assert!(matches!(p.layers[0].map["M1"], Action::Shift { .. }));
+            // The nested Shift source lives in the parent layer (aim).
+            assert!(matches!(p.layers[1].map["M2"], Action::Shift { .. }));
+            assert_eq!(p.analog.left_stick.zones.len(), 1);
+        }
+    }
+
+    #[test]
     fn chord_validation_and_roundtrip() {
         let mut p = Profile::default();
         p.layers[0].map.insert(
