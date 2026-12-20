@@ -6,6 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::analog::StickFilter;
+use crate::stick_mouse::StickSide;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum GyroTarget {
@@ -111,6 +114,17 @@ impl VirtualGyroSettings {
     }
 }
 
+/// How gyro→stick combines with the physical stick it targets:
+/// replace it outright (the historical behavior) or add a deflection
+/// on top of the physical stick (fine aim on top of manual input).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GyroStickMerge {
+    #[default]
+    Replace,
+    Add,
+}
+
 /// Gyro activation mode: always, while a button is held, or toggled by a press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -161,6 +175,35 @@ pub struct GyroSettings {
     /// Angular velocity that produces full virtual stick deflection, in °/s.
     #[serde(default = "default_stick_full_scale")]
     pub stick_full_scale_dps: f32,
+    /// Which stick gyro→stick (and flick stick) drives. Default right —
+    /// the historical behavior.
+    #[serde(default)]
+    pub stick_side: StickSide,
+    /// Replace the target stick or add the gyro deflection on top of the
+    /// physical stick. Default replace (historical behavior).
+    #[serde(default)]
+    pub stick_merge: GyroStickMerge,
+    /// dt-based jitter↔smooth filter for the gyro→stick deflection,
+    /// -1.0..=1.0, same semantics as the per-stick filtering (user request
+    /// 2026-12-20): >0 low-pass (suppresses micro-movement noise), <0
+    /// velocity emphasis. Unlike `smoothing` (per-frame), this stage is
+    /// dt-based, so the feel is independent of the report rate.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub stick_filter: f32,
+    /// Deadzone in normalized deflection space, 0.0..=0.3: deflections
+    /// below it produce no stick output. Subtractive (like `deadzone_dps`
+    /// but after scaling), so it trims micro-motion around the center
+    /// without reducing sensitivity above it.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub stick_deadzone: f32,
+    /// Response-curve exponent for the scaled deflection, 0.3..=3.0:
+    /// sign(v)·|v|^exp. Below 1 boosts small movements (finer aim without
+    /// saturating full scale earlier); above 1 softens small movements.
+    #[serde(
+        default = "default_stick_curve",
+        skip_serializing_if = "is_default_stick_curve"
+    )]
+    pub stick_curve: f32,
     #[serde(default)]
     pub flick: FlickStickSettings,
     #[serde(default)]
@@ -180,6 +223,18 @@ fn default_stick_full_scale() -> f32 {
     600.0
 }
 
+fn default_stick_curve() -> f32 {
+    1.0
+}
+
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+fn is_default_stick_curve(v: &f32) -> bool {
+    *v == 1.0
+}
+
 impl Default for GyroSettings {
     fn default() -> Self {
         Self {
@@ -196,6 +251,11 @@ impl Default for GyroSettings {
             activation_invert: false,
             activation_mode: GyroActivationMode::default(),
             stick_full_scale_dps: default_stick_full_scale(),
+            stick_side: StickSide::default(),
+            stick_merge: GyroStickMerge::default(),
+            stick_filter: 0.0,
+            stick_deadzone: 0.0,
+            stick_curve: default_stick_curve(),
             flick: FlickStickSettings::default(),
             virtual_gyro: VirtualGyroSettings::default(),
         }
@@ -209,6 +269,9 @@ impl GyroSettings {
             && (0.0..=200.0).contains(&self.deadzone_dps)
             && (0.0..=0.95).contains(&self.smoothing)
             && (10.0..=5000.0).contains(&self.stick_full_scale_dps)
+            && (-1.0..=1.0).contains(&self.stick_filter)
+            && (0.0..=0.3).contains(&self.stick_deadzone)
+            && (0.3..=3.0).contains(&self.stick_curve)
             && self.flick.is_valid()
             && self.virtual_gyro.is_valid()
             && match &self.activation_button {
@@ -239,6 +302,17 @@ fn apply_deadzone(value: f32, deadzone: f32) -> f32 {
     }
 }
 
+/// Sign-preserving response curve: sign(v)·|v|^exponent. Exponent 1.0 is
+/// the identity; the caller clamps the exponent to the valid range, and a
+/// non-finite scaled value (corrupted profile) degrades to 0 instead of
+/// poisoning the output.
+fn curve_axis(value: f32, exponent: f32) -> f32 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+    value.signum() * value.abs().powf(exponent)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct GyroOutput {
     pub mouse_dx: i32,
@@ -257,6 +331,8 @@ pub struct GyroProcessor {
     flick_until_ms: u64,
     flick_cooldown_until_ms: u64,
     flick_dir: (f32, f32),
+    /// dt-based jitter↔smooth stage for the gyro→stick deflection.
+    stick_filter_state: StickFilter,
 }
 
 impl GyroProcessor {
@@ -286,6 +362,9 @@ impl GyroProcessor {
             self.smoothed_yaw = 0.0;
             self.remainder_x = 0.0;
             self.remainder_y = 0.0;
+            // A stale primed filter would drag the stick from the pre-off
+            // position on reactivation; re-prime on the next active frame.
+            self.stick_filter_state.reset();
             return out;
         }
         let dt_s = dt_ms.clamp(0.0, 100.0) / 1000.0;
@@ -357,7 +436,25 @@ impl GyroProcessor {
                 let full = settings.stick_full_scale_dps.max(1.0);
                 let x = (sx / full * settings.sensitivity_x).clamp(-1.0, 1.0);
                 let y = (sy / full * settings.sensitivity_y).clamp(-1.0, 1.0);
-                out.stick = Some(((x * 32767.0).round() as i16, (y * 32767.0).round() as i16));
+                // Fine-tuning stages (user request 2026-12-20): response
+                // curve (small-movement sensitivity), then the dt-based
+                // jitter↔smooth filter (micro-motion noise), then a
+                // deflection-space deadzone around the center. All default
+                // to pass-through, preserving the historical mapping.
+                let curve = settings.stick_curve.clamp(0.3, 3.0);
+                let (x, y) = (curve_axis(x, curve), curve_axis(y, curve));
+                let (x, y) = self.stick_filter_state.apply(
+                    x,
+                    y,
+                    settings.stick_filter.clamp(-1.0, 1.0),
+                    dt_ms,
+                );
+                let dz = settings.stick_deadzone.clamp(0.0, 0.3);
+                let (x, y) = (apply_deadzone(x, dz), apply_deadzone(y, dz));
+                out.stick = Some((
+                    (x.clamp(-1.0, 1.0) * 32767.0).round() as i16,
+                    (y.clamp(-1.0, 1.0) * 32767.0).round() as i16,
+                ));
             }
         }
         out
@@ -446,6 +543,106 @@ mod tests {
     }
 
     #[test]
+    fn stick_curve_below_one_boosts_small_deflections() {
+        let mut s = mouse_settings();
+        s.target = GyroTarget::Stick;
+        s.stick_full_scale_dps = 600.0;
+        s.stick_curve = 0.5;
+        let mut p = GyroProcessor::new();
+        // 37.5/600 * 2.0 = 0.125 deflection; sqrt curve -> ~0.354.
+        let out = p.process(&s, [0.0, 37.5, 0.0], 16.0, 0, true);
+        let (x, _) = out.stick.unwrap();
+        assert!((x - 11585).abs() <= 2, "x={x}");
+        assert!(x > 8192, "curve must amplify the small deflection: x={x}");
+    }
+
+    #[test]
+    fn stick_deflection_deadzone_suppresses_micro_motion() {
+        let mut s = mouse_settings();
+        s.target = GyroTarget::Stick;
+        s.stick_full_scale_dps = 600.0;
+        s.stick_deadzone = 0.2;
+        let mut p = GyroProcessor::new();
+        // 30/600*2 = 0.1 < 0.2 deadzone -> nothing.
+        let out = p.process(&s, [0.0, 30.0, 0.0], 16.0, 0, true);
+        assert_eq!(out.stick, Some((0, 0)));
+        // 150/600*2 = 0.5; minus deadzone = 0.3 -> 9830.
+        let out = p.process(&s, [0.0, 150.0, 0.0], 16.0, 16, true);
+        let (x, _) = out.stick.unwrap();
+        assert!((x - 9830).abs() <= 2, "x={x}");
+    }
+
+    #[test]
+    fn stick_filter_smooth_is_dt_based_and_converges() {
+        let mut s = mouse_settings();
+        s.target = GyroTarget::Stick;
+        s.stick_full_scale_dps = 600.0;
+        s.stick_filter = 1.0; // tau = 150 ms
+        let mut p = GyroProcessor::new();
+        // Prime at rest.
+        let out = p.process(&s, [0.0, 0.0, 0.0], 16.0, 0, true);
+        assert_eq!(out.stick, Some((0, 0)));
+        // One 16 ms frame toward full deflection: alpha = 1-exp(-16/150) ≈ 0.101.
+        let out = p.process(&s, [0.0, 300.0, 0.0], 16.0, 16, true);
+        let (x, _) = out.stick.unwrap();
+        assert!(
+            x > 0 && x < 6000,
+            "first filtered frame must be partial: x={x}"
+        );
+        // Steady input converges to full deflection.
+        let mut last = x;
+        for i in 0..40 {
+            let out = p.process(&s, [0.0, 300.0, 0.0], 16.0, 32 + i * 16, true);
+            last = out.stick.unwrap().0;
+        }
+        assert!(last > 31000, "converged near full scale: x={last}");
+    }
+
+    #[test]
+    fn stick_filter_jitter_boosts_changes_not_constants() {
+        let mut s = mouse_settings();
+        s.target = GyroTarget::Stick;
+        s.stick_full_scale_dps = 600.0;
+        s.stick_filter = -1.0;
+        let mut p = GyroProcessor::new();
+        let _ = p.process(&s, [0.0, 0.0, 0.0], 16.0, 0, true); // prime
+                                                               // 75/600*2 = 0.25 raw; jitter adds the change: 0.25 + (0.25-0) = 0.5.
+        let out = p.process(&s, [0.0, 75.0, 0.0], 16.0, 16, true);
+        let (x, _) = out.stick.unwrap();
+        assert!((x - 16384).abs() <= 2, "x={x}");
+        // Constant input stays at the raw value (no runaway).
+        let out = p.process(&s, [0.0, 75.0, 0.0], 16.0, 32, true);
+        let (x, _) = out.stick.unwrap();
+        assert!((x - 8192).abs() <= 2, "x={x}");
+    }
+
+    #[test]
+    fn stick_filter_reprimed_after_inactive() {
+        let mut s = mouse_settings();
+        s.target = GyroTarget::Stick;
+        s.stick_full_scale_dps = 600.0;
+        s.stick_filter = 1.0;
+        let mut p = GyroProcessor::new();
+        let _ = p.process(&s, [0.0, 300.0, 0.0], 16.0, 0, true);
+        let _ = p.process(&s, [0.0, 300.0, 0.0], 16.0, 16, false); // off: state reset
+                                                                   // First active frame re-primes with the raw value instead of
+                                                                   // smoothing from the stale pre-off state.
+        let out = p.process(&s, [0.0, 300.0, 0.0], 16.0, 32, true);
+        assert_eq!(out.stick, Some((32767, 0)));
+    }
+
+    #[test]
+    fn old_toml_without_stick_fields_uses_historical_defaults() {
+        let s: GyroSettings = toml::from_str("enabled = true\n").unwrap();
+        assert_eq!(s.stick_side, StickSide::Right);
+        assert_eq!(s.stick_merge, GyroStickMerge::Replace);
+        assert_eq!(s.stick_filter, 0.0);
+        assert_eq!(s.stick_deadzone, 0.0);
+        assert_eq!(s.stick_curve, 1.0);
+        assert!(s.is_valid());
+    }
+
+    #[test]
     fn flick_triggers_on_fast_rotation_and_expires() {
         let mut s = mouse_settings();
         s.flick = FlickStickSettings {
@@ -520,5 +717,15 @@ mod tests {
         let mut ok = mouse_settings();
         ok.activation_button = Some("LT".into());
         assert!(ok.is_valid());
+        // Stick fine-tuning ranges (user request 2026-12-20).
+        let mut bad = mouse_settings();
+        bad.stick_curve = 0.1;
+        assert!(!bad.is_valid());
+        bad = mouse_settings();
+        bad.stick_deadzone = 0.5;
+        assert!(!bad.is_valid());
+        bad = mouse_settings();
+        bad.stick_filter = 2.0;
+        assert!(!bad.is_valid());
     }
 }
