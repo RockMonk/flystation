@@ -1972,6 +1972,53 @@ fn gyro_stick_controls_apply_to_motion_and_draft() {
 }
 
 #[test]
+fn gyro_game_compensation_controls_apply_to_motion_and_draft() {
+    // Game-channel compensation (variant 1, user request 2026-12-20):
+    // sliders and presets must land in both MotionSettings and the draft.
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        motion: Some(MotionSettings::from(&Profile::default())),
+        ..Default::default()
+    };
+    for msg in [
+        MotionMessage::GyroGameDeadzone(0.15),
+        MotionMessage::GyroGameCurve(2.0),
+    ] {
+        let _ = update(&mut state, Message::Motion(msg));
+    }
+    let m = state.motion.as_ref().unwrap();
+    assert_eq!(m.gyro.game_deadzone, 0.15);
+    assert_eq!(m.gyro.game_curve, 2.0);
+    let g = &state.draft.as_ref().unwrap().current().gyro;
+    assert_eq!(g.game_deadzone, 0.15);
+    assert_eq!(g.game_curve, 2.0);
+    // A preset sets both fields at once.
+    let _ = update(
+        &mut state,
+        Message::Motion(MotionMessage::GyroGamePreset(0.05, 1.0)),
+    );
+    let m = state.motion.as_ref().unwrap();
+    assert_eq!(m.gyro.game_deadzone, 0.05);
+    assert_eq!(m.gyro.game_curve, 1.0);
+    assert_eq!(
+        state.draft.as_ref().unwrap().current().gyro.game_deadzone,
+        0.05
+    );
+    // Out-of-range values are clamped to the engine limits.
+    let _ = update(
+        &mut state,
+        Message::Motion(MotionMessage::GyroGameDeadzone(0.9)),
+    );
+    let _ = update(
+        &mut state,
+        Message::Motion(MotionMessage::GyroGameCurve(0.1)),
+    );
+    let m = state.motion.as_ref().unwrap();
+    assert_eq!(m.gyro.game_deadzone, 0.5);
+    assert_eq!(m.gyro.game_curve, 1.0);
+}
+
+#[test]
 fn draft_retarget_rebinds_xinput_profile_to_connected_v1() {
     // User request 2026-12-20: a profile created while the pad was in
     // XInput mode (device="xinput") must be re-bindable after switching

@@ -33,6 +33,12 @@ pub enum MotionMessage {
     GyroStickDeadzone(f32),
     /// Response-curve exponent of gyro→stick (<1 boosts small moves).
     GyroStickCurve(f32),
+    /// Game-channel compensation: the game's stick deadzone (additive offset).
+    GyroGameDeadzone(f32),
+    /// Game-channel compensation: the game's stick response-curve exponent.
+    GyroGameCurve(f32),
+    /// Compensation preset: set game deadzone + curve together (deadzone, curve).
+    GyroGamePreset(f32, f32),
     GyroSensitivityX(f32),
     GyroSensitivityY(f32),
     GyroDeadzone(f32),
@@ -104,6 +110,9 @@ pub fn view<'a>(
     // when the gyro target is the stick. Side + merge mode + dt-based
     // jitter↔smooth filter + deflection deadzone + response curve.
     let stick_block: Element<'a, MotionMessage> = if m.gyro.target == GyroTarget::Stick {
+        let preset_active = |dz: f32, p: f32| {
+            (m.gyro.game_deadzone - dz).abs() < 0.005 && (m.gyro.game_curve - p).abs() < 0.05
+        };
         column![
             row![
                 text("Стик gyro").size(13).style(theme::muted_style),
@@ -184,6 +193,62 @@ pub fn view<'a>(
                 ),
             ]
             .spacing(8),
+            row![
+                text(format!("Мёртвая зона игры: {:.2}", m.gyro.game_deadzone)),
+                iced::widget::slider(
+                    0.0..=0.5,
+                    m.gyro.game_deadzone,
+                    MotionMessage::GyroGameDeadzone
+                )
+                .style(theme::slider_style)
+                .step(0.01_f32)
+                .on_release(MotionMessage::SliderReleased),
+                nf(
+                    NumberTarget::GyroGameDeadzone,
+                    format!("{:.2}", m.gyro.game_deadzone),
+                    number_edit,
+                ),
+            ]
+            .spacing(8),
+            row![
+                text(format!("Кривая игры: {:.1}", m.gyro.game_curve)),
+                iced::widget::slider(
+                    1.0..=3.0,
+                    m.gyro.game_curve,
+                    MotionMessage::GyroGameCurve
+                )
+                .style(theme::slider_style)
+                .step(0.1_f32)
+                .on_release(MotionMessage::SliderReleased),
+                nf(
+                    NumberTarget::GyroGameCurve,
+                    format!("{:.1}", m.gyro.game_curve),
+                    number_edit,
+                ),
+            ]
+            .spacing(8),
+            row![
+                text("Компенсация игры").size(13).style(theme::muted_style),
+                stick_chip(
+                    "выкл",
+                    preset_active(0.0, 1.0),
+                    MotionMessage::GyroGamePreset(0.0, 1.0),
+                ),
+                stick_chip(
+                    "консольная",
+                    preset_active(0.15, 2.0),
+                    MotionMessage::GyroGamePreset(0.15, 2.0),
+                ),
+                stick_chip(
+                    "линейная",
+                    preset_active(0.05, 1.0),
+                    MotionMessage::GyroGamePreset(0.05, 1.0),
+                ),
+            ]
+            .spacing(8),
+            text("Компенсация гасит мёртвую зону и кривую стика В ИГРЕ, чтобы мелкое движение гироскопа не терялось. «консольная» ≈ зона 0.15 / кривая 2, «линейная» ≈ зона 0.05 / кривая 1. Зону отклонения стика выше держите 0, иначе они конфликтуют. Сглаживание 0 — raw/минимальная задержка.")
+                .size(12)
+                .style(theme::muted_style),
             text("«Добавить» — гироскоп поверх физического стика; flick stick идёт в тот же стик. Полное отклонение ( °/с) — в расширенных настройках аналогов.")
                 .size(12)
                 .style(theme::muted_style),

@@ -480,6 +480,18 @@ pub(crate) fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
                 MotionMessage::GyroStickCurve(value.clamp(0.3, 3.0) as f32),
             );
         }
+        NumberTarget::GyroGameDeadzone => {
+            return update_motion(
+                state,
+                MotionMessage::GyroGameDeadzone(value.clamp(0.0, 0.5) as f32),
+            );
+        }
+        NumberTarget::GyroGameCurve => {
+            return update_motion(
+                state,
+                MotionMessage::GyroGameCurve(value.clamp(1.0, 3.0) as f32),
+            );
+        }
         NumberTarget::StickMouseSensX(c) => {
             state.analog_control = c;
             return update_analog(

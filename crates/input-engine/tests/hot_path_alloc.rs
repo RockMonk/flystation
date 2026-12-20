@@ -94,6 +94,40 @@ sensitivity_y = 100.0
     };
     assert_eq!(steady_allocs(&mut e, &input, 1010), 0, "gyro");
 
+    // 3b. Gyro→stick with game-channel compensation + dt-based smoothing
+    // (variants 1/2, user request 2026-12-20): the curve/filter/deadzone/
+    // compensation stages are pure stack math — no steady-state allocation.
+    let p = Profile::from_toml(
+        r#"
+name = "gyro-stick"
+device = "vader4pro"
+[[layers]]
+name = "base"
+[layers.map]
+[gyro]
+enabled = true
+target = "stick"
+sensitivity_x = 2.0
+sensitivity_y = 2.0
+smoothing = 0.35
+stick_curve = 0.7
+stick_filter = 0.3
+game_deadzone = 0.15
+game_curve = 2.0
+"#,
+    )
+    .unwrap();
+    let mut e = Engine::new(p);
+    let input = DeviceState {
+        gyro: [10.0, -20.0, 5.0],
+        ..DeviceState::default()
+    };
+    assert_eq!(
+        steady_allocs(&mut e, &input, 1010),
+        0,
+        "gyro stick compensation"
+    );
+
     // 4. Stick zone active and held (hysteresis, no jitter).
     let p = Profile::from_toml(
         r#"
