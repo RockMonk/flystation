@@ -546,7 +546,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 push_toast(
                     state,
                     format!(
-                        "профиль '{}' создан для {} и не подходит для подключённого геймпада",
+                        "профиль '{}' создан для {} и не подходит для подключённого геймпада — нажмите «Привязать к подключённому», чтобы сменить устройство профиля",
                         draft.current().name,
                         input_engine::profile::device_label(&draft.current().device)
                     ),
@@ -599,6 +599,36 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     sync_motion_from_draft(state);
                 }
             }
+            Task::none()
+        }
+        Message::DraftRetarget => {
+            let kind = connected_kind(state);
+            if kind.is_empty() {
+                push_toast(state, "геймпад не подключён — привязывать не к чему".into());
+                return Task::none();
+            }
+            if state.draft.is_none() {
+                return Task::none();
+            }
+            let device = device_for_connected(state);
+            let label = input_engine::profile::device_label(&device).to_string();
+            let hidden = capabilities(state).hidden_buttons;
+            let inactive = state
+                .draft
+                .as_ref()
+                .map(|d| inactive_mapping_count(d.current(), hidden))
+                .unwrap_or(0);
+            if let Some(draft) = &mut state.draft {
+                draft.edit(|p| p.device = device);
+            }
+            sync_motion_from_draft(state);
+            let mut notice = format!("профиль привязан к {label} — сохраните и примените");
+            if inactive > 0 {
+                notice.push_str(&format!(
+                    "; {inactive} назначений на кнопки, которых нет на этом устройстве, останутся неактивными"
+                ));
+            }
+            push_toast(state, notice);
             Task::none()
         }
         Message::SetOutputDevice(output) => {

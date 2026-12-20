@@ -654,6 +654,34 @@ pub(crate) fn connected_v1_model(state: &FlyStation) -> Option<input_engine::V1M
     connected_device_type(state).map(|t| input_engine::V1Model::from_device_type(t as u8))
 }
 
+/// The `device` value a profile should carry for the currently connected
+/// gamepad: the exact V1 model when known (Vader 2 vs Vader 4 Pro differ
+/// in buttons), otherwise the transport kind's default. Shared by profile
+/// creation and retargeting (user request 2026-12-20: a profile created
+/// in XInput mode must be re-bindable after switching the pad to DInput).
+pub(crate) fn device_for_connected(state: &FlyStation) -> String {
+    match connected_v1_model(state) {
+        Some(model) => input_engine::profile::device_for_v1_model(model).to_string(),
+        None => input_engine::profile::default_device_for_connected_kind(connected_kind(state))
+            .to_string(),
+    }
+}
+
+/// How many of the profile's source-button mappings target buttons the
+/// connected device does not have (capabilities.hidden_buttons): after a
+/// retarget they stay in the profile but never fire. Pure — testable.
+pub(crate) fn inactive_mapping_count(
+    profile: &input_engine::profile::Profile,
+    hidden_buttons: &[&str],
+) -> usize {
+    profile
+        .layers
+        .iter()
+        .flat_map(|l| l.map.keys())
+        .filter(|name| hidden_buttons.contains(&name.as_str()))
+        .count()
+}
+
 /// Human-readable model of the connected gamepad for captions.
 pub(crate) fn connected_model_label(state: &FlyStation) -> &'static str {
     match connected_v1_model(state) {

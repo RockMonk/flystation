@@ -151,7 +151,8 @@ pub(crate) fn profiles_view(state: &FlyStation) -> Element<'_, Message> {
     let mut profiles_head = column![].spacing(8);
     if let Some(profile) = preview {
         let kind = connected_kind(state);
-        let note = if !input_engine::profile::profile_matches_connected(&profile.device, kind) {
+        let matches = input_engine::profile::profile_matches_connected(&profile.device, kind);
+        let note = if !matches {
             "только просмотр, применить нельзя"
         } else {
             "применённый профиль не изменён"
@@ -166,6 +167,24 @@ pub(crate) fn profiles_view(state: &FlyStation) -> Element<'_, Message> {
             .size(12)
             .style(theme::muted_style),
         );
+        // Re-bind a foreign profile to the connected device (user request
+        // 2026-12-20): loads it into the draft with the new device so it
+        // can be edited, saved and applied — e.g. a profile created while
+        // the pad was in XInput mode, after switching it to DInput.
+        if !matches && !kind.is_empty() {
+            profiles_head = profiles_head.push(
+                button(
+                    text(format!(
+                        "Привязать к подключённому ({})",
+                        connected_model_label(state)
+                    ))
+                    .size(12),
+                )
+                .style(theme::secondary_style)
+                .padding([5, 12])
+                .on_press(Message::Profiles(ProfilesMessage::RetargetPreview)),
+            );
+        }
         let mut layer_row = row![text("Слой").size(13).style(theme::muted_style)]
             .spacing(6)
             .align_y(Alignment::Center);
