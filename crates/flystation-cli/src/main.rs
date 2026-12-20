@@ -111,6 +111,10 @@ enum Command {
 }
 
 #[derive(Debug, Subcommand)]
+// The `Set` variant carries every optional gyro/stick/mouse flag inline (clap
+// derive requires the fields in the variant); it is built once at parse time,
+// so the size gap over the unit `Show` variant is harmless.
+#[allow(clippy::large_enum_variant)]
 enum SettingsCommand {
     /// Show current gyro, stick→mouse and mouse→stick settings
     Show,
@@ -155,6 +159,12 @@ enum SettingsCommand {
         /// Gyro→stick: response curve exponent 0.3..=3.0
         #[arg(long)]
         gyro_stick_curve: Option<f32>,
+        /// Gyro→stick: compensate the game's stick deadzone 0.0..=0.5
+        #[arg(long)]
+        gyro_game_deadzone: Option<f32>,
+        /// Gyro→stick: compensate the game's stick curve exponent 1.0..=3.0
+        #[arg(long)]
+        gyro_game_curve: Option<f32>,
         /// Left stick→mouse: enable or disable (true/false)
         #[arg(long)]
         stick_mouse_left_enabled: Option<bool>,
@@ -800,6 +810,8 @@ fn main() -> anyhow::Result<()> {
                 gyro_stick_filter,
                 gyro_stick_deadzone,
                 gyro_stick_curve,
+                gyro_game_deadzone,
+                gyro_game_curve,
                 stick_mouse_left_enabled,
                 stick_mouse_left_sensitivity_x,
                 stick_mouse_left_sensitivity_y,
@@ -869,6 +881,12 @@ fn main() -> anyhow::Result<()> {
                     }
                     if let Some(v) = gyro_stick_curve {
                         settings.gyro.stick_curve = v;
+                    }
+                    if let Some(v) = gyro_game_deadzone {
+                        settings.gyro.game_deadzone = v;
+                    }
+                    if let Some(v) = gyro_game_curve {
+                        settings.gyro.game_curve = v;
                     }
                     if let Some(v) = stick_mouse_left_enabled {
                         settings.stick_to_mouse.left.enabled = v;
@@ -1463,13 +1481,15 @@ fn print_motion_settings(settings: &flystation_ipc::MotionSettings) {
         g.enabled, g.target, g.sensitivity_x, g.sensitivity_y, g.deadzone_dps, g.smoothing, g.invert_x, g.invert_y, g.invert_z, g.activation_button, g.activation_invert
     );
     println!(
-        "[gyro.stick] side={:?} merge={:?} full_scale_dps={} filter={} deadzone={} curve={}",
+        "[gyro.stick] side={:?} merge={:?} full_scale_dps={} filter={} deadzone={} curve={} game_deadzone={} game_curve={}",
         g.stick_side,
         g.stick_merge,
         g.stick_full_scale_dps,
         g.stick_filter,
         g.stick_deadzone,
-        g.stick_curve
+        g.stick_curve,
+        g.game_deadzone,
+        g.game_curve
     );
     for (label, side) in [
         ("left", &settings.stick_to_mouse.left),
