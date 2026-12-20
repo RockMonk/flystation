@@ -872,6 +872,17 @@ pub fn control_editor<'a>(
 ) -> Element<'a, AnalogMessage> {
     let mut col = column![text(control.label()).size(16)].spacing(10);
 
+    // Native (прямой) output: stick processing does not reach the game
+    // (the physical stick passes through raw); zones still fire their
+    // keyboard/mouse actions on top of the direct input.
+    if profile.output_device == "native" {
+        col = col.push(
+            text("Прямой вывод: эти настройки не применяются к игре — физический стик идёт напрямую. Зоны по-прежнему дают клавиши/мышь поверх прямого ввода.")
+                .size(12)
+                .style(theme::muted_style),
+        );
+    }
+
     // Live visualizer of the selected input only.
     match live {
         Some(live) => {

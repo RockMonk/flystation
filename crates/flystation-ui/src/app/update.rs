@@ -647,6 +647,43 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     if native_v1 {
                         push_toast(state, "родной режим: игровой интерфейс возвращён системе; если игра уже запущена, перезапустите её; если игра не видит геймпад — проверьте environment.d (SDL ignore)".into());
                     }
+                    // Native semantics made explicit at apply time (user
+                    // request 2026-12-20): pad→pad bindings cannot take
+                    // effect when the physical pad goes to games directly.
+                    let ignored_pad = state
+                        .draft
+                        .as_ref()
+                        .map(|d| {
+                            let p = d.current();
+                            if p.output_device != "native" {
+                                return 0;
+                            }
+                            let mut n = 0usize;
+                            for layer in &p.layers {
+                                for action in layer.map.values() {
+                                    n += match action {
+                                        Action::Button { .. }
+                                        | Action::Turbo { .. }
+                                        | Action::Toggle { .. } => 1,
+                                        Action::Chord { targets } => targets
+                                            .iter()
+                                            .filter(|t| t.starts_with("button:"))
+                                            .count(),
+                                        _ => 0,
+                                    };
+                                }
+                            }
+                            n
+                        })
+                        .unwrap_or(0);
+                    if ignored_pad > 0 {
+                        push_toast(
+                            state,
+                            format!(
+                                "прямой вывод: {ignored_pad} назначений на кнопки геймпада не работают (физический пад напрямую); клавиши/мышь работают"
+                            ),
+                        );
+                    }
                 }
                 Err(e) => push_toast(state, format!("сервис отклонил профиль: {e}")),
             }

@@ -1,6 +1,28 @@
 use super::*;
 use iced::widget::column;
 
+/// Human label for the daemon-applied output standard (IPC status):
+/// what games actually see right now.
+fn applied_output_label(status: &flystation_ipc::DaemonStatus) -> String {
+    match status.output_device.as_str() {
+        "switch-pro" => "виртуальный Switch Pro".into(),
+        "native" => "прямой (родной пад)".into(),
+        other => {
+            if other == "xinput" || other.is_empty() {
+                if status.virtual_pad_present {
+                    "виртуальный XInput".into()
+                } else if other == "xinput" {
+                    "виртуальный XInput (пад не создан)".into()
+                } else {
+                    "виртуальный XInput".into()
+                }
+            } else {
+                other.to_string()
+            }
+        }
+    }
+}
+
 /// Profile row ("Profiles" tab, right column): name
 /// of the applied profile, draft indicator and output standard.
 /// Long error text is not placed here (it used to be squeezed into
@@ -32,22 +54,66 @@ pub(crate) fn profile_info_row(state: &FlyStation) -> Element<'_, Message> {
     }
     if let Some(draft) = &state.draft {
         let output = draft.current().output_device.as_str();
-        info = info.push(text("Выход").size(12).style(theme::muted_style));
+        info = info.push(text("Вывод").size(12).style(theme::muted_style));
         info = info.push(app_chip(
-            "XInput".to_string(),
+            "Вирт. XInput".to_string(),
             output == "xinput",
             Message::SetOutputDevice("xinput".to_string()),
         ));
         info = info.push(app_chip(
-            "Switch Pro".to_string(),
+            "Вирт. Switch Pro".to_string(),
             output == "switch-pro",
             Message::SetOutputDevice("switch-pro".to_string()),
         ));
         info = info.push(app_chip(
-            "Родной".to_string(),
+            "Прямой".to_string(),
             output == "native",
             Message::SetOutputDevice("native".to_string()),
         ));
+        // Applied truth from the daemon (user request 2026-12-20): the
+        // chips above edit only the draft; the daemon switches on Apply.
+        // Show what games actually see right now, and flag a mismatch so
+        // "I switched to Прямой but output stayed XInput" is diagnosable.
+        if let Some(status) = &state.status {
+            if !status.output_device.is_empty() {
+                let applied = applied_output_label(status);
+                info = info.push(
+                    text(format!("· в игре: {applied}"))
+                        .size(11)
+                        .style(theme::muted_style),
+                );
+                if status.output_device != output {
+                    info = info.push(text("≠ черновик — нужен «Применить»").size(11).style(|_| {
+                        iced::widget::text::Style {
+                            color: Some(theme::WARNING),
+                        }
+                    }));
+                }
+            }
+            if let Some(err) = &status.output_error {
+                info = info.push(text(format!("виртуальный пад: {err}")).size(11).style(|_| {
+                    iced::widget::text::Style {
+                        color: Some(theme::WARNING),
+                    }
+                }));
+            }
+            // Windows cannot HidHide an XInput pad (it is not HID): with a
+            // virtual output the game sees the physical pad too (README
+            // caveat) — say it where the user picks the output.
+            #[cfg(target_os = "windows")]
+            if is_xinput(state)
+                && !status.output_device.is_empty()
+                && status.output_device != "native"
+            {
+                info = info.push(
+                    text(
+                        "Windows: физический XInput-пад не скрывается — игра может видеть два пада",
+                    )
+                    .size(11)
+                    .style(theme::muted_style),
+                );
+            }
+        }
     }
     let mut col = column![info.wrap()].spacing(4);
     if applied.is_none() {
