@@ -20,8 +20,8 @@ use crate::ipc::{IpcServer, SharedState};
 use crate::session_common::{
     apply_info_response, apply_pending_profile, clear_session_state, engine_from_shared,
     handle_slot_request, info_retry_due, poll_ipc_rumble, publish_live_state, publish_metrics,
-    record_macro_input, reject_pending_device_op, rumble_refresh_due, send_release_batch,
-    sync_output_pad,
+    publish_output_state, record_macro_input, reject_pending_device_op, rumble_refresh_due,
+    send_release_batch, sync_output_pad,
 };
 use platform::windows::hidhide::{full_image_name_from_path, instance_path_from_hid_path, HidHide};
 use platform::windows::WindowsHotplug;
@@ -563,6 +563,7 @@ fn run_session_inner(
     let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
     let mut output_device = String::new();
     let mut output_attempt: Option<Instant> = None;
+    let mut output_error: Option<String> = None;
     let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
         Ok(k) => Some(k),
         Err(e) => {
@@ -645,7 +646,9 @@ fn run_session_inner(
             &mut output_device,
             &engine.profile().output_device,
             &mut output_attempt,
+            &mut output_error,
         );
+        publish_output_state(shared_state, &output_device, pad.is_some(), &output_error);
         hidhide.sync(&engine.profile().output_device, pad.is_some());
         // Config/LED operations are disabled on Windows until hardware
         // verification: drain anything queued with an explicit error.
@@ -966,6 +969,7 @@ fn run_switch_session_inner(
     let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
     let mut output_device = String::new();
     let mut output_attempt: Option<Instant> = None;
+    let mut output_error: Option<String> = None;
     let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
         Ok(k) => Some(k),
         Err(e) => {
@@ -1039,7 +1043,9 @@ fn run_switch_session_inner(
             &mut output_device,
             &engine.profile().output_device,
             &mut output_attempt,
+            &mut output_error,
         );
+        publish_output_state(shared_state, &output_device, pad.is_some(), &output_error);
         hidhide.sync(&engine.profile().output_device, pad.is_some());
         reject_pending_device_op(shared_state, "Switch Pro");
 
@@ -1171,6 +1177,7 @@ fn run_xinput_session_inner(
     let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
     let mut output_device = String::new();
     let mut output_attempt: Option<Instant> = None;
+    let mut output_error: Option<String> = None;
     let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
         Ok(k) => Some(k),
         Err(e) => {
@@ -1238,7 +1245,9 @@ fn run_xinput_session_inner(
             &mut output_device,
             &engine.profile().output_device,
             &mut output_attempt,
+            &mut output_error,
         );
+        publish_output_state(shared_state, &output_device, pad.is_some(), &output_error);
         reject_pending_device_op(shared_state, "XInput");
         // Guard: discover which slot our own virtual pad occupies (once per
         // creation). If it ever lands on the slot we read (physical reconnect

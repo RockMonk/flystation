@@ -2898,3 +2898,20 @@ left-side и add+clamp. input-engine: 171+1 тест.
   строку [gyro.stick] со стороной, слиянием, полным масштабом,
   фильтром, зоной и кривой.
 Проверка: тесты flystation-cli (4+9), clippy -D warnings, fmt, --help.
+
+2026-12-20 — Применённый вывод в IPC-статусе: output_device, virtual_pad_present, output_error (o1)
+Файлы: crates/flystation-ipc/src/lib.rs, crates/flystationd/src/ipc.rs,
+  crates/flystationd/src/session_common.rs, crates/flystationd/src/main.rs,
+  crates/flystationd/src/windows_session.rs, crates/flystation-cli/src/main.rs
+  (+ литералы DaemonStatus в тестах/UI-моке).
+DaemonStatus получил поля applied output_device, virtual_pad_present и
+  output_error (serde default — старые демоны читаются пустыми).
+sync_output_pad теперь ведёт last_error (сброс при успехе/native,
+  установка при ошибке создания пада); все шесть сессий (Linux V1/Switch/
+  evdev, Windows ×3) публикуют состояние через publish_output_state после
+  каждого sync (запись только при изменении). clear_session_state сбрасывает
+  поля между сессиями. CLI `status` печатает строку вывода с ошибкой
+  виртуального пада, если есть. Раньше демон не сообщал применённый вывод
+  вообще, и UI мог показывать только черновик — жалоба «в direct вывод
+  остаётся xinput» была недиагностируема.
+Проверка: 506 тестов, clippy -D warnings оба таргета, fmt.

@@ -307,6 +307,20 @@ pub struct DaemonStatus {
     /// The configured host polling rate (Hz); 0 means auto.
     #[serde(default)]
     pub polling_rate_hz: u16,
+    /// Applied output standard of the live profile ("xinput" /
+    /// "switch-pro" / "native"); empty when no device session is running
+    /// or the daemon predates this field. This is the daemon-side truth,
+    /// unlike the UI draft selector (user request 2026-12-20).
+    #[serde(default)]
+    pub output_device: String,
+    /// Whether a virtual output pad currently exists in the session.
+    #[serde(default)]
+    pub virtual_pad_present: bool,
+    /// Last virtual-pad creation error (e.g. /dev/uhid unavailable, or
+    /// ViGEmBus not installed): the session keeps the previous output and
+    /// retries, but the failure is visible here instead of silent.
+    #[serde(default)]
+    pub output_error: Option<String>,
     pub latency_p50_us: u64,
     pub latency_p95_us: u64,
     pub latency_max_us: u64,
@@ -1189,6 +1203,11 @@ mod tests {
         let old = r#"{"protocol_version":1,"daemon_version":"0.1.0","pid":1,"uptime_ms":2,"device_connected":true,"device_path":null,"device_kind":"flydigi-v1","frames_hz":1000,"latency_p50_us":1,"latency_p95_us":2,"latency_max_us":3}"#;
         let status: DaemonStatus = serde_json::from_str(old).unwrap();
         assert_eq!(status.polling_rate_hz, 0);
+        // Same for the output fields (user request 2026-12-20): an old
+        // daemon has no applied-output truth — empty/false/None.
+        assert_eq!(status.output_device, "");
+        assert!(!status.virtual_pad_present);
+        assert_eq!(status.output_error, None);
     }
 
     #[test]
@@ -1274,6 +1293,9 @@ mod tests {
                 device_kind: "flydigi-v1".into(),
                 frames_hz: 1000,
                 polling_rate_hz: 0,
+                output_device: String::new(),
+                virtual_pad_present: false,
+                output_error: None,
                 latency_p50_us: 100,
                 latency_p95_us: 200,
                 latency_max_us: 300,

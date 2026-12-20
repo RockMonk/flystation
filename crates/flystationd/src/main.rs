@@ -218,6 +218,7 @@ fn run_session_inner(
     let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
     let mut output_device = String::new();
     let mut output_attempt: Option<Instant> = None;
+    let mut output_error: Option<String> = None;
     let mut hid_visibility = hid_visibility::HidVisibility::default();
     let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
         Ok(k) => Some(k),
@@ -343,7 +344,9 @@ fn run_session_inner(
             &mut output_device,
             &engine.profile().output_device,
             &mut output_attempt,
+            &mut output_error,
         );
+        publish_output_state(shared_state, &output_device, pad.is_some(), &output_error);
         // Native mode: the physical gamepad is visible to games, the grab is released,
         // and the game interface is returned to hid-generic by the helper
         // (on kernel 7.x hiding is a udev unbind, grab is unavailable).
@@ -863,6 +866,7 @@ fn run_switch_session_inner(
     let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
     let mut output_device = String::new();
     let mut output_attempt: Option<Instant> = None;
+    let mut output_error: Option<String> = None;
     let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
         Ok(k) => Some(k),
         Err(e) => {
@@ -932,7 +936,9 @@ fn run_switch_session_inner(
             &mut output_device,
             &engine.profile().output_device,
             &mut output_attempt,
+            &mut output_error,
         );
+        publish_output_state(shared_state, &output_device, pad.is_some(), &output_error);
         // Native mode: the physical gamepad is visible to games, grabs released.
         let native = input_engine::profile::is_native_output(&engine.profile().output_device);
         hid.set_grabbed(!native);
@@ -1105,6 +1111,7 @@ fn run_evdev_session_inner<P: platform::linux::EvdevGamepad>(
     let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
     let mut output_device = String::new();
     let mut output_attempt: Option<Instant> = None;
+    let mut output_error: Option<String> = None;
     let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
         Ok(k) => Some(k),
         Err(e) => {
@@ -1172,7 +1179,9 @@ fn run_evdev_session_inner<P: platform::linux::EvdevGamepad>(
             &mut output_device,
             &engine.profile().output_device,
             &mut output_attempt,
+            &mut output_error,
         );
+        publish_output_state(shared_state, &output_device, pad.is_some(), &output_error);
         // Native mode: the physical gamepad is visible to games, the grab is released.
         pad_in.set_evdev_grabbed(!input_engine::profile::is_native_output(
             &engine.profile().output_device,
