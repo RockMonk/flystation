@@ -409,6 +409,25 @@ fn main() -> anyhow::Result<()> {
                             String::new()
                         }
                     );
+                    if !s.output_device.is_empty() || s.output_error.is_some() {
+                        println!(
+                            "вывод={} виртуальный_пад={}{}",
+                            if s.output_device.is_empty() {
+                                "-"
+                            } else {
+                                s.output_device.as_str()
+                            },
+                            if s.virtual_pad_present {
+                                "есть"
+                            } else {
+                                "нет"
+                            },
+                            match &s.output_error {
+                                Some(e) => format!(" ошибка_виртуального_пада: {e}"),
+                                None => String::new(),
+                            }
+                        );
+                    }
                 }
                 Ok(resp) => {
                     anyhow::bail!("демон ответил ошибкой: {}", resp.error.unwrap_or_default());

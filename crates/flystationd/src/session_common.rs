@@ -79,6 +79,9 @@ pub fn clear_session_state(shared_state: &Arc<Mutex<SharedState>>) {
         // "profile applied" without a pad (audit 2026-12-13, P3-9). On reconnect
         // pending_profile will be applied and the name restored.
         s.active_profile_name = None;
+        s.applied_output_device = String::new();
+        s.virtual_pad_present = false;
+        s.output_error = None;
         // Device disconnect lifts the output mute (protection against getting stuck).
         s.output_mute_until_ms = None;
         s.frames_hz = 0;
@@ -355,6 +358,7 @@ pub fn sync_output_pad(
     current: &mut String,
     desired: &str,
     last_attempt: &mut Option<Instant>,
+    last_error: &mut Option<String>,
 ) {
     if current == desired {
         return;
@@ -365,6 +369,7 @@ pub fn sync_output_pad(
         }
         *pad = None;
         *current = desired.to_string();
+        *last_error = None;
         tracing::info!(
             "родной режим вывода: виртуальный пад убран, физический геймпад виден играм"
         );
@@ -385,15 +390,43 @@ pub fn sync_output_pad(
             let _ = new_pad.send(&flydigi_proto::state::DeviceState::default());
             *pad = Some(new_pad);
             *current = desired.to_string();
+            *last_error = None;
             tracing::info!(output = %current, "виртуальный пад пересоздан под стандарт профиля");
         }
         Err(e) => {
+            // Kept for IPC status (user request 2026-12-20): a silent
+            // fallback left the UI showing the draft output while games
+            // saw something else.
+            *last_error = Some(e.to_string());
             tracing::warn!(
                 output = %desired,
                 error = %e,
                 "не удалось создать виртуальный пад стандарта профиля; остаюсь на текущем выходе"
             );
         }
+    }
+}
+
+/// Publish the session's applied output state into SharedState for IPC
+/// status/UI (user request 2026-12-20). Called after every
+/// sync_output_pad; writes only on change so the per-frame call stays a
+/// cheap compare under the lock the session already takes elsewhere.
+pub fn publish_output_state(
+    shared_state: &Arc<Mutex<SharedState>>,
+    applied: &str,
+    pad_present: bool,
+    error: &Option<String>,
+) {
+    if let Ok(mut s) = shared_state.lock() {
+        if s.applied_output_device == applied
+            && s.virtual_pad_present == pad_present
+            && s.output_error.as_ref() == error.as_ref()
+        {
+            return;
+        }
+        s.applied_output_device = applied.to_string();
+        s.virtual_pad_present = pad_present;
+        s.output_error = error.clone();
     }
 }
 
@@ -529,6 +562,30 @@ pub fn apply_info_response(
 mod tests {
     use super::*;
     use crate::ipc;
+
+    #[test]
+    fn publish_output_state_tracks_applied_output_and_error() {
+        // IPC truth for the applied output (user request 2026-12-20): the
+        // session publishes after every sync; status shows it verbatim.
+        let shared = Arc::new(Mutex::new(ipc::SharedState::default()));
+        publish_output_state(&shared, "xinput", true, &None);
+        {
+            let s = shared.lock().unwrap();
+            assert_eq!(s.applied_output_device, "xinput");
+            assert!(s.virtual_pad_present);
+            assert_eq!(s.output_error, None);
+        }
+        // Creation failure is visible while the previous output stays.
+        let err = Some("/dev/uhid: permission denied".to_string());
+        publish_output_state(&shared, "xinput", true, &err);
+        assert_eq!(shared.lock().unwrap().output_error, err);
+        // Native switch: pad gone, error cleared.
+        publish_output_state(&shared, "native", false, &None);
+        let s = shared.lock().unwrap();
+        assert_eq!(s.applied_output_device, "native");
+        assert!(!s.virtual_pad_present);
+        assert_eq!(s.output_error, None);
+    }
 
     /// Pattern preview: the player in SharedState feeds the mixer via
     /// poll_ipc_rumble; clearing the player ("Stop") stops new pulses.

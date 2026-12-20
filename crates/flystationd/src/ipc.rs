@@ -253,6 +253,14 @@ pub struct SharedState {
     pub input_event_seq: u64,
     /// Output mute deadline (wall-clock ms); None — output is active.
     pub output_mute_until_ms: Option<u64>,
+    /// Applied output standard reported to IPC clients ("xinput" /
+    /// "switch-pro" / "native"); empty between sessions. Published by the
+    /// session loop after every sync_output_pad (user request 2026-12-20).
+    pub applied_output_device: String,
+    /// Whether the session currently owns a live virtual pad.
+    pub virtual_pad_present: bool,
+    /// Last virtual-pad creation error, until the next successful sync.
+    pub output_error: Option<String>,
 }
 
 /// Cancel a queued operation whose TTL has expired, putting an error in its slot.
@@ -1237,6 +1245,12 @@ impl IpcServer {
                 .unwrap_or_default(),
             frames_hz: s.as_ref().map(|v| v.frames_hz).unwrap_or(0),
             polling_rate_hz: s.as_ref().map(|v| v.polling_rate_hz).unwrap_or(0),
+            output_device: s
+                .as_ref()
+                .map(|v| v.applied_output_device.clone())
+                .unwrap_or_default(),
+            virtual_pad_present: s.as_ref().map(|v| v.virtual_pad_present).unwrap_or(false),
+            output_error: s.as_ref().and_then(|v| v.output_error.clone()),
             latency_p50_us: s.as_ref().map(|v| v.latency_p50_us).unwrap_or(0),
             latency_p95_us: s.as_ref().map(|v| v.latency_p95_us).unwrap_or(0),
             latency_max_us: s.as_ref().map(|v| v.latency_max_us).unwrap_or(0),
