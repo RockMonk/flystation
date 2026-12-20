@@ -110,6 +110,13 @@ smoothing = 0.35
 invert_x = true
 invert_y = true
 activation_button = "LT"
+# gyro→stick (при target = "stick"): сторона, слияние, dt-фильтр,
+# мёртвая зона отклонения, кривая отклика. Без полей — прежнее поведение.
+# stick_side = "right"
+# stick_merge = "replace"
+# stick_filter = 0.0
+# stick_deadzone = 0.0
+# stick_curve = 1.0
 
 [gyro.flick]
 enabled = true

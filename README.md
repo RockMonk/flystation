@@ -44,9 +44,18 @@ talk to the daemon over a Unix-socket JSON IPC.
   right stick, action fired on release; live wheel overlay in the GUI.
 - **Analog**: deadzones, response curves, stick/trigger zones (with hysteresis).
 - **Gyro → mouse/stick**, flick stick, virtual gyro, stick → mouse, mouse → stick.
+  For the stick target: left/right stick choice, merge mode (replace or add
+  on top of the physical stick), dt-based micro-motion filter (jitter↔smooth),
+  deflection deadzone and response curve.
 - **Output standard per profile**: `output_device = xinput / switch-pro / native`.
-  In `native` mode there is no virtual pad — games see the physical controller in
-  its original standard, and the profile only adds keyboard/mouse.
+  The input transport is a property of the source device (DInput/XInput/Switch —
+  the pad's own hardware mode); the output is the profile's choice. In `native`
+  ("Прямой"/direct) there is no virtual pad — games see the physical controller in
+  its original standard, and the profile only adds keyboard/mouse: pad→pad
+  mappings and stick processing do not take effect there (the UI warns and
+  counts them on Apply). The output chips edit the draft; the daemon switches
+  on Apply, and the applied standard is shown next to them ("в игре: …") from
+  the daemon status.
 - **Device config**: LED steady/streamlined, stick curves, backup/restore —
   writes only through the safety model (backup, intent journal, read-back,
   verified rollback, crash recovery).
