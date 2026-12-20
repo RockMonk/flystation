@@ -2932,3 +2932,19 @@ sync_output_pad теперь ведёт last_error (сброс при успех
 При Apply профиля в native — тост со счётчиком игнорируемых назначений
   на кнопки геймпада (Button/Turbo/Toggle/chord button: цели).
 Проверка: 507 тестов, clippy -D warnings оба таргета, fmt.
+
+2026-12-20 — Документация: таблица режимов вывода, семантика native, поля gyro→stick (o4)
+Файлы: README.md, README.ru.md, docs/TROUBLESHOOTING.md,
+  docs/TROUBLESHOOTING.en.md, docs/PROFILES.md, docs/PROFILES.en.md,
+  profiles/advanced.toml.
+TROUBLESHOOTING RU/EN: таблица «что видит игра / ремап пад→пад /
+  клавиши-мышь / обработка стиков» по трём выводам; объяснение
+  «переключил чип на Прямой, а вывод XInput» (черновик vs Apply, бейдж
+  «в игре: …», аппаратный XInput физического пада в native); видимость
+  output_error в UI и CLI status. README RU/EN: ось источника (аппаратный
+  режим пада) vs ось вывода (профиль), честная семантика native, новые
+  поля gyro→stick. PROFILES RU/EN: описание stick_side/stick_merge/
+  stick_filter/stick_deadzone/stick_curve; в profiles/advanced.toml —
+  закомментированный пример блока [gyro] с новыми полями.
+Проверка: 507 тестов (парсинг примеров профилей покрыт), clippy оба
+  таргета, fmt.

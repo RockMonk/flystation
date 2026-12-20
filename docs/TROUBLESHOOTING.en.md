@@ -43,9 +43,10 @@ button's action in mapping (`combo:<name>`), then press "Apply". Check in order:
 4. In the recording's "Recent events" there are presses visible, not just stick noise. Recordings
    made before 2026-12-11 could start with two garbage `Stick` steps due to
    rest noise — it is better to re-record them.
-5. In native output mode (`output_device = "native"`) gamepad button assignments
+5. In native output mode (`output_device = "native"`, the "Прямой" chip) gamepad button assignments
    do not suppress the native action and do not reach games; for pad→pad remapping you need
-   virtual output (`xinput` / `switch-pro`).
+   virtual output (`xinput` / `switch-pro`). On Apply the UI toasts how many
+   such bindings are ignored.
 
 A quick check without a game: assign the macro to a button, apply the profile and watch
 the virtual pad's events (`/dev/input/by-id/...-event-joystick`). If presses with the recorded
@@ -76,6 +77,23 @@ The physical Flydigi gamepad is hidden by udev unbinding of the game interface (
 On some CachyOS kernels `HIDIOCGRAB` is unavailable for hidraw, so the grab in the daemon is best-effort, and the main hiding is done by the udev rules and the helper from `contrib/udev/` + `contrib/helper/`.
 
 ## The game doesn't see the gamepad in native mode
+
+Output modes and their semantics:
+
+| Output | What the game sees | Pad→pad remap | Keys/mouse | Stick processing |
+|---|---|---|---|---|
+| `xinput` | virtual Xbox 360 | works | works | works |
+| `switch-pro` | virtual Switch Pro | works | works | works |
+| `native` ("Прямой") | the physical pad as-is (its hardware DInput/XInput/Switch) | **no** | works | **no** (zones add keys on top) |
+
+If after switching the chip to "Прямой" the output "stays XInput": the chip edits
+the draft — output changes only via the Apply button. Next to the chips the UI
+shows the applied output from the daemon status ("в игре: …"); a mismatch is
+flagged "≠ черновик". Also note: in native mode with the pad in hardware XInput
+mode the game sees a physical XInput pad — that is not a stuck virtual output.
+A virtual-pad creation error (no /dev/uhid access, no ViGEmBus on Windows) is
+shown in the same row and in `flystation-cli status` (`output_error`); the
+daemon stays on the previous output and retries every 5 s.
 
 1. Check that the helper is installed: `/usr/local/bin/flystation-hid-switch` and the sudoers rule (`contrib/helper` + `contrib/sudoers.d`), the daemon user in the `flystation` group. Without the helper the game interface stays unbound from hid-generic, and games don't see it (the profile's keyboard/mouse still work).
 2. Check that the environment's `SDL_GAMECONTROLLER_IGNORE_DEVICES` contains no Flydigi (`0x04b4/0x2412`, `0x37d7/…`): an old version of `environment.d/flystation.conf` contained them, and SDL/Steam ignored the pad even after restarting the game. Update the config from contrib and log out and back in; the daemon logs a warning when ignore interferes with native.
