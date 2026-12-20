@@ -10,7 +10,8 @@ use crate::widgets::number_field::number_field;
 use flystation_ipc::MotionSettings;
 use iced::widget::{button, checkbox, column, row, text, text_input};
 use iced::Element;
-use input_engine::gyro::GyroTarget;
+use input_engine::gyro::{GyroStickMerge, GyroTarget};
+use input_engine::stick_mouse::StickSide;
 
 #[derive(Debug, Clone)]
 pub enum MotionMessage {
@@ -22,6 +23,16 @@ pub enum MotionMessage {
     GyroInvertX(bool),
     GyroInvertY(bool),
     GyroInvertZ(bool),
+    /// Gyro→stick target stick (left/right); flick stick follows it.
+    GyroStickSide(StickSide),
+    /// Gyro→stick merge mode: replace the stick or add on top of it.
+    GyroStickMerge(GyroStickMerge),
+    /// dt-based jitter↔smooth filter of the gyro→stick deflection.
+    GyroStickFilter(f32),
+    /// Deflection-space deadzone of gyro→stick (micro-motion trim).
+    GyroStickDeadzone(f32),
+    /// Response-curve exponent of gyro→stick (<1 boosts small moves).
+    GyroStickCurve(f32),
     GyroSensitivityX(f32),
     GyroSensitivityY(f32),
     GyroDeadzone(f32),
@@ -70,12 +81,118 @@ fn target_chip<'a>(
         .into()
 }
 
+/// Generic chip for the gyro→stick side/merge selectors.
+fn stick_chip<'a>(
+    label: &'static str,
+    active: bool,
+    msg: MotionMessage,
+) -> Element<'a, MotionMessage> {
+    button(text(label).size(13))
+        .style(theme::chip_style(active))
+        .padding([5, 12])
+        .on_press(msg)
+        .into()
+}
+
 pub fn view<'a>(
     m: &'a MotionSettings,
     mouse_sensitivity_text: &'a str,
     decay_text: &'a str,
     number_edit: Option<&'a NumberEdit>,
 ) -> Element<'a, MotionMessage> {
+    // Gyro→stick fine-tuning block (user request 2026-12-20): shown only
+    // when the gyro target is the stick. Side + merge mode + dt-based
+    // jitter↔smooth filter + deflection deadzone + response curve.
+    let stick_block: Element<'a, MotionMessage> = if m.gyro.target == GyroTarget::Stick {
+        column![
+            row![
+                text("Стик gyro").size(13).style(theme::muted_style),
+                stick_chip(
+                    "левый",
+                    m.gyro.stick_side == StickSide::Left,
+                    MotionMessage::GyroStickSide(StickSide::Left),
+                ),
+                stick_chip(
+                    "правый",
+                    m.gyro.stick_side == StickSide::Right,
+                    MotionMessage::GyroStickSide(StickSide::Right),
+                ),
+                text("Слияние").size(13).style(theme::muted_style),
+                stick_chip(
+                    "заменить",
+                    m.gyro.stick_merge == GyroStickMerge::Replace,
+                    MotionMessage::GyroStickMerge(GyroStickMerge::Replace),
+                ),
+                stick_chip(
+                    "добавить",
+                    m.gyro.stick_merge == GyroStickMerge::Add,
+                    MotionMessage::GyroStickMerge(GyroStickMerge::Add),
+                ),
+            ]
+            .spacing(8),
+            row![
+                text(format!(
+                    "Фильтр стика (jitter↔smooth): {:.2}",
+                    m.gyro.stick_filter
+                )),
+                iced::widget::slider(
+                    -1.0..=1.0,
+                    m.gyro.stick_filter,
+                    MotionMessage::GyroStickFilter
+                )
+                .style(theme::slider_style)
+                .step(0.05_f32)
+                .on_release(MotionMessage::SliderReleased),
+                nf(
+                    NumberTarget::GyroStickFilter,
+                    format!("{:.2}", m.gyro.stick_filter),
+                    number_edit,
+                ),
+            ]
+            .spacing(8),
+            row![
+                text(format!("Зона отклонения стика: {:.2}", m.gyro.stick_deadzone)),
+                iced::widget::slider(
+                    0.0..=0.3,
+                    m.gyro.stick_deadzone,
+                    MotionMessage::GyroStickDeadzone
+                )
+                .style(theme::slider_style)
+                .step(0.01_f32)
+                .on_release(MotionMessage::SliderReleased),
+                nf(
+                    NumberTarget::GyroStickDeadzone,
+                    format!("{:.2}", m.gyro.stick_deadzone),
+                    number_edit,
+                ),
+            ]
+            .spacing(8),
+            row![
+                text(format!("Кривая отклика стика: {:.1}", m.gyro.stick_curve)),
+                iced::widget::slider(
+                    0.3..=3.0,
+                    m.gyro.stick_curve,
+                    MotionMessage::GyroStickCurve
+                )
+                .style(theme::slider_style)
+                .step(0.1_f32)
+                .on_release(MotionMessage::SliderReleased),
+                nf(
+                    NumberTarget::GyroStickCurve,
+                    format!("{:.1}", m.gyro.stick_curve),
+                    number_edit,
+                ),
+            ]
+            .spacing(8),
+            text("«Добавить» — гироскоп поверх физического стика; flick stick идёт в тот же стик. Полное отклонение ( °/с) — в расширенных настройках аналогов.")
+                .size(12)
+                .style(theme::muted_style),
+        ]
+        .spacing(8)
+        .into()
+    } else {
+        column![].spacing(8).into()
+    };
     column![
         text("Gyro").size(14),
         checkbox("Gyro включён", m.gyro.enabled).on_toggle(MotionMessage::GyroEnabled),
@@ -156,6 +273,7 @@ pub fn view<'a>(
             ),
         ]
         .spacing(8),
+        stick_block,
         text("Мышь в стик").size(14),
         checkbox("Мышь в стик включён", m.mouse_to_stick.enabled)
             .on_toggle(MotionMessage::MouseStickEnabled),
