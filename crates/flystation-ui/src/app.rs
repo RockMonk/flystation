@@ -355,6 +355,10 @@ pub enum Message {
     DraftRevert,
     DraftUndo,
     DraftRedo,
+    /// Re-bind the draft to the connected gamepad's device type
+    /// (user request 2026-12-20): fixes profiles stamped with a
+    /// transport mode the pad has since left (XInput → DInput).
+    DraftRetarget,
     SetOutputDevice(String),
     FocusLayoutSearch,
     ProfileApplied(Result<String, String>),

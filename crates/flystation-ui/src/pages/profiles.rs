@@ -3,9 +3,10 @@
 //! via SaveProfile, deletion with confirmation, import/export.
 //!
 //! A profile applies only to its own gamepad type: the list shows
-//! the device label, foreign profiles can only be viewed
+//! the device label, foreign profiles can be viewed
 //! (the "View" button switches the pad diagram to that profile,
-//! "Apply" is hidden).
+//! "Apply" is hidden) or re-bound to the connected device
+//! ("Привязать к подключённому" in the preview, 2026-12-20).
 
 use crate::theme;
 use flystation_ipc::ProfileSummary;
@@ -18,6 +19,9 @@ pub enum ProfilesMessage {
     Apply(String),
     View(String),
     ClosePreview,
+    /// Load the previewed foreign profile into the draft re-bound to the
+    /// connected device (user request 2026-12-20).
+    RetargetPreview,
     Duplicate(String),
     Delete(String),
     ConfirmDelete(String),

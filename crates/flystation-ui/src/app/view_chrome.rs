@@ -456,11 +456,34 @@ pub(crate) fn apply_bar(state: &FlyStation) -> Element<'_, Message> {
         )
         .push(apply);
     if !can_apply {
-        row = row.push(
-            text("профиль для другого устройства — только сохранить")
-                .size(11)
-                .style(theme::muted_style),
-        );
+        // Dead-end fix (user request 2026-12-20): a profile stamped with
+        // a transport mode the pad has left (XInput → DInput) is not
+        // appliable — offer an explicit re-bind to the connected device
+        // instead of a silent "save only".
+        if kind.is_empty() {
+            row = row.push(
+                text("геймпад не подключён — только сохранить")
+                    .size(11)
+                    .style(theme::muted_style),
+            );
+        } else {
+            row = row
+                .push(
+                    text(format!(
+                        "профиль для {} — подключён {}",
+                        input_engine::profile::device_label(&draft.current().device),
+                        connected_model_label(state),
+                    ))
+                    .size(11)
+                    .style(theme::muted_style),
+                )
+                .push(
+                    button(text(format!("Привязать к {}", connected_model_label(state))).size(12))
+                        .style(theme::secondary_style)
+                        .padding([5, 12])
+                        .on_press(Message::DraftRetarget),
+                );
+        }
     }
     container(row)
         .style(theme::surface2_style)

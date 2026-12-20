@@ -26,6 +26,51 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
             named_for_apply_task(&state.backend, stem)
         }
         ProfilesMessage::View(stem) => named_for_preview_task(&state.backend, stem),
+        ProfilesMessage::RetargetPreview => {
+            let kind = connected_kind(state);
+            let Some(profile) = state.preview_profile.clone() else {
+                return Task::none();
+            };
+            if kind.is_empty() {
+                push_toast(state, "геймпад не подключён — привязывать не к чему".into());
+                return Task::none();
+            }
+            if input_engine::profile::profile_matches_connected(&profile.device, kind) {
+                // Already compatible: just load it into the draft.
+                state.draft = Some(ProfileDraft::new(profile));
+                state.preview_profile = None;
+                state.preview_stem = None;
+                state.draft_error = None;
+                sync_motion_from_draft(state);
+                return Task::none();
+            }
+            if state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false) {
+                push_toast(
+                    state,
+                    "в черновике есть несохранённые правки — сохраните или отмените их перед привязкой другого профиля".into(),
+                );
+                return Task::none();
+            }
+            let device = device_for_connected(state);
+            let label = input_engine::profile::device_label(&device).to_string();
+            let hidden = capabilities(state).hidden_buttons;
+            let mut profile = profile;
+            profile.device = device;
+            let inactive = inactive_mapping_count(&profile, hidden);
+            state.draft = Some(ProfileDraft::new(profile));
+            state.preview_profile = None;
+            state.preview_stem = None;
+            state.draft_error = None;
+            sync_motion_from_draft(state);
+            let mut notice = format!("профиль привязан к {label} — сохраните и примените");
+            if inactive > 0 {
+                notice.push_str(&format!(
+                    "; {inactive} назначений на кнопки, которых нет на этом устройстве, останутся неактивными"
+                ));
+            }
+            push_toast(state, notice);
+            Task::none()
+        }
         ProfilesMessage::ClosePreview => {
             state.preview_profile = None;
             state.preview_stem = None;
@@ -63,13 +108,7 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
                 .map(|d| d.current().clone())
                 .unwrap_or_default();
             profile.name = name;
-            profile.device = match connected_v1_model(state) {
-                Some(model) => input_engine::profile::device_for_v1_model(model).to_string(),
-                None => {
-                    input_engine::profile::default_device_for_connected_kind(connected_kind(state))
-                        .to_string()
-                }
-            };
+            profile.device = device_for_connected(state);
             profile.resolve_rumble_library(&state.rumble_lib);
             let created = profile
                 .validate()

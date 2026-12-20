@@ -12,7 +12,7 @@ The `device` field determines which connected gamepad the profile can be applied
 - `device = "xinput"` — a generic XInput Controller.
 - `device = "switch-pro"` — Nintendo Switch Pro Controller (057e:2009, USB/Bluetooth HID).
 
-A profile of a different type stays in the list and opens for viewing on its own gamepad's layout, but it cannot be applied to the connected hardware. Both the UI and the daemon enforce this restriction.
+A profile of a different type stays in the list and opens for viewing on its own gamepad's layout, but it cannot be applied to the connected hardware. Both the UI and the daemon enforce this restriction. If the pad changed mode (e.g. XInput → DInput), the profile can be re-bound with the "Привязать к подключённому" button in the preview or in the draft's changes row — the `device` field is updated to the connected type (see TROUBLESHOOTING).
 
 The Switch Pro Controller has a Capture button and an IMU (gyroscope and accelerometer) but no M1–M4, C/Z or analog triggers: ZL/ZR are digital, so lt/rt only accept 0 or 255. Flydigi config and LED lighting are unavailable; the daemon enables the P1 player LED and HD rumble with two actuators.
 

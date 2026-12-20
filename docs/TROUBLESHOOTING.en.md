@@ -29,6 +29,8 @@ For XInput mode the device must be detected as `045e:028e` (Microsoft X-Box 360 
 
 A profile is applied only to its own gamepad type. A Vader 4 Pro profile cannot be applied to an XInput Controller, and an XInput profile — to a Vader 4 Pro in DInput mode. A foreign profile can be opened for viewing on its pad layout and exited with the "Back" button.
 
+**Profile created in one pad mode, but another is connected** (e.g. created in XInput mode, then the pad was switched to DInput): the `device` field is fixed at creation, so the profile becomes "for another device". Fix it by re-binding: in the foreign-profile preview press **"Привязать к подключённому (…)"** — the profile loads into the draft with the new device; if a mismatched draft is already loaded, the **"Привязать к …"** button is in the changes row next to "Save". After re-binding, save and apply. Mappings to buttons the new device lacks (e.g. M1–M4 when binding to XInput) stay in the profile inactive — the UI warns how many.
+
 If the profile is rejected as too large, reduce the number of macro steps: the IPC request is limited by `flystation_ipc::MAX_REQUEST_BYTES`.
 
 ## A macro was recorded, but the button does nothing

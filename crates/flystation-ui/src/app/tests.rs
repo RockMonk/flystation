@@ -1972,6 +1972,131 @@ fn gyro_stick_controls_apply_to_motion_and_draft() {
 }
 
 #[test]
+fn draft_retarget_rebinds_xinput_profile_to_connected_v1() {
+    // User request 2026-12-20: a profile created while the pad was in
+    // XInput mode (device="xinput") must be re-bindable after switching
+    // the pad to DInput — instead of the "save only" dead end.
+    let xinput_profile = Profile {
+        device: "xinput".into(),
+        ..Profile::default()
+    };
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(xinput_profile)),
+        ..Default::default()
+    };
+    // No device connected: nothing to bind to, the draft stays as is.
+    let _ = update(&mut state, Message::DraftRetarget);
+    assert_eq!(state.draft.as_ref().unwrap().current().device, "xinput");
+    // V1 connected without device info yet: the family default.
+    state.status = Some(connected_status());
+    let _ = update(&mut state, Message::DraftRetarget);
+    let draft = state.draft.as_ref().unwrap();
+    assert_eq!(draft.current().device, "vader4pro");
+    assert!(
+        draft.is_dirty(),
+        "retarget is a draft edit: Save/Apply needed"
+    );
+    assert!(state.toasts.iter().any(|t| t.text.contains("привязан")));
+    // With the exact model known (Vader 2, device_type 20) the profile
+    // is bound to the model, not the generic family default.
+    state.device_info = Some(flystation_ipc::DeviceInfo {
+        device_type: 20,
+        firmware: 0,
+        battery: 0,
+        cpu: 0,
+        connection: 0,
+        sensor: 0,
+        mac: [0; 4],
+    });
+    let _ = update(&mut state, Message::DraftRetarget);
+    assert_eq!(state.draft.as_ref().unwrap().current().device, "vader2");
+}
+
+#[test]
+fn retarget_preview_loads_foreign_profile_into_draft() {
+    let foreign = Profile {
+        name: "foreign".into(),
+        device: "xinput".into(),
+        ..Profile::default()
+    };
+    let mut state = FlyStation {
+        status: Some(connected_status()),
+        draft: Some(ProfileDraft::new(Profile::default())),
+        preview_profile: Some(foreign),
+        preview_stem: Some("foreign".into()),
+        ..Default::default()
+    };
+    let _ = update(
+        &mut state,
+        Message::Profiles(ProfilesMessage::RetargetPreview),
+    );
+    let draft = state.draft.as_ref().unwrap();
+    assert_eq!(draft.current().name, "foreign");
+    assert_eq!(draft.current().device, "vader4pro");
+    assert!(state.preview_profile.is_none());
+    assert!(state.preview_stem.is_none());
+}
+
+#[test]
+fn retarget_preview_protects_dirty_draft() {
+    let foreign = Profile {
+        name: "foreign".into(),
+        device: "xinput".into(),
+        ..Profile::default()
+    };
+    let mut state = FlyStation {
+        status: Some(connected_status()),
+        draft: Some(ProfileDraft::new(Profile::default())),
+        preview_profile: Some(foreign),
+        preview_stem: Some("foreign".into()),
+        ..Default::default()
+    };
+    state
+        .draft
+        .as_mut()
+        .unwrap()
+        .edit(|p| p.gyro.sensitivity_x = 9.0);
+    let _ = update(
+        &mut state,
+        Message::Profiles(ProfilesMessage::RetargetPreview),
+    );
+    // The dirty draft and the preview are both preserved.
+    assert_eq!(
+        state.draft.as_ref().unwrap().current().gyro.sensitivity_x,
+        9.0
+    );
+    assert!(state.preview_profile.is_some());
+    assert!(state
+        .toasts
+        .iter()
+        .any(|t| t.text.contains("несохранённые правки")));
+}
+
+#[test]
+fn inactive_mapping_count_counts_hidden_sources() {
+    let mut profile = Profile::default();
+    let base = profile.layers.first().unwrap().name.clone();
+    let layer = profile.layers.iter_mut().find(|l| l.name == base).unwrap();
+    layer.map.insert(
+        "M1".into(),
+        input_engine::profile::Action::Key {
+            code: "KEY_A".into(),
+        },
+    );
+    layer.map.insert(
+        "A".into(),
+        input_engine::profile::Action::Key {
+            code: "KEY_B".into(),
+        },
+    );
+    assert_eq!(
+        inactive_mapping_count(&profile, &["M1", "M2", "M3", "M4"]),
+        1
+    );
+    assert_eq!(inactive_mapping_count(&profile, &[]), 0);
+}
+
+#[test]
 fn tick_does_not_auto_retry_failed_device_reads() {
     // Regression (2026-12-13): after a read error the tick restarted
     // the task — on the "Device" page reading went on endlessly.
