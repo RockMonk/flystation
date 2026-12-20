@@ -140,6 +140,21 @@ enum SettingsCommand {
         /// Gyro: invert Z, roll (true/false)
         #[arg(long)]
         gyro_invert_z: Option<bool>,
+        /// Gyro→stick: target stick (left/right)
+        #[arg(long)]
+        gyro_stick_side: Option<String>,
+        /// Gyro→stick: merge mode (replace/add)
+        #[arg(long)]
+        gyro_stick_merge: Option<String>,
+        /// Gyro→stick: dt filter jitter↔smooth -1.0..=1.0
+        #[arg(long)]
+        gyro_stick_filter: Option<f32>,
+        /// Gyro→stick: deflection deadzone 0.0..=0.3
+        #[arg(long)]
+        gyro_stick_deadzone: Option<f32>,
+        /// Gyro→stick: response curve exponent 0.3..=3.0
+        #[arg(long)]
+        gyro_stick_curve: Option<f32>,
         /// Left stick→mouse: enable or disable (true/false)
         #[arg(long)]
         stick_mouse_left_enabled: Option<bool>,
@@ -761,6 +776,11 @@ fn main() -> anyhow::Result<()> {
                 gyro_invert_x,
                 gyro_invert_y,
                 gyro_invert_z,
+                gyro_stick_side,
+                gyro_stick_merge,
+                gyro_stick_filter,
+                gyro_stick_deadzone,
+                gyro_stick_curve,
                 stick_mouse_left_enabled,
                 stick_mouse_left_sensitivity_x,
                 stick_mouse_left_sensitivity_y,
@@ -803,6 +823,33 @@ fn main() -> anyhow::Result<()> {
                     }
                     if let Some(v) = gyro_invert_z {
                         settings.gyro.invert_z = v;
+                    }
+                    if let Some(side) = &gyro_stick_side {
+                        settings.gyro.stick_side = match side.as_str() {
+                            "left" => input_engine::stick_mouse::StickSide::Left,
+                            "right" => input_engine::stick_mouse::StickSide::Right,
+                            other => anyhow::bail!(
+                                "--gyro-stick-side: ожидается left или right, получено {other}"
+                            ),
+                        };
+                    }
+                    if let Some(merge) = &gyro_stick_merge {
+                        settings.gyro.stick_merge = match merge.as_str() {
+                            "replace" => input_engine::gyro::GyroStickMerge::Replace,
+                            "add" => input_engine::gyro::GyroStickMerge::Add,
+                            other => anyhow::bail!(
+                                "--gyro-stick-merge: ожидается replace или add, получено {other}"
+                            ),
+                        };
+                    }
+                    if let Some(v) = gyro_stick_filter {
+                        settings.gyro.stick_filter = v;
+                    }
+                    if let Some(v) = gyro_stick_deadzone {
+                        settings.gyro.stick_deadzone = v;
+                    }
+                    if let Some(v) = gyro_stick_curve {
+                        settings.gyro.stick_curve = v;
                     }
                     if let Some(v) = stick_mouse_left_enabled {
                         settings.stick_to_mouse.left.enabled = v;
@@ -1395,6 +1442,15 @@ fn print_motion_settings(settings: &flystation_ipc::MotionSettings) {
     println!(
         "[gyro] enabled={} target={:?} sensitivity_x={} sensitivity_y={} deadzone_dps={} smoothing={} invert_x={} invert_y={} invert_z={} activation_button={:?} activation_invert={}",
         g.enabled, g.target, g.sensitivity_x, g.sensitivity_y, g.deadzone_dps, g.smoothing, g.invert_x, g.invert_y, g.invert_z, g.activation_button, g.activation_invert
+    );
+    println!(
+        "[gyro.stick] side={:?} merge={:?} full_scale_dps={} filter={} deadzone={} curve={}",
+        g.stick_side,
+        g.stick_merge,
+        g.stick_full_scale_dps,
+        g.stick_filter,
+        g.stick_deadzone,
+        g.stick_curve
     );
     for (label, side) in [
         ("left", &settings.stick_to_mouse.left),
