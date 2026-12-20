@@ -201,6 +201,28 @@ pub fn find_slot(exclude: Option<u32>) -> Option<u32> {
     None
 }
 
+/// All connected XInput gamepad slots (Phase 2 multi-gamepad), excluding our
+/// own virtual pad slot when given. Same physical-vs-foreign limitation as
+/// find_slot. Order follows slot index 0..XUSER_MAX_COUNT.
+pub fn list_connected_slots(exclude: Option<u32>) -> Vec<u32> {
+    let Ok(api) = load_api() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for slot in 0..XUSER_MAX_COUNT {
+        if Some(slot) == exclude {
+            continue;
+        }
+        let mut caps: XInputCapabilities = unsafe { std::mem::zeroed() };
+        // SAFETY: plain out-parameter struct per the XInput ABI.
+        let rc = unsafe { (api.get_capabilities)(slot, XINPUT_FLAG_GAMEPAD, &mut caps) };
+        if rc == ERROR_SUCCESS && caps.subtype == XINPUT_DEVSUBTYPE_GAMEPAD {
+            out.push(slot);
+        }
+    }
+    out
+}
+
 /// Raw report of a slot (None when nothing is connected there). Used by the
 /// daemon's virtual-pad probe: find which slot mirrors a report we just sent.
 pub fn peek_report(slot: u32) -> Option<XusbReport> {

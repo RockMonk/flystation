@@ -21,7 +21,7 @@ use crate::session_common::{
     apply_info_response, apply_pending_profile, clear_session_state, engine_from_shared,
     handle_slot_request, info_retry_due, poll_ipc_rumble, publish_live_state, publish_metrics,
     publish_output_state, record_macro_input, reject_pending_device_op, rumble_refresh_due,
-    send_release_batch, sync_output_pad,
+    selection_requires_exit, send_release_batch, sync_output_pad,
 };
 use platform::windows::hidhide::{full_image_name_from_path, instance_path_from_hid_path, HidHide};
 use platform::windows::WindowsHotplug;
@@ -489,23 +489,16 @@ pub fn run_daemon() -> anyhow::Result<()> {
                 }
             }
         }
-        if let Some(p) = find_vendor_path() {
-            if let Err(e) = run_session(&p, &shutdown, &shared_state, &hotplug) {
-                tracing::warn!(error = %e, "сессия завершена, переподключение...");
-            }
-        } else if let Some(p) = find_switch_path() {
-            // W7b: Switch Pro mode (057e:2009 HID), same priority as Linux.
-            if let Err(e) = run_switch_session(&p, &shutdown, &shared_state, &hotplug) {
-                tracing::warn!(error = %e, "сессия Switch Pro завершена, переподключение...");
-            }
-        } else if let Some(slot) = platform::windows::xinput::find_slot(None) {
-            // W7a: XInput mode — the pad is an XUSB device, hidapi cannot see
-            // it. No session is running here, so our own virtual pad is gone
-            // and cannot be picked up by the scan. A FOREIGN virtual pad
-            // (Steam Input/DS4Windows) still can be — documented limitation,
-            // see find_slot docs and docs/WINDOWS.md (audit P3-12).
-            if let Err(e) = run_xinput_session(slot, &shutdown, &shared_state, &hotplug) {
-                tracing::warn!(error = %e, "сессия XInput завершена, переподключение...");
+        // Multi-gamepad (Phase 2): configure the user-selected pad, or the first
+        // in priority order (auto). One active session at a time.
+        let pads = crate::devices::list_connected_pads();
+        let selected = shared_state
+            .lock()
+            .ok()
+            .and_then(|s| s.selected_device.clone());
+        if let Some(pad) = crate::devices::choose_pad(&pads, selected.as_deref()) {
+            if let Err(e) = run_pad_session(pad, &shutdown, &shared_state, &hotplug) {
+                tracing::warn!(error = %e, kind = %pad.kind, "сессия завершена, переподключение...");
             }
         } else {
             tracing::debug!("устройство не найдено, ожидание...");
@@ -521,17 +514,30 @@ pub fn run_daemon() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Path of the first Flydigi V1 vendor interface: hidapi discovery is
-/// cross-platform and selects by usage page 0xFFA0, not interface number.
-fn find_vendor_path() -> Option<String> {
-    let devices = flydigi_proto::discovery::list().ok()?;
-    flydigi_proto::discovery::vendor_path(&devices)
-}
-
-/// Path of the first Switch Pro Controller HID interface (057e:2009), W7b.
-fn find_switch_path() -> Option<String> {
-    let devices = flydigi_proto::discovery::list().ok()?;
-    flydigi_proto::discovery::switch_path(&devices)
+/// Dispatch a chosen pad to its Windows session by connected-kind (Phase 2).
+fn run_pad_session(
+    pad: &crate::devices::ConnectedPad,
+    shutdown: &AtomicBool,
+    shared_state: &Arc<Mutex<SharedState>>,
+    hotplug: &Arc<Mutex<WindowsHotplug>>,
+) -> anyhow::Result<()> {
+    match pad.kind.as_str() {
+        "flydigi-v1" => run_session(&pad.id, shutdown, shared_state, hotplug),
+        "switch-pro" => run_switch_session(&pad.id, shutdown, shared_state, hotplug),
+        "xinput" => {
+            // id is "xinput:{slot}" (matches the session's device_path).
+            let slot = pad
+                .id
+                .strip_prefix("xinput:")
+                .and_then(|s| s.parse::<u32>().ok())
+                .ok_or_else(|| anyhow::anyhow!("неверный id XInput-пада: {}", pad.id))?;
+            run_xinput_session(slot, shutdown, shared_state, hotplug)
+        }
+        other => {
+            tracing::warn!(kind = %other, "неизвестный тип геймпада, пропуск");
+            Ok(())
+        }
+    }
 }
 
 fn run_session(
@@ -590,6 +596,11 @@ fn run_session_inner(
         s.device_path = Some(path.to_string());
         s.device_kind = "flydigi-v1".to_string();
     }
+    // Phase 2: exit this session if the user selects a different pad.
+    let mut selection_seq = shared_state
+        .lock()
+        .map(|s| s.device_selection_seq)
+        .unwrap_or(0);
     let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
     tracing::info!(profile = %engine.profile().name, "passthrough активен (hidapi + ViGEm/SendInput)");
 
@@ -620,6 +631,10 @@ fn run_session_inner(
     let mut buf = [0u8; 64];
 
     while !shutdown.load(Ordering::SeqCst) {
+        if selection_requires_exit(shared_state, &mut selection_seq, path) {
+            tracing::info!("выбран другой геймпад — завершаю сессию V1 (Windows)");
+            break;
+        }
         // W5: instant disconnect via WM_DEVICECHANGE — don't wait for the 3 s
         // stall timeout when the pad is physically unplugged. Only the
         // session's OWN device ends it (audit P2-8); a second pad of the
@@ -1001,6 +1016,11 @@ fn run_switch_session_inner(
         s.led_op_error = None;
         s.device_cfg_error = None;
     }
+    // Phase 2: exit this session if the user selects a different pad.
+    let mut selection_seq = shared_state
+        .lock()
+        .map(|s| s.device_selection_seq)
+        .unwrap_or(0);
     let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
     let (left_cal, right_cal, mut counter) = switch_init(&hid);
     tracing::info!(profile = %engine.profile().name, path, "Switch Pro passthrough активен (hidapi + ViGEm/SendInput)");
@@ -1019,6 +1039,10 @@ fn run_switch_session_inner(
     let mut buf = [0u8; 64];
 
     while !shutdown.load(Ordering::SeqCst) {
+        if selection_requires_exit(shared_state, &mut selection_seq, path) {
+            tracing::info!("выбран другой геймпад — завершаю сессию Switch Pro (Windows)");
+            break;
+        }
         // Instant disconnect via WM_DEVICECHANGE (the W7b hotplug filter
         // accepts 057e:2009); only the session's OWN device ends it (audit
         // P2-8), the stall timeout remains a fallback.
@@ -1207,6 +1231,12 @@ fn run_xinput_session_inner(
         s.led_op_error = None;
         s.device_cfg_error = None;
     }
+    // Phase 2: exit this session if the user selects a different pad.
+    let mut selection_seq = shared_state
+        .lock()
+        .map(|s| s.device_selection_seq)
+        .unwrap_or(0);
+    let selection_path = format!("xinput:{slot}");
     let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
     tracing::info!(profile = %engine.profile().name, slot, "XInput passthrough активен (XInput API + ViGEm/SendInput)");
 
@@ -1228,6 +1258,13 @@ fn run_xinput_session_inner(
     let mut mixer = platform::RumbleMixer::default();
 
     while !shutdown.load(Ordering::SeqCst) {
+        if selection_requires_exit(shared_state, &mut selection_seq, &selection_path) {
+            tracing::info!(
+                slot,
+                "выбран другой геймпад — завершаю сессию XInput (Windows)"
+            );
+            break;
+        }
         // Keep the hotplug queue fresh; XInput disconnect is detected by
         // XInputGetState (ERROR_DEVICE_NOT_CONNECTED), not WM_DEVICECHANGE
         // (the monitor watches the HID interface class only).

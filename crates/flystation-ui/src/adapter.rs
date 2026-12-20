@@ -21,6 +21,8 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type LoadedProfile = (String, String, Option<String>);
 /// Profile saved to disk: (profile name, file stem).
 pub type SavedProfile = (String, Option<String>);
+/// Multi-gamepad list: (connected pads, pinned selection — None = auto).
+pub type DeviceList = (Vec<flystation_ipc::DeviceSummary>, Option<String>);
 
 /// Capabilities of the connected device: capability-driven UI
 /// (no gyro/LED — the section is hidden or disabled with an explanation).
@@ -158,6 +160,10 @@ pub trait DeviceBackend: Send + Sync {
     ) -> BoxFuture<'static, Result<String, String>>;
     fn save_profile_file(&self, toml: String) -> BoxFuture<'static, Result<SavedProfile, String>>;
     fn list_profiles(&self) -> BoxFuture<'static, Result<Vec<ProfileSummary>, String>>;
+    /// Multi-gamepad switcher: connected pads + pinned selection (None = auto).
+    fn list_devices(&self) -> BoxFuture<'static, Result<DeviceList, String>>;
+    /// Choose the active pad (None = automatic priority selection).
+    fn select_device(&self, id: Option<String>) -> BoxFuture<'static, Result<(), String>>;
     fn load_named_profile(
         &self,
         name: String,
@@ -251,6 +257,12 @@ impl DeviceBackend for DaemonBackend {
     }
     fn list_profiles(&self) -> BoxFuture<'static, Result<Vec<ProfileSummary>, String>> {
         Box::pin(ipc_client::list_profiles())
+    }
+    fn list_devices(&self) -> BoxFuture<'static, Result<DeviceList, String>> {
+        Box::pin(ipc_client::list_devices())
+    }
+    fn select_device(&self, id: Option<String>) -> BoxFuture<'static, Result<(), String>> {
+        Box::pin(ipc_client::select_device(id))
     }
     fn load_named_profile(
         &self,
@@ -349,6 +361,8 @@ impl DeviceBackend for DaemonBackend {
 pub struct MockBackend {
     profile_toml: std::sync::Mutex<String>,
     rumble_library: std::sync::Mutex<Vec<input_engine::rumble::RumblePattern>>,
+    /// Multi-gamepad mock: the pinned selection (None = auto → first pad).
+    selected_device: std::sync::Mutex<Option<String>>,
 }
 
 impl MockBackend {
@@ -363,6 +377,7 @@ impl MockBackend {
             rumble_library: std::sync::Mutex::new(
                 input_engine::rumble::RumblePatternLibrary::bundled_defaults().patterns,
             ),
+            selected_device: std::sync::Mutex::new(None),
         }
     }
 
@@ -493,6 +508,39 @@ impl DeviceBackend for MockBackend {
                 device: "vader4pro".to_string(),
             }])
         })
+    }
+    fn list_devices(&self) -> BoxFuture<'static, Result<DeviceList, String>> {
+        let selected = self.selected_device.lock().unwrap().clone();
+        Box::pin(async move {
+            // Two mock pads so the switcher is exercisable offline; auto picks
+            // the first (priority), a pinned selection marks that pad active.
+            let active_id = selected.as_deref().unwrap_or("mock-v1");
+            let pads = vec![
+                flystation_ipc::DeviceSummary {
+                    id: "mock-v1".into(),
+                    kind: "flydigi-v1".into(),
+                    label: "Vader 4 Pro (mock)".into(),
+                    vid: 0x04b4,
+                    pid: 0x2412,
+                    active: active_id == "mock-v1",
+                },
+                flystation_ipc::DeviceSummary {
+                    id: "mock-xinput".into(),
+                    kind: "xinput".into(),
+                    label: "XInput Controller (mock)".into(),
+                    vid: 0x045e,
+                    pid: 0x028e,
+                    active: active_id == "mock-xinput",
+                },
+            ];
+            Ok((pads, selected))
+        })
+    }
+    fn select_device(&self, id: Option<String>) -> BoxFuture<'static, Result<(), String>> {
+        if let Ok(mut slot) = self.selected_device.lock() {
+            *slot = id;
+        }
+        Box::pin(async move { Ok(()) })
     }
     fn load_named_profile(
         &self,
@@ -705,6 +753,30 @@ mod tests {
         assert!(profile.validate().is_ok());
         let applied = mock.apply_profile(toml, None).await.expect("mock apply");
         assert!(!applied.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mock_backend_multi_gamepad_switcher_roundtrip() {
+        let mock = MockBackend::new();
+        // Auto: two pads, the first (priority) is active.
+        let (pads, selected) = mock.list_devices().await.expect("mock devices");
+        assert_eq!(pads.len(), 2);
+        assert!(selected.is_none());
+        assert!(pads[0].active);
+        assert!(!pads[1].active);
+        // Pin the second pad: it becomes active, selection is reported back.
+        mock.select_device(Some("mock-xinput".into()))
+            .await
+            .expect("mock select");
+        let (pads, selected) = mock.list_devices().await.expect("mock devices 2");
+        assert_eq!(selected.as_deref(), Some("mock-xinput"));
+        assert!(!pads[0].active);
+        assert!(pads[1].active);
+        // Back to auto.
+        mock.select_device(None).await.expect("mock auto");
+        let (pads, selected) = mock.list_devices().await.expect("mock devices 3");
+        assert!(selected.is_none());
+        assert!(pads[0].active);
     }
 
     #[tokio::test]

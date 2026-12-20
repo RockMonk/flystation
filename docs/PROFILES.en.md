@@ -26,6 +26,25 @@ The active profile is identified by its **file name** (stem), not by the `name` 
 
 **"Save" and "Apply" are independent (2026-12-20).** The Discard/Save/Apply buttons live at the bottom of the left block, above the service status, and appear on any change. "Apply" sends the settings to the gamepad but does **not save** them to the file; after applying, "Apply" disables (until the next edit) while "Save" and "Discard" stay active as long as there are unsaved changes. "Save" writes the profile to disk but does **not apply** it to the gamepad — "Apply" is still available after saving. "Discard" is active only when there are unsaved changes and restores the saved version of the profile.
 
+## Multiple gamepads: active-pad switcher (2026-12-21)
+
+FlyStation sees **all connected gamepads**, but the active output is always a
+single one (not simultaneous independent mapping). When more than one pad is
+connected, a **gamepad switcher** appears in the top bar:
+
+- **Auto** — the daemon picks a pad by priority (Flydigi V1 → Switch → XInput →
+  Sony), as before. This is the default.
+- **a specific pad** — choose which pad is currently being configured and emits
+  the virtual gamepad/mouse. The active pad is marked "· active"; identical
+  models get a short path tail (or the XInput slot number) appended so you can
+  tell them apart.
+
+On switching, the current session ends, the daemon opens the chosen pad and
+picks a profile for it by device type (see "Active profile and auto-selection").
+Selecting the already-active pad does not restart the session. If the selected
+pad is unplugged, the daemon falls back to auto-selection. With a single
+connected pad the switcher is hidden — the UI is unchanged.
+
 ## Output standard
 
 The `output_device` field sets which virtual gamepad the profile appears as to games. It is independent of `device`: any input can work as any output.

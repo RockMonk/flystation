@@ -71,6 +71,28 @@ pub fn vendor_path(devices: &[FoundDevice]) -> Option<String> {
     vendor_device(devices).map(|d| d.path.clone())
 }
 
+/// Every V1 vendor interface (one per physical pad) for the multi-gamepad
+/// switcher (Phase 2). Prefers usage page 0xFFA0 globally; only when no device
+/// reports it (hidapi backend without usage pages) falls back to interface == 2.
+pub fn vendor_devices(devices: &[FoundDevice]) -> Vec<&FoundDevice> {
+    let by_page: Vec<&FoundDevice> = devices.iter().filter(|d| is_vendor_device(d)).collect();
+    if !by_page.is_empty() {
+        return by_page;
+    }
+    devices
+        .iter()
+        .filter(|d| is_flydigi_v1(d.vid, d.pid) && d.usage_page == 0 && d.interface == 2)
+        .collect()
+}
+
+/// Every Nintendo Switch Pro Controller hidraw node (one per physical pad).
+pub fn switch_devices(devices: &[FoundDevice]) -> Vec<&FoundDevice> {
+    devices
+        .iter()
+        .filter(|d| crate::switch::is_switch_pro(d.vid, d.pid))
+        .collect()
+}
+
 /// Path to the Nintendo Switch Pro Controller hidraw node, if it is connected.
 pub fn switch_path(devices: &[FoundDevice]) -> Option<String> {
     devices

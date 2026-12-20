@@ -11,6 +11,7 @@
 
 #[cfg(target_os = "linux")]
 mod device_op;
+mod devices;
 #[cfg(target_os = "linux")]
 mod hid_visibility;
 mod ipc;
@@ -82,22 +83,18 @@ fn run_daemon() -> anyhow::Result<()> {
                 tracing::info!(?ev, "hotplug-событие (udev)");
             }
         }
-        if let Some(p) = find_vendor_path() {
-            if let Err(e) = run_session(&p, &shutdown, &shared_state) {
-                tracing::warn!(error = %e, "сессия завершена, переподключение...");
-            }
-        } else if let Some(p) = find_switch_path() {
-            if let Err(e) = run_switch_session(&p, &shutdown, &shared_state) {
-                tracing::warn!(error = %e, "сессия Switch Pro завершена, переподключение...");
-            }
-        } else if let Some(p) = find_xinput_path() {
-            if let Err(e) = run_xinput_session(&p, &shutdown, &shared_state) {
-                tracing::warn!(error = %e, "сессия XInput завершена, переподключение...");
-            }
-        } else if let Some((kind, p, motion)) = find_sony_path() {
-            if let Err(e) = run_sony_session(kind, &p, motion.as_deref(), &shutdown, &shared_state)
-            {
-                tracing::warn!(error = %e, "сессия Sony завершена, переподключение...");
+        // Multi-gamepad (Phase 2): enumerate every connected pad and configure
+        // the user-selected one, or the first in priority order (auto). One
+        // active session at a time; SelectDevice makes the current session exit
+        // so this loop re-selects the chosen pad.
+        let pads = crate::devices::list_connected_pads();
+        let selected = shared_state
+            .lock()
+            .ok()
+            .and_then(|s| s.selected_device.clone());
+        if let Some(pad) = crate::devices::choose_pad(&pads, selected.as_deref()) {
+            if let Err(e) = run_pad_session(pad, &shutdown, &shared_state) {
+                tracing::warn!(error = %e, kind = %pad.kind, "сессия завершена, переподключение...");
             }
         } else {
             tracing::debug!("устройство не найдено, ожидание...");
@@ -111,36 +108,36 @@ fn run_daemon() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Path to the vendor interface of the first Flydigi V1: selected by usage
-/// page 0xFFA0 (see `flydigi_proto::discovery::vendor_device`), not by
-/// interface number.
+/// Dispatch a chosen pad to its session by connected-kind (Phase 2).
 #[cfg(target_os = "linux")]
-fn find_vendor_path() -> Option<String> {
-    let devices = flydigi_proto::discovery::list().ok()?;
-    flydigi_proto::discovery::vendor_path(&devices)
-}
-
-/// Path to the Nintendo Switch Pro Controller hidraw (057e:2009).
-#[cfg(target_os = "linux")]
-fn find_switch_path() -> Option<String> {
-    let devices = flydigi_proto::discovery::list().ok()?;
-    flydigi_proto::discovery::switch_path(&devices)
-}
-
-#[cfg(target_os = "linux")]
-fn find_xinput_path() -> Option<std::path::PathBuf> {
-    platform::linux::find_xinput_path()
-}
-
-/// Sony controller (DS4/DualSense/Edge) among hid-playstation evdev nodes:
-/// (model, gamepad node, Motion Sensors node if present).
-#[cfg(target_os = "linux")]
-fn find_sony_path() -> Option<(
-    flydigi_proto::sony::SonyKind,
-    std::path::PathBuf,
-    Option<std::path::PathBuf>,
-)> {
-    platform::linux::find_sony_paths()
+fn run_pad_session(
+    pad: &crate::devices::ConnectedPad,
+    shutdown: &AtomicBool,
+    shared_state: &Arc<Mutex<SharedState>>,
+) -> anyhow::Result<()> {
+    use flydigi_proto::sony::SonyKind;
+    let path = std::path::Path::new(&pad.id);
+    let motion = pad.motion_path.as_deref().map(std::path::Path::new);
+    match pad.kind.as_str() {
+        "flydigi-v1" => run_session(&pad.id, shutdown, shared_state),
+        "switch-pro" => run_switch_session(&pad.id, shutdown, shared_state),
+        "xinput" => run_xinput_session(path, shutdown, shared_state),
+        "dualshock4" => {
+            run_sony_session(SonyKind::DualShock4, path, motion, shutdown, shared_state)
+        }
+        "dualsense" => run_sony_session(SonyKind::DualSense, path, motion, shutdown, shared_state),
+        "dualsense-edge" => run_sony_session(
+            SonyKind::DualSenseEdge,
+            path,
+            motion,
+            shutdown,
+            shared_state,
+        ),
+        other => {
+            tracing::warn!(kind = %other, "неизвестный тип геймпада, пропуск");
+            Ok(())
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -248,6 +245,11 @@ fn run_session_inner(
         s.device_path = Some(path.to_string());
         s.device_kind = "flydigi-v1".to_string();
     }
+    // Phase 2: exit this session if the user selects a different pad.
+    let mut selection_seq = shared_state
+        .lock()
+        .map(|s| s.device_selection_seq)
+        .unwrap_or(0);
     let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
     tracing::info!(profile = %engine.profile().name, "passthrough активен (grab + виртуальный пад)");
     // Device info for IPC clients: the 0xEC response is caught by the main loop below.
@@ -331,6 +333,10 @@ fn run_session_inner(
     let mut v1_model = flydigi_proto::v1::V1Model::Vader4Pro;
     let mut buf = [0u8; 64];
     while !shutdown.load(Ordering::SeqCst) {
+        if selection_requires_exit(shared_state, &mut selection_seq, path) {
+            tracing::info!("выбран другой геймпад — завершаю сессию V1");
+            break;
+        }
         if let Some(batch) =
             apply_pending_profile(&mut engine, &mut applied_profile_toml, shared_state)
         {
@@ -900,6 +906,11 @@ fn run_switch_session_inner(
         s.led_op_error = None;
         s.device_cfg_error = None;
     }
+    // Phase 2: exit this session if the user selects a different pad.
+    let mut selection_seq = shared_state
+        .lock()
+        .map(|s| s.device_selection_seq)
+        .unwrap_or(0);
     let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
     let (left_cal, right_cal, mut counter) = switch_init(&mut hid);
     tracing::info!(profile = %engine.profile().name, path, "Switch Pro passthrough активен (hidraw + виртуальный пад)");
@@ -925,6 +936,10 @@ fn run_switch_session_inner(
     let sdl_ignore_env = std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES").unwrap_or_default();
     let mut buf = [0u8; 64];
     while !shutdown.load(Ordering::SeqCst) {
+        if selection_requires_exit(shared_state, &mut selection_seq, path) {
+            tracing::info!("выбран другой геймпад — завершаю сессию Switch Pro");
+            break;
+        }
         if let Some(batch) =
             apply_pending_profile(&mut engine, &mut applied_profile_toml, shared_state)
         {
@@ -1145,6 +1160,12 @@ fn run_evdev_session_inner<P: platform::linux::EvdevGamepad>(
         s.led_op_error = None;
         s.device_cfg_error = None;
     }
+    // Phase 2: exit this session if the user selects a different pad.
+    let mut selection_seq = shared_state
+        .lock()
+        .map(|s| s.device_selection_seq)
+        .unwrap_or(0);
+    let selection_path = path.to_string_lossy().into_owned();
     let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
     tracing::info!(profile = %engine.profile().name, path = %path.display(), kind, "{label} passthrough активен (evdev grab + виртуальный пад)");
     const METRICS_INTERVAL: Duration = Duration::from_secs(1);
@@ -1168,6 +1189,10 @@ fn run_evdev_session_inner<P: platform::linux::EvdevGamepad>(
     let mut prev_analog: Option<flystation_ipc::AnalogSample> = None;
     let mut mixer = platform::RumbleMixer::default();
     while !shutdown.load(Ordering::SeqCst) {
+        if selection_requires_exit(shared_state, &mut selection_seq, &selection_path) {
+            tracing::info!(kind, "выбран другой геймпад — завершаю сессию evdev");
+            break;
+        }
         if let Some(batch) =
             apply_pending_profile(&mut engine, &mut applied_profile_toml, shared_state)
         {

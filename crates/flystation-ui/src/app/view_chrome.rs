@@ -129,6 +129,72 @@ pub(crate) fn profile_info_row(state: &FlyStation) -> Element<'_, Message> {
     col.into()
 }
 
+/// Multi-gamepad switcher option (Phase 2, user request 2026-12-20): automatic
+/// priority selection, or a specific connected pad.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DeviceChoice {
+    Auto,
+    Pad { id: String, label: String },
+}
+
+impl std::fmt::Display for DeviceChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DeviceChoice::Auto => f.write_str("Авто"),
+            DeviceChoice::Pad { label, .. } => f.write_str(label),
+        }
+    }
+}
+
+/// Short disambiguating handle for a pad id (two identical models share a label):
+/// the last path component, or the XInput slot.
+fn short_handle(id: &str) -> String {
+    if let Some(slot) = id.strip_prefix("xinput:") {
+        return format!("slot {slot}");
+    }
+    id.rsplit('/').next().unwrap_or(id).to_string()
+}
+
+/// The device switcher dropdown, shown only when more than one pad is connected
+/// (single-pad UI stays unchanged). Auto = the historical priority selection.
+fn device_switcher(state: &FlyStation) -> Option<Element<'_, Message>> {
+    if state.devices.len() < 2 {
+        return None;
+    }
+    let mut choices = vec![DeviceChoice::Auto];
+    for d in &state.devices {
+        let mut label = d.label.clone();
+        if d.active {
+            label.push_str(" · активен");
+        }
+        label.push_str(&format!(" [{}]", short_handle(&d.id)));
+        choices.push(DeviceChoice::Pad {
+            id: d.id.clone(),
+            label,
+        });
+    }
+    let selected = state
+        .selected_device
+        .as_ref()
+        .and_then(|id| {
+            choices
+                .iter()
+                .find(|c| matches!(c, DeviceChoice::Pad { id: cid, .. } if cid == id))
+                .cloned()
+        })
+        .unwrap_or(DeviceChoice::Auto);
+    Some(
+        pick_list(choices, Some(selected), |choice| match choice {
+            DeviceChoice::Auto => Message::SelectDevice(None),
+            DeviceChoice::Pad { id, .. } => Message::SelectDevice(Some(id)),
+        })
+        .placeholder("Геймпад…")
+        .padding([6, 10])
+        .width(Length::Fixed(230.0))
+        .into(),
+    )
+}
+
 /// Top bar (56px, redesign): logo → device → profile (combo
 /// with the daemon's list) → applied indicator → Undo/Redo →
 /// Tester → output pause → command palette (Ctrl+K).
@@ -197,6 +263,9 @@ pub(crate) fn topbar(state: &FlyStation) -> Element<'_, Message> {
                 .on_press(Message::ActivateSection(NavSection::Device)),
         );
     if !rail {
+        if let Some(switcher) = device_switcher(state) {
+            row = row.push(switcher);
+        }
         row = row
             .push(profile_pick.width(Length::Fixed(200.0)))
             .push(
