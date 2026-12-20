@@ -682,11 +682,12 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     state.active_stem = state.draft_stem.clone();
                     state.preview_profile = None;
                     state.preview_stem = None;
-                    // The applied draft is the new baseline (audit stage 4):
-                    // "Discard" after Apply no longer rolls back to the
-                    // pre-apply state while the profile is live in the daemon.
+                    // Apply ≠ save (user request 2026-12-20): the applied draft
+                    // becomes the APPLIED baseline only. The saved baseline and
+                    // undo/redo are untouched, so "Save"/"Discard" stay available
+                    // for unsaved edits and "Apply" disables until the next edit.
                     if let Some(draft) = &mut state.draft {
-                        draft.mark_saved();
+                        draft.mark_applied();
                     }
                     sync_motion_from_draft(state);
                     push_toast(state, format!("профиль применён: {name}"));
@@ -757,10 +758,14 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                         .as_ref()
                         .map(|d| d.current().name == name)
                         .unwrap_or(false);
-                    if let Some(draft) = &mut state.draft {
-                        draft.mark_saved();
-                    }
+                    // Save ≠ apply (user request 2026-12-20): saving only clears
+                    // the unsaved-changes flag of the CURRENT draft; it does not
+                    // apply to the gamepad. Create/duplicate/import save a
+                    // different file and must not touch the current draft.
                     if is_current {
+                        if let Some(draft) = &mut state.draft {
+                            draft.mark_saved();
+                        }
                         state.draft_stem = stem;
                     }
                     push_toast(state, format!("профиль сохранён в файл: {name}"));

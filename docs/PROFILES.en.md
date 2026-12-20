@@ -24,6 +24,8 @@ When the device or connection type changes (e.g. DInput → XInput), the active 
 
 The active profile is identified by its **file name** (stem), not by the `name` field inside the TOML: two files with the same `name` but different file names are different profiles. The "active" marker in the list and applying from the list both work by stem, so a profile can no longer be both "active" and "view-only". Applying a profile from the list loads it into the editor draft: a subsequent edit + "Apply" modifies that very profile instead of reverting to the previous draft.
 
+**"Save" and "Apply" are independent (2026-12-20).** The Discard/Save/Apply buttons live at the bottom of the left block, above the service status, and appear on any change. "Apply" sends the settings to the gamepad but does **not save** them to the file; after applying, "Apply" disables (until the next edit) while "Save" and "Discard" stay active as long as there are unsaved changes. "Save" writes the profile to disk but does **not apply** it to the gamepad — "Apply" is still available after saving. "Discard" is active only when there are unsaved changes and restores the saved version of the profile.
+
 ## Output standard
 
 The `output_device` field sets which virtual gamepad the profile appears as to games. It is independent of `device`: any input can work as any output.

@@ -403,58 +403,121 @@ pub(crate) fn header(state: &FlyStation) -> Element<'_, Message> {
         .into()
 }
 
-/// Apply bar (redesign): slides out from the bottom when dirty — "N changes •
-/// Discard • Save • Apply". The change count is the draft's real
-/// diff (`ProfileDraft::diff_count`).
-pub(crate) fn apply_bar(state: &FlyStation) -> Element<'_, Message> {
+/// Draft actions: Reset / Save / Apply (user request 2026-12-20). Save and
+/// Apply are independent — Apply pushes the draft to the gamepad without
+/// saving and disables until the next edit; Save/Discard stay enabled while
+/// there are unsaved changes. Shown when there is anything to save OR apply.
+/// `vertical` renders the left-sidebar panel (full mode); the horizontal bar
+/// is the narrow-window fallback kept in the main column.
+pub(crate) fn apply_bar(state: &FlyStation, vertical: bool) -> Element<'_, Message> {
     let Some(draft) = &state.draft else {
         return column![].into();
     };
-    if !draft.is_dirty() {
+    let dirty = draft.is_dirty();
+    let needs_apply = draft.needs_apply();
+    if !dirty && !needs_apply {
         return column![].into();
     }
     let lang = state.app_settings.lang;
     let n = draft.diff_count();
     let kind = connected_kind(state);
     let can_apply = input_engine::profile::profile_matches_connected(&draft.current().device, kind);
-    let mut apply = button(text(i18n::apply_changes_label(lang, n)).size(13))
+
+    // Apply: enabled only while there are unapplied changes and the profile
+    // matches the connected pad. After applying it disables (apply ≠ save).
+    let apply_label = if needs_apply {
+        i18n::apply_changes_label(lang, n)
+    } else {
+        i18n::t(lang, "applied").to_string()
+    };
+    let mut apply = button(text(apply_label).size(13))
         .style(theme::primary_style)
         .padding([7, 16]);
-    if can_apply && !kind.is_empty() {
+    if needs_apply && can_apply && !kind.is_empty() {
         apply = apply.on_press(Message::DraftApply);
     }
+    // Save / Discard: enabled only while there are unsaved changes.
+    let mut save = button(text(i18n::t(lang, "save")).size(13))
+        .style(theme::secondary_style)
+        .padding([7, 14]);
+    if dirty {
+        save = save.on_press(Message::DraftSave);
+    }
+    let mut reset = button(text(i18n::t(lang, "discard")).size(13))
+        .style(theme::secondary_style)
+        .padding([7, 14]);
+    if dirty {
+        reset = reset.on_press(Message::DraftRevert);
+    }
+
+    let changes_word = if lang == Lang::En {
+        "changes"
+    } else {
+        "изменений"
+    };
+    let status = if dirty && needs_apply {
+        format!("{n} {changes_word} · {}", i18n::t(lang, "not_applied"))
+    } else if dirty {
+        format!("{n} {changes_word}")
+    } else {
+        i18n::t(lang, "not_applied").to_string()
+    };
+    let dot_color = if dirty { theme::WARNING } else { theme::INFO };
+
+    if vertical {
+        let mut col = column![].spacing(6).width(Length::Fill);
+        col = col.push(
+            row![
+                icon::dot(dot_color, 8.0),
+                text(status).size(11).font(theme::MONO)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+        col = col.push(reset.width(Length::Fill));
+        col = col.push(save.width(Length::Fill));
+        col = col.push(apply.width(Length::Fill));
+        if !can_apply {
+            if kind.is_empty() {
+                col = col.push(
+                    text("геймпад не подключён — только сохранить")
+                        .size(11)
+                        .style(theme::muted_style),
+                );
+            } else {
+                col = col.push(
+                    text(format!(
+                        "профиль для {} — подключён {}",
+                        input_engine::profile::device_label(&draft.current().device),
+                        connected_model_label(state),
+                    ))
+                    .size(11)
+                    .style(theme::muted_style),
+                );
+                col = col.push(
+                    button(text(format!("Привязать к {}", connected_model_label(state))).size(12))
+                        .style(theme::secondary_style)
+                        .padding([5, 12])
+                        .width(Length::Fill)
+                        .on_press(Message::DraftRetarget),
+                );
+            }
+        }
+        return container(col)
+            .style(theme::surface2_style)
+            .padding(10)
+            .width(Length::Fill)
+            .into();
+    }
+
+    // Horizontal bar (narrow-window fallback, kept in the main column).
     let mut row = row![]
         .spacing(8)
         .align_y(Alignment::Center)
-        .push(icon::dot(theme::WARNING, 8.0))
-        .push(
-            text(format!(
-                "{} · {}",
-                n,
-                if lang == Lang::En {
-                    "changes"
-                } else {
-                    "изменений"
-                }
-            ))
-            .size(12)
-            .font(theme::MONO),
-        )
+        .push(icon::dot(dot_color, 8.0))
+        .push(text(status).size(12).font(theme::MONO))
         .push(iced::widget::horizontal_space().width(Length::Fill));
-    row = row
-        .push(
-            button(text(i18n::t(lang, "discard")).size(13))
-                .style(theme::secondary_style)
-                .padding([7, 14])
-                .on_press(Message::DraftRevert),
-        )
-        .push(
-            button(text(i18n::t(lang, "save")).size(13))
-                .style(theme::secondary_style)
-                .padding([7, 14])
-                .on_press(Message::DraftSave),
-        )
-        .push(apply);
+    row = row.push(reset).push(save).push(apply);
     if !can_apply {
         // Dead-end fix (user request 2026-12-20): a profile stamped with
         // a transport mode the pad has left (XInput → DInput) is not
@@ -554,6 +617,9 @@ pub(crate) fn sidebar(state: &FlyStation) -> Element<'_, Message> {
             .align_x(Alignment::Center),
         );
     } else {
+        // Draft actions (Reset/Save/Apply) sit at the bottom of the left block,
+        // right above the service status (user request 2026-12-20).
+        col = col.push(apply_bar(state, true));
         col = col.push(service_status_sidebar(state));
     }
     let col = col

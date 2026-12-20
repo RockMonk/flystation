@@ -643,8 +643,12 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
         main_col = main_col.push(overlay);
     }
     main_col = main_col.push(content);
-    // The apply bar slides out only when there are unsaved changes.
-    main_col = main_col.push(apply_bar(state));
+    // Draft actions live in the left sidebar (user request 2026-12-20). On a
+    // narrow window (<900px, icon rail) the sidebar has no room, so the
+    // horizontal bar falls back to the main column.
+    if state.window_width < 900.0 {
+        main_col = main_col.push(apply_bar(state, false));
+    }
     if !state.toasts.is_empty() {
         main_col = main_col.push(toasts_view(state));
     }

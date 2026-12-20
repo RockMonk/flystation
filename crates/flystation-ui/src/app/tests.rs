@@ -1711,9 +1711,10 @@ fn native_apply_toasts_count_of_ignored_pad_bindings() {
 }
 
 #[test]
-fn profile_applied_marks_draft_saved() {
-    // Audit stage 4 (item 25): after Apply the draft is clean, Revert will not roll back
-    // to the pre-apply baseline while the profile is live in the daemon.
+fn profile_applied_marks_applied_not_saved() {
+    // User request 2026-12-20: Apply ≠ Save. After Apply the draft is APPLIED
+    // (needs_apply false) but still UNSAVED (is_dirty true) and undo is kept,
+    // so Save/Discard stay available and Apply disables until the next edit.
     let mut state = FlyStation {
         draft: Some(ProfileDraft::new(Profile::default())),
         ..Default::default()
@@ -1724,11 +1725,109 @@ fn profile_applied_marks_draft_saved() {
         .unwrap()
         .edit(|p| p.gyro.sensitivity_x = 11.0);
     assert!(state.draft.as_ref().unwrap().is_dirty());
+    assert!(state.draft.as_ref().unwrap().needs_apply());
+    let _ = update(&mut state, Message::ProfileApplied(Ok("default".into())));
+    let draft = state.draft.as_ref().unwrap();
+    assert!(!draft.needs_apply(), "apply сделал черновик применённым");
+    assert!(
+        draft.is_dirty(),
+        "apply НЕ сохраняет — правки ещё не сохранены"
+    );
+    assert!(draft.can_undo(), "undo сохраняется после apply");
+    assert_eq!(draft.current().gyro.sensitivity_x, 11.0);
+}
+
+#[test]
+fn profile_saved_keeps_needs_apply() {
+    // User request 2026-12-20: Save persists to disk but does NOT apply, so the
+    // Apply button must remain available after saving (the old bug hid it).
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        ..Default::default()
+    };
+    state
+        .draft
+        .as_mut()
+        .unwrap()
+        .edit(|p| p.gyro.sensitivity_x = 12.0);
+    let _ = update(
+        &mut state,
+        Message::ProfileSaved(Ok(("default".into(), Some("default".into())))),
+    );
+    let draft = state.draft.as_ref().unwrap();
+    assert!(!draft.is_dirty(), "save снял флаг несохранённых правок");
+    assert!(
+        draft.needs_apply(),
+        "save НЕ применяет — Apply всё ещё нужен"
+    );
+}
+
+#[test]
+fn save_then_apply_clears_both_flags() {
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        ..Default::default()
+    };
+    state
+        .draft
+        .as_mut()
+        .unwrap()
+        .edit(|p| p.gyro.sensitivity_x = 13.0);
+    let _ = update(
+        &mut state,
+        Message::ProfileSaved(Ok(("default".into(), Some("default".into())))),
+    );
     let _ = update(&mut state, Message::ProfileApplied(Ok("default".into())));
     let draft = state.draft.as_ref().unwrap();
     assert!(!draft.is_dirty());
-    assert!(!draft.can_undo());
-    assert_eq!(draft.current().gyro.sensitivity_x, 11.0);
+    assert!(!draft.needs_apply());
+}
+
+#[test]
+fn apply_then_save_clears_both_flags() {
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        ..Default::default()
+    };
+    state
+        .draft
+        .as_mut()
+        .unwrap()
+        .edit(|p| p.gyro.sensitivity_x = 14.0);
+    let _ = update(&mut state, Message::ProfileApplied(Ok("default".into())));
+    assert!(state.draft.as_ref().unwrap().is_dirty());
+    let _ = update(
+        &mut state,
+        Message::ProfileSaved(Ok(("default".into(), Some("default".into())))),
+    );
+    let draft = state.draft.as_ref().unwrap();
+    assert!(!draft.is_dirty());
+    assert!(!draft.needs_apply());
+}
+
+#[test]
+fn revert_after_apply_restores_saved_and_needs_apply() {
+    // Apply does not save: Discard after Apply rolls back to the SAVED baseline
+    // (pre-edit), which then differs from what the daemon runs → needs apply.
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        ..Default::default()
+    };
+    let original = state.draft.as_ref().unwrap().current().gyro.sensitivity_x;
+    state
+        .draft
+        .as_mut()
+        .unwrap()
+        .edit(|p| p.gyro.sensitivity_x = 15.0);
+    let _ = update(&mut state, Message::ProfileApplied(Ok("default".into())));
+    let _ = update(&mut state, Message::DraftRevert);
+    let draft = state.draft.as_ref().unwrap();
+    assert_eq!(draft.current().gyro.sensitivity_x, original);
+    assert!(!draft.is_dirty(), "сброс вернул сохранённый профиль");
+    assert!(
+        draft.needs_apply(),
+        "сохранённый профиль отличается от применённого"
+    );
 }
 
 fn sample_live() -> LiveState {
