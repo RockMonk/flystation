@@ -243,6 +243,25 @@ pub(crate) fn profiles_task(state: &mut FlyStation, force: bool) -> Task<Message
     })
 }
 
+/// Multi-gamepad switcher (Phase 2): refresh the connected-pad list.
+pub(crate) fn devices_task(state: &mut FlyStation, force: bool) -> Task<Message> {
+    if state.devices_in_flight && !force {
+        return Task::none();
+    }
+    state.devices_in_flight = true;
+    state.devices_seq = state.devices_seq.wrapping_add(1);
+    let seq = state.devices_seq;
+    Task::perform(state.backend.list_devices(), move |result| {
+        Message::DevicesLoaded(seq, result)
+    })
+}
+
+/// Choose the active pad; on success the daemon switches sessions and the next
+/// snapshot/devices refresh reflects it.
+pub(crate) fn select_device_task(state: &mut FlyStation, id: Option<String>) -> Task<Message> {
+    Task::perform(state.backend.select_device(id), Message::DeviceSelected)
+}
+
 /// Global rumble pattern library ("Rumble patterns" panel).
 pub(crate) fn rumble_lib_task(state: &mut FlyStation, force: bool) -> Task<Message> {
     if state.rumble_lib_in_flight && !force {

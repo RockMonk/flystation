@@ -423,23 +423,33 @@ impl PhysicalMouse for LinuxPhysicalMouse {
 /// Find the Vader 4 Pro evdev device in XInput mode (045e:028e).
 /// Our virtual pad has a different VID/PID and does not match here.
 pub fn find_xinput_path() -> Option<std::path::PathBuf> {
-    evdev::enumerate().find_map(|(path, dev)| {
-        let id = dev.input_id();
-        if !xinput::is_xinput(id.vendor(), id.product()) {
-            return None;
-        }
-        let has_buttons = dev
-            .supported_keys()
-            .map(|keys| keys.contains(KeyCode::BTN_SOUTH) && keys.contains(KeyCode::BTN_MODE))
-            .unwrap_or(false);
-        let has_axes = dev
-            .supported_absolute_axes()
-            .map(|axes| {
-                axes.contains(AbsoluteAxisCode::ABS_X) && axes.contains(AbsoluteAxisCode::ABS_HAT0X)
-            })
-            .unwrap_or(false);
-        (has_buttons && has_axes).then_some(path)
-    })
+    list_xinput_paths().into_iter().next()
+}
+
+/// All connected XInput-mode gamepads (045e:028e), one evdev node each
+/// (Phase 2 multi-gamepad). Our virtual pad has a different VID/PID and is
+/// excluded. Order follows evdev::enumerate().
+pub fn list_xinput_paths() -> Vec<std::path::PathBuf> {
+    evdev::enumerate()
+        .filter_map(|(path, dev)| {
+            let id = dev.input_id();
+            if !xinput::is_xinput(id.vendor(), id.product()) {
+                return None;
+            }
+            let has_buttons = dev
+                .supported_keys()
+                .map(|keys| keys.contains(KeyCode::BTN_SOUTH) && keys.contains(KeyCode::BTN_MODE))
+                .unwrap_or(false);
+            let has_axes = dev
+                .supported_absolute_axes()
+                .map(|axes| {
+                    axes.contains(AbsoluteAxisCode::ABS_X)
+                        && axes.contains(AbsoluteAxisCode::ABS_HAT0X)
+                })
+                .unwrap_or(false);
+            (has_buttons && has_axes).then_some(path)
+        })
+        .collect()
 }
 
 /// Find the Nintendo Switch Pro Controller evdev device (057e:2009)
@@ -1100,7 +1110,15 @@ impl Drop for SonyPad {
 /// the gamepad node by VID/PID and capabilities (not Motion Sensors/Touchpad)
 /// and a Motion Sensors node with matching VID/PID, if present.
 pub fn find_sony_paths() -> Option<(SonyKind, std::path::PathBuf, Option<std::path::PathBuf>)> {
-    let mut gamepad: Option<(SonyKind, std::path::PathBuf)> = None;
+    list_sony_paths().into_iter().next()
+}
+
+/// All connected Sony gamepads, each paired with a Motion Sensors node of the
+/// same kind when available (Phase 2 multi-gamepad). Motion nodes are consumed
+/// greedily so two identical pads get distinct motion nodes if present; with
+/// more pads than motion nodes the pairing is best-effort (kind-only).
+pub fn list_sony_paths() -> Vec<(SonyKind, std::path::PathBuf, Option<std::path::PathBuf>)> {
+    let mut gamepads: Vec<(SonyKind, std::path::PathBuf)> = Vec::new();
     let mut motions: Vec<(SonyKind, std::path::PathBuf)> = Vec::new();
     for (path, dev) in evdev::enumerate() {
         let id = dev.input_id();
@@ -1126,16 +1144,20 @@ pub fn find_sony_paths() -> Option<(SonyKind, std::path::PathBuf, Option<std::pa
                         && axes.contains(AbsoluteAxisCode::ABS_HAT0X)
                 })
                 .unwrap_or(false);
-        if caps_ok && gamepad.is_none() {
-            gamepad = Some((kind, path));
+        if caps_ok {
+            gamepads.push((kind, path));
         }
     }
-    let (kind, gamepad_path) = gamepad?;
-    let motion_path = motions
+    gamepads
         .into_iter()
-        .find(|(k, _)| *k == kind)
-        .map(|(_, p)| p);
-    Some((kind, gamepad_path, motion_path))
+        .map(|(kind, path)| {
+            let motion_path = motions
+                .iter()
+                .position(|(k, _)| *k == kind)
+                .map(|i| motions.remove(i).1);
+            (kind, path, motion_path)
+        })
+        .collect()
 }
 
 /// Mapping of DeviceState flags to evdev buttons (SDL/Xbox layout).

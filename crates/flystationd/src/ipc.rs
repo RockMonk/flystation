@@ -221,6 +221,13 @@ pub struct SharedState {
     pub device_path: Option<String>,
     /// Type of the connected device: "flydigi-v1" or "xinput".
     pub device_kind: String,
+    /// Multi-gamepad (Phase 2): the pad id the user pinned via SelectDevice.
+    /// None — automatic priority selection (V1 > Switch > XInput > Sony).
+    pub selected_device: Option<String>,
+    /// Bumped on every effective SelectDevice change. A running session captures
+    /// it at start and exits when it changes (unless the new selection pins that
+    /// session's own pad), so the outer loop re-selects the chosen pad.
+    pub device_selection_seq: u64,
     pub frames_hz: u64,
     /// Configured host polling rate (Hz); 0 — auto (native stream).
     pub polling_rate_hz: u16,
@@ -635,6 +642,35 @@ impl IpcServer {
                 Response::ok()
             }
             Request::Status => Response::status(self.status()),
+            Request::ListDevices => {
+                let pads = crate::devices::list_connected_pads();
+                let (active_id, selected) = match self.lock_state() {
+                    Ok(s) => (s.device_path.clone(), s.selected_device.clone()),
+                    Err(msg) => return Response::error(msg),
+                };
+                let summaries = crate::devices::device_summaries(&pads, active_id.as_deref());
+                Response::devices(summaries, selected)
+            }
+            Request::SelectDevice { id } => match self.state.lock() {
+                Ok(mut s) => {
+                    // Unchanged selection: nothing to do.
+                    if s.selected_device == id {
+                        return Response::ok();
+                    }
+                    // Pinning the already-active pad must not restart its session.
+                    let pins_active = id.is_some() && id == s.device_path;
+                    s.selected_device = id;
+                    if !pins_active {
+                        s.device_selection_seq = s.device_selection_seq.wrapping_add(1);
+                        tracing::info!(
+                            selected = ?s.selected_device,
+                            "IPC: SelectDevice — смена активного геймпада"
+                        );
+                    }
+                    Response::ok()
+                }
+                Err(_) => Response::error("IPC-состояние недоступно"),
+            },
             Request::DeviceInfo => {
                 let info = match self.lock_state() {
                     Ok(s) => s.device_info.clone(),
@@ -1977,6 +2013,74 @@ mod tests {
         let resp = server.dispatch(Request::Shutdown);
         assert!(resp.ok, "Shutdown должен отвечать ok: {:?}", resp.error);
         assert!(shutdown.load(Ordering::SeqCst));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn select_device_pins_and_bumps_selection_seq() {
+        let (server, dir) = test_ipc_server(
+            "select-dev",
+            SharedState::default(),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let resp = server.dispatch(Request::SelectDevice {
+            id: Some("/dev/hidraw5".into()),
+        });
+        assert!(resp.ok);
+        let s = server.state.lock().unwrap();
+        assert_eq!(s.selected_device.as_deref(), Some("/dev/hidraw5"));
+        assert_eq!(s.device_selection_seq, 1, "смена выбора сигналит сессии");
+        drop(s);
+        // Same selection again: no-op, seq unchanged.
+        let _ = server.dispatch(Request::SelectDevice {
+            id: Some("/dev/hidraw5".into()),
+        });
+        assert_eq!(server.state.lock().unwrap().device_selection_seq, 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn select_device_pinning_active_pad_does_not_restart() {
+        let state = SharedState {
+            device_path: Some("/dev/hidraw3".into()),
+            ..SharedState::default()
+        };
+        let (server, dir) =
+            test_ipc_server("select-active", state, Arc::new(AtomicBool::new(false)));
+        // Selecting the already-active pad pins it without bumping the seq.
+        let _ = server.dispatch(Request::SelectDevice {
+            id: Some("/dev/hidraw3".into()),
+        });
+        let s = server.state.lock().unwrap();
+        assert_eq!(s.selected_device.as_deref(), Some("/dev/hidraw3"));
+        assert_eq!(
+            s.device_selection_seq, 0,
+            "пин активного пада не рестартит сессию"
+        );
+        drop(s);
+        // Selecting a different pad bumps the seq (session must exit).
+        let _ = server.dispatch(Request::SelectDevice {
+            id: Some("/dev/hidraw9".into()),
+        });
+        assert_eq!(server.state.lock().unwrap().device_selection_seq, 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn select_device_auto_clears_selection() {
+        let state = SharedState {
+            selected_device: Some("/dev/hidraw3".into()),
+            ..SharedState::default()
+        };
+        let (server, dir) = test_ipc_server("select-auto", state, Arc::new(AtomicBool::new(false)));
+        let _ = server.dispatch(Request::SelectDevice { id: None });
+        let s = server.state.lock().unwrap();
+        assert!(s.selected_device.is_none());
+        assert_eq!(s.device_selection_seq, 1);
+        drop(s);
+        // Auto when already auto: no-op.
+        let _ = server.dispatch(Request::SelectDevice { id: None });
+        assert_eq!(server.state.lock().unwrap().device_selection_seq, 1);
         std::fs::remove_dir_all(&dir).ok();
     }
 

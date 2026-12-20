@@ -18,6 +18,9 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             if state.profiles.is_empty() && state.profiles_error.is_none() {
                 tasks.push(profiles_task(state, false));
             }
+            // Multi-gamepad switcher (Phase 2): keep the connected-pad list fresh
+            // so newly plugged pads appear and the active marker follows reality.
+            tasks.push(devices_task(state, false));
             if !state.app_settings_loaded {
                 tasks.push(load_app_settings_task());
             }
@@ -790,6 +793,36 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     state.profiles_error = None;
                 }
                 Err(e) => state.profiles_error = Some(e),
+            }
+            Task::none()
+        }
+        Message::DevicesLoaded(seq, result) => {
+            if seq != state.devices_seq {
+                return Task::none();
+            }
+            state.devices_in_flight = false;
+            match result {
+                Ok((devices, selected)) => {
+                    state.devices = devices;
+                    state.selected_device = selected;
+                }
+                // Old daemon without ListDevices: keep the single-device UI
+                // (no switcher); do not toast on every tick.
+                Err(_) => state.devices = Vec::new(),
+            }
+            Task::none()
+        }
+        Message::SelectDevice(id) => select_device_task(state, id),
+        Message::DeviceSelected(result) => {
+            match result {
+                Ok(()) => {
+                    push_toast(state, "активный геймпад переключён".into());
+                    // The daemon tears down the old session and starts the chosen
+                    // pad; refresh the list and the snapshot (which also follows
+                    // the device-kind change into the draft, Phase 1 auto-switch).
+                    return Task::batch([devices_task(state, true), snapshot_task(state, true)]);
+                }
+                Err(e) => push_toast(state, format!("не удалось переключить геймпад: {e}")),
             }
             Task::none()
         }

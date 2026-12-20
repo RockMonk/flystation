@@ -245,6 +245,29 @@ pub async fn list_profiles() -> Result<Vec<flystation_ipc::ProfileSummary>, Stri
     }
 }
 
+/// Multi-gamepad switcher: the connected pads and the pinned selection.
+pub async fn list_devices() -> Result<(Vec<flystation_ipc::DeviceSummary>, Option<String>), String>
+{
+    match req(Request::ListDevices, Duration::from_millis(500)).await {
+        Ok(resp) if resp.ok => Ok((resp.devices.unwrap_or_default(), resp.selected_device)),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
+        Err(e) => Err(e),
+    }
+}
+
+/// Choose the active pad (None = automatic priority selection).
+pub async fn select_device(id: Option<String>) -> Result<(), String> {
+    match req(Request::SelectDevice { id }, Duration::from_secs(2)).await {
+        Ok(resp) if resp.ok => Ok(()),
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис отклонил выбор устройства".into())),
+        Err(e) => Err(e),
+    }
+}
+
 pub async fn load_named_profile(name: String) -> Result<(String, String), String> {
     match req(
         Request::GetNamedProfile { name },

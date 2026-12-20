@@ -203,6 +203,13 @@ pub struct FlyStation {
     profile_in_flight: bool,
     profiles_seq: u64,
     profiles_in_flight: bool,
+    // --- Multi-gamepad switcher (Phase 2, user request 2026-12-20) ---
+    /// Connected pads from ListDevices; the active one is marked.
+    devices: Vec<flystation_ipc::DeviceSummary>,
+    /// The pad pinned via SelectDevice (None = automatic priority selection).
+    selected_device: Option<String>,
+    devices_seq: u64,
+    devices_in_flight: bool,
     led_seq: u64,
     led_in_flight: bool,
     device_seq: u64,
@@ -319,6 +326,10 @@ impl Default for FlyStation {
             profile_in_flight: false,
             profiles_seq: 0,
             profiles_in_flight: false,
+            devices: Vec::new(),
+            selected_device: None,
+            devices_seq: 0,
+            devices_in_flight: false,
             led_seq: 0,
             led_in_flight: false,
             device_seq: 0,
@@ -375,6 +386,14 @@ pub enum Message {
     LiveTick,
     LiveStateLoaded(u64, Result<LiveState, String>),
     ProfilesLoaded(u64, Result<Vec<flystation_ipc::ProfileSummary>, String>),
+    /// Multi-gamepad switcher (Phase 2): the connected pads + pinned selection.
+    DevicesLoaded(
+        u64,
+        Result<(Vec<flystation_ipc::DeviceSummary>, Option<String>), String>,
+    ),
+    /// Choose the active pad (None = automatic priority selection).
+    SelectDevice(Option<String>),
+    DeviceSelected(Result<(), String>),
     Profiles(ProfilesMessage),
     NamedProfileForApply {
         stem: String,

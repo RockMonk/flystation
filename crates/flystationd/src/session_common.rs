@@ -92,6 +92,25 @@ pub fn clear_session_state(shared_state: &Arc<Mutex<SharedState>>) {
     }
 }
 
+/// Phase 2 (multi-gamepad): true when a SelectDevice change means this session
+/// must exit so the outer loop can configure the chosen pad. A selection that
+/// pins this session's own pad keeps it running (no restart). `captured_seq` is
+/// the selection seq the session started with; it is advanced to the latest seen.
+pub fn selection_requires_exit(
+    shared_state: &Arc<Mutex<SharedState>>,
+    captured_seq: &mut u64,
+    my_path: &str,
+) -> bool {
+    let Ok(s) = shared_state.lock() else {
+        return false;
+    };
+    if s.device_selection_seq == *captured_seq {
+        return false;
+    }
+    *captured_seq = s.device_selection_seq;
+    s.selected_device.as_deref() != Some(my_path)
+}
+
 pub fn send_release_batch(
     batch: &input_engine::engine::ReleaseBatch,
     keyboard: &mut Option<Box<dyn VirtualKeyboard>>,
@@ -605,6 +624,37 @@ mod tests {
         assert_eq!(s.applied_output_device, "native");
         assert!(!s.virtual_pad_present);
         assert_eq!(s.output_error, None);
+    }
+
+    #[test]
+    fn selection_requires_exit_only_when_another_pad_is_chosen() {
+        let shared = Arc::new(Mutex::new(ipc::SharedState::default()));
+        let mut seq = 0u64;
+        // No change yet.
+        assert!(!selection_requires_exit(&shared, &mut seq, "/dev/hidraw3"));
+        // Select a different pad: seq bumps, this session must exit.
+        {
+            let mut s = shared.lock().unwrap();
+            s.selected_device = Some("/dev/hidraw9".into());
+            s.device_selection_seq = 1;
+        }
+        assert!(selection_requires_exit(&shared, &mut seq, "/dev/hidraw3"));
+        assert_eq!(seq, 1);
+        // Selecting THIS pad pins it: seq bumps but the session keeps running.
+        {
+            let mut s = shared.lock().unwrap();
+            s.selected_device = Some("/dev/hidraw3".into());
+            s.device_selection_seq = 2;
+        }
+        assert!(!selection_requires_exit(&shared, &mut seq, "/dev/hidraw3"));
+        assert_eq!(seq, 2);
+        // Auto (None) makes the session exit so the loop re-picks by priority.
+        {
+            let mut s = shared.lock().unwrap();
+            s.selected_device = None;
+            s.device_selection_seq = 3;
+        }
+        assert!(selection_requires_exit(&shared, &mut seq, "/dev/hidraw3"));
     }
 
     /// Pattern preview: the player in SharedState feeds the mixer via

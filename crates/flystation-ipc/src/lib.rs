@@ -251,6 +251,18 @@ pub enum Request {
     },
     /// Stop the rumble pattern preview.
     StopRumblePreview,
+    /// Multi-gamepad (Phase 2, user request 2026-12-20): list every connected
+    /// pad the daemon can configure, with the active one marked. One pad is
+    /// active at a time; the rest are idle. The UI shows a switcher from this.
+    ListDevices,
+    /// Choose which connected pad is the active/configured one. `id` is the
+    /// pad's device path (as returned by ListDevices); `None` means automatic
+    /// selection (the historical priority: V1 > Switch > XInput > Sony).
+    /// Selecting a different pad tears down the current session and starts the
+    /// chosen one; selecting the already-active pad is a no-op.
+    SelectDevice {
+        id: Option<String>,
+    },
     /// Graceful daemon shutdown (audit 2026-12-18, P2-7): the daemon sets
     /// its shutdown flag, the session loop exits and Drop releases the
     /// resources (HidHide visibility restored, virtual pads removed, motors
@@ -412,6 +424,24 @@ pub struct ProfileSummary {
     pub device: String,
 }
 
+/// One connected gamepad the daemon can configure (Phase 2, user request
+/// 2026-12-20). `id` is the device path the session opens — the stable handle
+/// for SelectDevice while the pad stays connected. `kind` is the connected-kind
+/// string used by profiles/capabilities (flydigi-v1 / xinput / switch-pro /
+/// dualshock4 / dualsense / dualsense-edge). `active` marks the one pad currently
+/// being configured; the others are idle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceSummary {
+    pub id: String,
+    pub kind: String,
+    /// Human label (model/product name) for the switcher.
+    pub label: String,
+    pub vid: u16,
+    pub pid: u16,
+    #[serde(default)]
+    pub active: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Response {
     pub ok: bool,
@@ -422,6 +452,13 @@ pub struct Response {
     pub profiles: Option<Vec<String>>,
     #[serde(default)]
     pub profile_summaries: Option<Vec<ProfileSummary>>,
+    /// Connected pads for the multi-gamepad switcher (ListDevices). None for
+    /// old daemons without multi-gamepad support.
+    #[serde(default)]
+    pub devices: Option<Vec<DeviceSummary>>,
+    /// The pad id the daemon is pinned to (SelectDevice), None = automatic.
+    #[serde(default)]
+    pub selected_device: Option<String>,
     #[serde(default)]
     pub profile_name: Option<String>,
     /// File stem (without .toml) of the active/returned profile, when known.
@@ -571,6 +608,8 @@ impl Response {
             device_info: None,
             profiles: None,
             profile_summaries: None,
+            devices: None,
+            selected_device: None,
             profile_name: None,
             profile_stem: None,
             motion_settings: None,
@@ -581,6 +620,15 @@ impl Response {
             input_events: None,
             device_blob: None,
             rumble_patterns: None,
+        }
+    }
+
+    /// ListDevices response: the connected pads and the pinned selection.
+    pub fn devices(devices: Vec<DeviceSummary>, selected_device: Option<String>) -> Self {
+        Self {
+            devices: Some(devices),
+            selected_device,
+            ..Self::ok()
         }
     }
 

@@ -3105,3 +3105,46 @@ TROUBLESHOOTING RU/EN: таблица «что видит игра / ремап 
   save→apply и apply→save гасят оба флага, revert после apply возвращает сохранённый
   и требует Apply.
 Проверка: 539 тестов, clippy -D warnings оба таргета, fmt, GUI smoke (mock) OK.
+
+2026-12-21 — Фаза 2: мульти-геймпад — переключатель настраиваемого пада, один активный вывод
+Файлы: crates/flydigi-proto/src/discovery.rs; crates/platform/src/linux.rs,
+  windows/xinput.rs; crates/flystation-ipc/src/lib.rs;
+  crates/flystationd/src/devices.rs (новый), main.rs, windows_session.rs,
+  ipc.rs, session_common.rs; crates/flystation-ui/src/ipc_client.rs, adapter.rs,
+  app.rs, app/tasks.rs, app/update.rs, app/view_chrome.rs, app/tests.rs.
+Запрос владельца: после Фазы 1 — мульти-геймпад: переключатель, какой из
+  подключённых падов настраивается/активен; один активный вывод (НЕ одновременный
+  независимый).
+Изменение:
+  - Перечисление всех падов: discovery::vendor_devices/switch_devices (все
+    V1/Switch-интерфейсы, по одному на пад); platform::linux::list_xinput_paths/
+    list_sony_paths (все evdev-пады, Sony motion-ноды парятся жадно по kind);
+    windows xinput::list_connected_slots. find_* обёртки теперь берут первый из
+    list_* (поведение одиночного пада сохранено).
+  - devices.rs: ConnectedPad{id=путь сессии, kind, label, vid/pid, motion_path};
+    list_connected_pads() в приоритете V1>Switch>XInput>Sony; choose_pad() —
+    выбранный пад, иначе первый (auto); device_summaries() помечает активный.
+  - IPC: Request::ListDevices / SelectDevice{id:Option<String>}; DeviceSummary;
+    Response.devices/selected_device (serde default — старые клиенты совместимы).
+    SelectDevice: пин уже-активного пада не рестартит сессию; смена/авто bumps
+    device_selection_seq. SharedState: selected_device, device_selection_seq.
+  - Демон: внешний цикл (Linux+Windows) выбирает choose_pad вместо первого
+    приоритетного; run_pad_session диспетчеризует по kind. Сессии (V1/Switch/
+    evdev, Linux+Windows) ловят смену выбора через selection_requires_exit и
+    завершаются, чтобы цикл открыл выбранный пад; пин своего пада — без рестарта.
+    clear_session_state + RAII освобождают grab/виртуальный пад/FF; pending_profile
+    переживает переключение, engine_from_shared/auto_select_profile подбирают
+    профиль под kind нового пада (Фаза 1).
+  - UI: переключатель-pick_list в топбаре (только при >1 пада; одиночный UI без
+    изменений), опции Авто + пады (активный помечен, короткие хвосты пути для
+    различения одинаковых моделей). DevicesLoaded/SelectDevice/DeviceSelected;
+    devices_task опрашивает ListDevices каждый Tick; после выбора — обновление
+    списка+снапшота (авто-переключение черновика по kind из Фазы 1). MockBackend:
+    два мока-пада с интерактивным выбором.
+Безопасность: одиночный пад/старый демон ведут себя как раньше (auto=приоритет,
+  ListDevices-ошибка → без переключателя); гейты device/Windows не ослаблены.
+Тесты (+12): choose_pad auto/выбор/отключённый-выбор→auto, summaries active;
+  SelectDevice пин/смена/авто/no-op; selection_requires_exit; DevicesLoaded
+  stale/ошибка-старого-демона; DeviceSelected ошибка; mock-раундтрип; рендер
+  топбара с двумя падами.
+Проверка: 552 теста, clippy -D warnings оба таргета, fmt, GUI smoke (mock) OK.

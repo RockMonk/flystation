@@ -1830,6 +1830,103 @@ fn revert_after_apply_restores_saved_and_needs_apply() {
     );
 }
 
+#[test]
+fn devices_loaded_updates_state_and_ignores_stale() {
+    let mut state = FlyStation::default();
+    let pads = vec![
+        flystation_ipc::DeviceSummary {
+            id: "a".into(),
+            kind: "flydigi-v1".into(),
+            label: "Vader".into(),
+            vid: 0x04b4,
+            pid: 0x2412,
+            active: true,
+        },
+        flystation_ipc::DeviceSummary {
+            id: "b".into(),
+            kind: "xinput".into(),
+            label: "XInput".into(),
+            vid: 0x045e,
+            pid: 0x028e,
+            active: false,
+        },
+    ];
+    // Bump the seq as devices_task would; the matching response applies.
+    state.devices_seq = 1;
+    let _ = update(
+        &mut state,
+        Message::DevicesLoaded(1, Ok((pads.clone(), Some("a".into())))),
+    );
+    assert_eq!(state.devices.len(), 2);
+    assert_eq!(state.selected_device.as_deref(), Some("a"));
+    assert!(!state.devices_in_flight);
+    // A stale seq (below the current one) is ignored.
+    let _ = update(&mut state, Message::DevicesLoaded(0, Ok((vec![], None))));
+    assert_eq!(
+        state.devices.len(),
+        2,
+        "stale seq не должен затирать список"
+    );
+}
+
+#[test]
+fn devices_loaded_error_keeps_single_device_ui() {
+    // Old daemon without ListDevices: no switcher, no toast spam.
+    let mut state = FlyStation::default();
+    let _ = update(
+        &mut state,
+        Message::DevicesLoaded(0, Err("неизвестный запрос".into())),
+    );
+    assert!(state.devices.is_empty());
+    assert!(state.toasts.is_empty());
+}
+
+#[test]
+fn device_selected_error_toasts() {
+    let mut state = FlyStation::default();
+    let _ = update(
+        &mut state,
+        Message::DeviceSelected(Err("устройство не найдено".into())),
+    );
+    assert!(state
+        .toasts
+        .iter()
+        .any(|t| t.text.contains("не удалось переключить геймпад")));
+}
+
+#[test]
+fn topbar_renders_device_switcher_with_two_pads() {
+    // Constructing the topbar with a populated multi-pad list must not panic
+    // (the switcher pick_list, active marker and handle disambiguation).
+    let mut state = FlyStation {
+        status: Some(connected_status()),
+        window_width: 1400.0,
+        ..Default::default()
+    };
+    state.devices = vec![
+        flystation_ipc::DeviceSummary {
+            id: "/dev/hidraw3".into(),
+            kind: "flydigi-v1".into(),
+            label: "Vader 4 Pro".into(),
+            vid: 0x04b4,
+            pid: 0x2412,
+            active: true,
+        },
+        flystation_ipc::DeviceSummary {
+            id: "/dev/input/event9".into(),
+            kind: "xinput".into(),
+            label: "XInput Controller".into(),
+            vid: 0x045e,
+            pid: 0x028e,
+            active: false,
+        },
+    ];
+    let _ = super::view_chrome::topbar(&state);
+    // Pinned selection also constructs.
+    state.selected_device = Some("/dev/input/event9".into());
+    let _ = super::view_chrome::topbar(&state);
+}
+
 fn sample_live() -> LiveState {
     LiveState {
         buttons: vec!["A".into()],
