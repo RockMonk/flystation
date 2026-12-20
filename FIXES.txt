@@ -2888,3 +2888,13 @@ left-side и add+clamp. input-engine: 171+1 тест.
   доходят до MotionSettings и черновика профиля; вне-диапазонные значения
   клампятся.
 Проверка: 505 тестов workspace, clippy -D warnings оба таргета, fmt.
+
+2026-12-20 — Gyro→stick CLI: флаги settings set и вывод [gyro.stick] (g3)
+Файл: crates/flystation-cli/src/main.rs.
+Новые флаги `settings set`: --gyro-stick-side left|right,
+  --gyro-stick-merge replace|add (строгие значения, иначе ошибка),
+  --gyro-stick-filter, --gyro-stick-deadzone, --gyro-stick-curve
+  (числа проверяются валидацией демона). `settings show` печатает
+  строку [gyro.stick] со стороной, слиянием, полным масштабом,
+  фильтром, зоной и кривой.
+Проверка: тесты flystation-cli (4+9), clippy -D warnings, fmt, --help.
