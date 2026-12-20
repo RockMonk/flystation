@@ -266,7 +266,24 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         MappingPanel::Tester => MappingPanel::Tester,
     };
     let left = column![container(
-        column![view_row, pad_canvas]
+        column![
+            // Native (прямой) output semantics (user request 2026-12-20):
+            // the physical pad reaches games unmodified, so pad→pad
+            // mappings and stick processing cannot take effect — only
+            // keyboard/mouse side effects do. Say it at the mapping page
+            // instead of leaving it to TROUBLESHOOTING.md.
+            if profile.output_device == "native" {
+                text("Прямой вывод: физический пад идёт в игру напрямую. Назначения на кнопки геймпада и обработка стиков не работают — работают клавиши, мышь и макросы из клавиш/мыши.")
+                    .size(12)
+                    .style(|_| iced::widget::text::Style {
+                        color: Some(theme::WARNING),
+                    })
+            } else {
+                text("")
+            },
+            view_row,
+            pad_canvas
+        ]
             .spacing(10)
             .height(Length::Fill),
     )

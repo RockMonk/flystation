@@ -1671,6 +1671,46 @@ fn profile_loaded_never_overwrites_dirty_draft() {
 }
 
 #[test]
+fn native_apply_toasts_count_of_ignored_pad_bindings() {
+    // Native (прямой) output semantics (user request 2026-12-20): pad→pad
+    // bindings cannot take effect; Apply must say how many are ignored.
+    let mut profile = Profile {
+        output_device: "native".into(),
+        ..Profile::default()
+    };
+    let base = profile.layers.first().unwrap().name.clone();
+    let layer = profile.layers.iter_mut().find(|l| l.name == base).unwrap();
+    layer.map.insert(
+        "A".into(),
+        input_engine::profile::Action::Button { code: "B".into() },
+    );
+    layer.map.insert(
+        "X".into(),
+        input_engine::profile::Action::Key {
+            code: "KEY_SPACE".into(),
+        },
+    );
+    layer.map.insert(
+        "Y".into(),
+        input_engine::profile::Action::Chord {
+            targets: vec!["button:RB".into(), "key:KEY_E".into()],
+        },
+    );
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(profile)),
+        ..Default::default()
+    };
+    let _ = update(&mut state, Message::ProfileApplied(Ok("default".into())));
+    assert!(
+        state.toasts.iter().any(|t| t
+            .text
+            .contains("2 назначений на кнопки геймпада не работают")),
+        "toasts: {:?}",
+        state.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn profile_applied_marks_draft_saved() {
     // Audit stage 4 (item 25): after Apply the draft is clean, Revert will not roll back
     // to the pre-apply baseline while the profile is live in the daemon.
