@@ -17,7 +17,7 @@
 use crate::activators::{Activator, ActivatorConfig, ActivatorKind};
 use crate::analog::{parse_zone_action, parse_zone_target, StickFilter, ZoneAction};
 use crate::combos::{ComboEvent, ComboPlayer};
-use crate::gyro::{virtual_gyro, GyroActivationMode, GyroProcessor};
+use crate::gyro::{virtual_gyro, GyroActivationMode, GyroProcessor, GyroStickMerge};
 use crate::layers::{LayerStack, ShortcutDetector, SlotHotkeyDetector};
 use crate::profile::{Action, Profile};
 use crate::radial::{sector_from_stick, RadialSnapshot, RADIAL_PULSE_MS};
@@ -1879,8 +1879,25 @@ impl Engine {
         );
         let mut mouse_move = (gyro_out.mouse_dx, gyro_out.mouse_dy);
         if let Some((sx, sy)) = gyro_out.stick {
-            pad.rx = sx;
-            pad.ry = sy;
+            // Gyro→stick (and flick) target side (user request 2026-12-20):
+            // historically always the right stick, replaced outright. The
+            // side is now selectable; merge=add sums onto the physical
+            // stick with a circular clamp so the direction is preserved.
+            let slot = match gyro_settings.stick_side {
+                StickSide::Left => (&mut pad.lx, &mut pad.ly),
+                StickSide::Right => (&mut pad.rx, &mut pad.ry),
+            };
+            if gyro_settings.stick_merge == GyroStickMerge::Add {
+                let nx = *slot.0 as i32 + sx as i32;
+                let ny = *slot.1 as i32 + sy as i32;
+                let mag = ((nx as f32 * nx as f32) + (ny as f32 * ny as f32)).sqrt();
+                let scale = if mag > 32767.0 { 32767.0 / mag } else { 1.0 };
+                *slot.0 = (nx as f32 * scale).round() as i16;
+                *slot.1 = (ny as f32 * scale).round() as i16;
+            } else {
+                *slot.0 = sx;
+                *slot.1 = sy;
+            }
         }
         // Stick→mouse (p4-6): cursor speed from the processed sticks,
         // summed with the gyro movement.
@@ -3713,6 +3730,64 @@ mod tests {
         let out = e.process(&s, 0);
         // 150/600 * sensitivity 2.0 = 0.5 -> half deflection.
         assert_eq!((out.pad.rx, out.pad.ry), (16384, 0));
+    }
+
+    #[test]
+    fn gyro_stick_target_left_side_writes_left_stick_only() {
+        let mut p = profile_with(BTreeMap::new());
+        p.gyro = crate::gyro::GyroSettings {
+            enabled: true,
+            target: crate::gyro::GyroTarget::Stick,
+            smoothing: 0.0,
+            deadzone_dps: 0.0,
+            stick_full_scale_dps: 600.0,
+            stick_side: crate::stick_mouse::StickSide::Left,
+            ..crate::gyro::GyroSettings::default()
+        };
+        // No physical stick processing: keep the right stick bit-exact.
+        p.analog.right_stick.deadzone = 0.0;
+        p.analog.left_stick.deadzone = 0.0;
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::empty());
+        s.gyro = [0.0, 150.0, 0.0];
+        s.rx = 10000; // physical right stick must pass through untouched
+        let out = e.process(&s, 0);
+        assert_eq!((out.pad.lx, out.pad.ly), (16384, 0));
+        assert_eq!(out.pad.rx, 10000);
+    }
+
+    #[test]
+    fn gyro_stick_merge_add_sums_with_circular_clamp() {
+        let mut p = profile_with(BTreeMap::new());
+        p.gyro = crate::gyro::GyroSettings {
+            enabled: true,
+            target: crate::gyro::GyroTarget::Stick,
+            smoothing: 0.0,
+            deadzone_dps: 0.0,
+            stick_full_scale_dps: 600.0,
+            stick_merge: crate::gyro::GyroStickMerge::Add,
+            ..crate::gyro::GyroSettings::default()
+        };
+        p.analog.right_stick.deadzone = 0.0;
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::empty());
+        s.gyro = [0.0, 150.0, 0.0]; // +16384 on X
+        s.rx = 10000;
+        let out = e.process(&s, 0);
+        assert_eq!((out.pad.rx, out.pad.ry), (26384, 0));
+        // Sum beyond full scale clamps on the circle, direction preserved.
+        let mut s = state(Buttons::empty());
+        s.gyro = [0.0, 300.0, 0.0]; // +32767 on X
+        s.rx = 32767;
+        s.ry = 32767;
+        let out = e.process(&s, 16);
+        let mag = ((out.pad.rx as f32).powi(2) + (out.pad.ry as f32).powi(2)).sqrt();
+        assert!(mag <= 32768.0, "magnitude {mag} exceeds the stick circle");
+        // Physical (clamped to the circle by stick processing) + gyro:
+        // both axes stay positive, X dominates after the circular clamp.
+        assert!(out.pad.rx > 20000 && out.pad.ry > 8000);
     }
 
     #[test]

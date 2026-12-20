@@ -2854,3 +2854,23 @@ UI: новый canvas-виджет RangeSlider (паттерн curve_view): rail
   PE-заголовок, версия 0.2.0-alpha в cli/daemon/installer-ресурсах).
 Верификация публикации: ассеты скачаны обратно со страницы релизов,
   sha256 всех трёх совпадают с исходными.
+
+2026-12-20 — Gyro→stick: выбор стика, слияние, dt-фильтр, зона отклонения, кривая (g1, план владельца)
+Файлы: crates/input-engine/src/gyro.rs, crates/input-engine/src/engine.rs.
+[stick_side=right|left] GyroSettings.stick_side (StickSide, дефолт right —
+  историческое поведение), stick_merge=replace|add (дефолт replace —
+  перезапись целевого стика; add — сумма с физическим стиком и круговым
+  clamp по модулю ≤32767, направление сохраняется). Flick stick следует
+  выбранной стороне.
+[stick_filter] dt-based jitter↔smooth для отклонения gyro→stick
+  (переиспользован StickFilter из analog.rs: tau до 150 мс, не зависит от
+  частоты репортов — в отличие от кадрового smoothing). Состояние
+  сбрасывается при неактивном гироскопе (re-prime).
+[stick_deadzone] мёртвая зона в единицах отклонения 0..=0.3 после кривой/фильтра.
+[stick_curve] экспонента кривой отклика 0.3..=3.0 (знак сохраняется):
+  <1 — подъём чувствительности мелких движений без раннего насыщения.
+Все поля с дефолтами = старое поведение; старые профили TOML читаются,
+валидация расширена. Тесты: кривая, зона отклонения, dt-сглаживание и
+jitter-усиление, re-prime после off, дефолты старого TOML, движковые
+left-side и add+clamp. input-engine: 171+1 тест.
+Проверка: cargo test -p input-engine, clippy -D warnings linux+windows-msvc, fmt.
