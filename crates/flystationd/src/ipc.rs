@@ -137,6 +137,9 @@ pub struct RumbleRequest {
 pub struct PendingProfile {
     pub name: String,
     pub toml: String,
+    /// Source file stem (without .toml) when known — the unambiguous active
+    /// identity reported to the UI (profile names can collide between files).
+    pub stem: Option<String>,
 }
 
 /// Device config operation for the daemon session (stage 6.5).
@@ -230,6 +233,9 @@ pub struct SharedState {
     /// runs in the session until "Stop" or completion. None — no preview.
     pub rumble_preview: Option<input_engine::combos::ComboPlayer>,
     pub active_profile_name: Option<String>,
+    /// File stem of the active profile (unambiguous identity for the UI list).
+    /// None when the passthrough default is active or no device is connected.
+    pub active_profile_stem: Option<String>,
     pub pending_profile: Option<PendingProfile>,
     pub live_state: Option<flystation_ipc::LiveState>,
     pub pending_device_op: Option<DeviceConfigOp>,
@@ -668,18 +674,18 @@ impl IpcServer {
                 Err(e) => Response::error(format!("не удалось перечислить профили: {e}")),
             },
             Request::CurrentProfile => {
-                let name = match self.lock_state() {
-                    Ok(s) => s.active_profile_name.clone(),
+                let (name, stem) = match self.lock_state() {
+                    Ok(s) => (s.active_profile_name.clone(), s.active_profile_stem.clone()),
                     Err(msg) => return Response::error(msg),
                 };
                 match name {
-                    Some(name) => Response::profile_name(name),
+                    Some(name) => Response::profile_name_with_stem(name, stem),
                     None => {
                         Response::error("профиль не применён: активен passthrough по умолчанию")
                     }
                 }
             }
-            Request::ApplyProfile { toml } => {
+            Request::ApplyProfile { toml, stem } => {
                 // parse without validation → resolve library references →
                 // validate (otherwise a reference to a library pattern is rejected
                 // as "pattern not found" before resolution).
@@ -717,6 +723,7 @@ impl IpcServer {
                         s.pending_profile = Some(PendingProfile {
                             name: profile.name.clone(),
                             toml: resolved_toml,
+                            stem,
                         });
                         Response::profile_name(profile.name)
                     }
@@ -733,12 +740,14 @@ impl IpcServer {
                     return Response::error(format!("профиль не прошёл валидацию: {e}"));
                 }
                 match save_profile_toml(&profile.name, &toml) {
-                    Ok(()) => Response::profile_name(profile.name),
+                    Ok(stem) => Response::profile_name_with_stem(profile.name, Some(stem)),
                     Err(e) => Response::error(format!("не удалось сохранить профиль: {e}")),
                 }
             }
             Request::GetNamedProfile { name } => match read_profile_toml(&name) {
-                Ok((profile_name, toml)) => Response::profile(profile_name, toml),
+                Ok((profile_name, toml)) => {
+                    Response::profile_with_stem(profile_name, toml, Some(name))
+                }
                 Err(e) => Response::error(e),
             },
             Request::DeleteProfile { name } => {
@@ -1080,7 +1089,7 @@ impl IpcServer {
                     }
                 });
                 match usable {
-                    Some(p) => Response::profile(p.name, p.toml),
+                    Some(p) => Response::profile_with_stem(p.name, p.toml, p.stem),
                     None => {
                         // Nothing applicable — the passthrough default for the
                         // connected kind is active; the UI can edit and
@@ -1199,8 +1208,10 @@ impl IpcServer {
                 s.pending_profile = Some(PendingProfile {
                     name: profile.name.clone(),
                     toml,
+                    stem: pending.stem.clone(),
                 });
                 s.active_profile_name = Some(profile.name.clone());
+                s.active_profile_stem = pending.stem.clone();
                 Response::motion_settings(settings)
             }
         }
@@ -1278,7 +1289,11 @@ pub fn load_slot_profile(slot: usize) -> Option<PendingProfile> {
     }
     let dir = profiles_dir();
     let path = resolve_slot_path(&dir, slot)?;
-    let toml = std::fs::read_to_string(path).ok()?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_string());
+    let toml = std::fs::read_to_string(&path).ok()?;
     let mut profile = input_engine::profile::Profile::parse_toml(&toml).ok()?;
     resolve_profile_rumble(&mut profile);
     profile.validate().ok()?;
@@ -1286,6 +1301,65 @@ pub fn load_slot_profile(slot: usize) -> Option<PendingProfile> {
     Some(PendingProfile {
         name: profile.name,
         toml: resolved,
+        stem,
+    })
+}
+
+/// Select the profile to activate for a connected device kind on session
+/// start (user request 2026-12-20): the first compatible profile on disk
+/// (list_profiles is sorted by stem). If none exists, create and persist a
+/// basic profile (no remapped buttons) named "<device>-basic" for this kind.
+/// Returns None only when kind is empty (no device connected). The returned
+/// TOML has library rumble references resolved, like load_slot_profile.
+pub fn auto_select_profile(kind: &str) -> Option<PendingProfile> {
+    // Serialize with IPC saves while creating the basic profile file.
+    let _guard = match PROFILE_SAVE_LOCK.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    auto_select_profile_in(&profiles_dir(), kind)
+}
+
+/// Dir-parameterized core of `auto_select_profile` — testable with a temp dir.
+pub fn auto_select_profile_in(dir: &std::path::Path, kind: &str) -> Option<PendingProfile> {
+    if kind.is_empty() {
+        return None;
+    }
+    if let Ok(summaries) = list_profiles_in(dir) {
+        for s in summaries {
+            if !input_engine::profile::profile_matches_connected(&s.device, kind) {
+                continue;
+            }
+            if let Ok((name, raw)) = read_profile_toml_in(dir, &s.stem) {
+                if let Ok(mut p) = input_engine::profile::Profile::parse_toml(&raw) {
+                    resolve_profile_rumble(&mut p);
+                    if let Ok(resolved) = p.to_toml() {
+                        return Some(PendingProfile {
+                            name,
+                            toml: resolved,
+                            stem: Some(s.stem),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    // No compatible profile on disk: create a basic one for this device kind.
+    let mut profile = input_engine::profile::Profile::default_for_connected_kind(kind);
+    let device = input_engine::profile::default_device_for_connected_kind(kind);
+    profile.name = format!("{device}-basic");
+    let toml = profile.to_toml().ok()?;
+    if save_profile_toml_in(dir, &profile.name, &toml).is_err() {
+        tracing::warn!(
+            kind,
+            "не удалось сохранить базовый профиль на диск; применяю в памяти"
+        );
+    }
+    let stem = profile.name.clone();
+    Some(PendingProfile {
+        name: profile.name,
+        toml,
+        stem: Some(stem),
     })
 }
 
@@ -1349,15 +1423,18 @@ fn write_file_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
 /// profile name already exists, it is overwritten; otherwise `<name>.toml`
 /// is created (invalid characters in the file name are replaced with `-`).
 /// The write is atomic and serialized across IPC threads (audit 2026-12-10).
-fn save_profile_toml(name: &str, toml: &str) -> std::io::Result<()> {
+fn save_profile_toml(name: &str, toml: &str) -> std::io::Result<String> {
     let _save_guard = match PROFILE_SAVE_LOCK.lock() {
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),
     };
-    let dir = profiles_dir();
-    std::fs::create_dir_all(&dir)?;
+    save_profile_toml_in(&profiles_dir(), name, toml)
+}
+
+fn save_profile_toml_in(dir: &std::path::Path, name: &str, toml: &str) -> std::io::Result<String> {
+    std::fs::create_dir_all(dir)?;
     let mut target: Option<PathBuf> = None;
-    if let Ok(entries) = std::fs::read_dir(&dir) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("toml") {
@@ -1392,7 +1469,12 @@ fn save_profile_toml(name: &str, toml: &str) -> std::io::Result<()> {
             .collect();
         dir.join(format!("{stem}.toml"))
     });
-    write_file_atomic(&path, toml)
+    write_file_atomic(&path, toml)?;
+    Ok(path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(name)
+        .to_string())
 }
 
 /// Global rumble pattern library (rumble patterns feature, stage 2).
@@ -1474,17 +1556,25 @@ pub fn resolve_profile_rumble_with(
 /// the client, so path separators and `..` are forbidden: the file always
 /// stays inside the profiles directory.
 fn profile_file_path(stem: &str) -> Option<PathBuf> {
+    profile_file_path_in(&profiles_dir(), stem)
+}
+
+fn profile_file_path_in(dir: &std::path::Path, stem: &str) -> Option<PathBuf> {
     if stem.is_empty() || stem.contains('/') || stem.contains('\\') || stem.contains("..") {
         return None;
     }
-    Some(profiles_dir().join(format!("{stem}.toml")))
+    Some(dir.join(format!("{stem}.toml")))
 }
 
 /// Read and validate a profile by stem; returns the profile name
 /// from its TOML and the TOML text itself.
 fn read_profile_toml(stem: &str) -> Result<(String, String), String> {
-    let path =
-        profile_file_path(stem).ok_or_else(|| format!("недопустимое имя профиля: {stem}"))?;
+    read_profile_toml_in(&profiles_dir(), stem)
+}
+
+fn read_profile_toml_in(dir: &std::path::Path, stem: &str) -> Result<(String, String), String> {
+    let path = profile_file_path_in(dir, stem)
+        .ok_or_else(|| format!("недопустимое имя профиля: {stem}"))?;
     let meta = std::fs::metadata(&path)
         .map_err(|e| format!("не удалось прочитать профиль {stem}: {e}"))?;
     if meta.len() > MAX_PROFILE_FILE_BYTES {
@@ -1517,7 +1607,10 @@ fn delete_profile_toml(stem: &str, active_name: Option<&str>) -> Result<(), Stri
 }
 
 fn list_profiles() -> std::io::Result<Vec<flystation_ipc::ProfileSummary>> {
-    let dir = profiles_dir();
+    list_profiles_in(&profiles_dir())
+}
+
+fn list_profiles_in(dir: &std::path::Path) -> std::io::Result<Vec<flystation_ipc::ProfileSummary>> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
@@ -1564,6 +1657,58 @@ mod tests {
         ));
         std::fs::create_dir_all(d.join("profiles")).unwrap();
         d
+    }
+
+    #[test]
+    fn auto_select_picks_first_compatible_by_stem() {
+        let base = tmp_base("auto-select-pick");
+        let dir = base.join("profiles");
+        // a = xinput, b/c = vader4pro (flydigi-v1 family). Sorted by stem.
+        for (stem, device) in [("a", "xinput"), ("b", "vader4pro"), ("c", "vader4pro")] {
+            let mut p = input_engine::profile::Profile::default_for_connected_kind(device);
+            p.name = stem.to_string();
+            std::fs::write(dir.join(format!("{stem}.toml")), p.to_toml().unwrap()).unwrap();
+        }
+        // flydigi-v1 → first compatible is "b" (a is foreign).
+        let sel = auto_select_profile_in(&dir, "flydigi-v1").unwrap();
+        assert_eq!(sel.stem.as_deref(), Some("b"));
+        assert_eq!(sel.name, "b");
+        // xinput → "a".
+        let sel = auto_select_profile_in(&dir, "xinput").unwrap();
+        assert_eq!(sel.stem.as_deref(), Some("a"));
+        std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn auto_select_creates_basic_profile_when_none_compatible() {
+        let base = tmp_base("auto-select-create");
+        let dir = base.join("profiles");
+        // Only a foreign (xinput) profile exists for a flydigi-v1 device.
+        let mut foreign = input_engine::profile::Profile::default_for_connected_kind("xinput");
+        foreign.name = "foreign".to_string();
+        std::fs::write(dir.join("foreign.toml"), foreign.to_toml().unwrap()).unwrap();
+
+        let sel = auto_select_profile_in(&dir, "flydigi-v1").unwrap();
+        assert_eq!(sel.name, "vader4pro-basic");
+        assert_eq!(sel.stem.as_deref(), Some("vader4pro-basic"));
+        // Persisted to disk with the device-specific name.
+        assert!(dir.join("vader4pro-basic.toml").exists());
+        // Basic profile: correct device, no remapped buttons.
+        let p = input_engine::profile::Profile::from_toml(&sel.toml).unwrap();
+        assert_eq!(p.device, "vader4pro");
+        assert!(p.layers.iter().all(|l| l.map.is_empty()));
+        // A second call now selects the persisted basic profile (no duplicate).
+        let sel2 = auto_select_profile_in(&dir, "flydigi-v1").unwrap();
+        assert_eq!(sel2.stem.as_deref(), Some("vader4pro-basic"));
+        std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn auto_select_empty_kind_is_none() {
+        let base = tmp_base("auto-select-empty");
+        let dir = base.join("profiles");
+        assert!(auto_select_profile_in(&dir, "").is_none());
+        std::fs::remove_dir_all(base).ok();
     }
 
     #[test]

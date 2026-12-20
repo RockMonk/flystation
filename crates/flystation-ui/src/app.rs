@@ -110,6 +110,12 @@ pub struct FlyStation {
     status: Option<DaemonStatus>,
     error: Option<String>,
     profile_name: Option<String>,
+    /// Active profile file stem (from the daemon) — marks the active row in the
+    /// list unambiguously (names can collide). None for old daemons/no profile.
+    active_stem: Option<String>,
+    /// File stem the current draft was loaded from (None for a new unsaved draft).
+    /// Sent with ApplyProfile so the daemon reports the correct active identity.
+    draft_stem: Option<String>,
     device_info: Option<DeviceInfo>,
     live_state: Option<LiveState>,
     live_error: Option<String>,
@@ -235,6 +241,8 @@ impl Default for FlyStation {
             status: None,
             error: None,
             profile_name: None,
+            active_stem: None,
+            draft_stem: None,
             device_info: None,
             live_state: None,
             live_error: None,
@@ -344,7 +352,7 @@ pub enum Message {
     ToggleGyroAdvanced,
     SnapshotLoaded(u64, Box<DaemonSnapshot>),
     MotionLoaded(u64, Result<MotionSettings, String>),
-    ProfileLoaded(u64, Result<(String, String), String>),
+    ProfileLoaded(u64, Result<(String, String, Option<String>), String>),
     Motion(MotionMessage),
     MotionSaved {
         result: Result<MotionSettings, String>,
@@ -362,13 +370,16 @@ pub enum Message {
     SetOutputDevice(String),
     FocusLayoutSearch,
     ProfileApplied(Result<String, String>),
-    ProfileSaved(Result<String, String>),
+    ProfileSaved(Result<(String, Option<String>), String>),
     DismissToast(usize),
     LiveTick,
     LiveStateLoaded(u64, Result<LiveState, String>),
     ProfilesLoaded(u64, Result<Vec<flystation_ipc::ProfileSummary>, String>),
     Profiles(ProfilesMessage),
-    NamedProfileForApply(Result<(String, String), String>),
+    NamedProfileForApply {
+        stem: String,
+        result: Result<(String, String), String>,
+    },
     NamedProfileForPreview {
         source_stem: String,
         result: Result<(String, String), String>,

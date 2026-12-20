@@ -16,6 +16,14 @@ A profile of a different type stays in the list and opens for viewing on its own
 
 The Switch Pro Controller has a Capture button and an IMU (gyroscope and accelerometer) but no M1–M4, C/Z or analog triggers: ZL/ZR are digital, so lt/rt only accept 0 or 255. Flydigi config and LED lighting are unavailable; the daemon enables the P1 player LED and HD rumble with two actuators.
 
+## Active profile and auto-selection (2026-12-20)
+
+When a device connects, the daemon immediately activates the first profile compatible with that connection type (profiles are scanned in alphabetical order of file names). If no compatible profile exists on disk, the daemon creates and saves a basic profile `<device>-basic` (e.g. `vader4pro-basic.toml`) — with no remapped buttons and default settings for that device type. The basic profile appears in the list and is applied automatically; on the next connection it is selected like any regular profile.
+
+When the device or connection type changes (e.g. DInput → XInput), the active profile automatically switches to one matching the new type. If the editor has unsaved changes (a dirty draft), they are preserved and a warning about the device change is shown — auto-switching never discards your work.
+
+The active profile is identified by its **file name** (stem), not by the `name` field inside the TOML: two files with the same `name` but different file names are different profiles. The "active" marker in the list and applying from the list both work by stem, so a profile can no longer be both "active" and "view-only". Applying a profile from the list loads it into the editor draft: a subsequent edit + "Apply" modifies that very profile instead of reverting to the previous draft.
+
 ## Output standard
 
 The `output_device` field sets which virtual gamepad the profile appears as to games. It is independent of `device`: any input can work as any output.

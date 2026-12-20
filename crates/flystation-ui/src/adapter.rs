@@ -17,6 +17,11 @@ use std::sync::Arc;
 /// Boxed future for an object-safe trait (async fn in a trait is not dyn-compatible).
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Profile loaded from disk: (profile name, TOML text, file stem).
+pub type LoadedProfile = (String, String, Option<String>);
+/// Profile saved to disk: (profile name, file stem).
+pub type SavedProfile = (String, Option<String>);
+
 /// Capabilities of the connected device: capability-driven UI
 /// (no gyro/LED — the section is hidden or disabled with an explanation).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,14 +145,18 @@ pub trait DeviceBackend: Send + Sync {
     fn capabilities(&self, connected_kind: &str, device_type: Option<u16>) -> Capabilities;
     fn load_snapshot(&self) -> BoxFuture<'static, DaemonSnapshot>;
     fn load_live_state(&self) -> BoxFuture<'static, Result<LiveState, String>>;
-    fn load_profile(&self) -> BoxFuture<'static, Result<(String, String), String>>;
+    fn load_profile(&self) -> BoxFuture<'static, Result<LoadedProfile, String>>;
     fn load_motion(&self) -> BoxFuture<'static, Result<MotionSettings, String>>;
     fn save_motion(
         &self,
         settings: MotionSettings,
     ) -> BoxFuture<'static, Result<MotionSettings, String>>;
-    fn apply_profile(&self, toml: String) -> BoxFuture<'static, Result<String, String>>;
-    fn save_profile_file(&self, toml: String) -> BoxFuture<'static, Result<String, String>>;
+    fn apply_profile(
+        &self,
+        toml: String,
+        stem: Option<String>,
+    ) -> BoxFuture<'static, Result<String, String>>;
+    fn save_profile_file(&self, toml: String) -> BoxFuture<'static, Result<SavedProfile, String>>;
     fn list_profiles(&self) -> BoxFuture<'static, Result<Vec<ProfileSummary>, String>>;
     fn load_named_profile(
         &self,
@@ -218,7 +227,7 @@ impl DeviceBackend for DaemonBackend {
     fn load_live_state(&self) -> BoxFuture<'static, Result<LiveState, String>> {
         Box::pin(ipc_client::load_live_state())
     }
-    fn load_profile(&self) -> BoxFuture<'static, Result<(String, String), String>> {
+    fn load_profile(&self) -> BoxFuture<'static, Result<LoadedProfile, String>> {
         Box::pin(ipc_client::load_profile())
     }
     fn load_motion(&self) -> BoxFuture<'static, Result<MotionSettings, String>> {
@@ -230,10 +239,14 @@ impl DeviceBackend for DaemonBackend {
     ) -> BoxFuture<'static, Result<MotionSettings, String>> {
         Box::pin(ipc_client::save_motion(settings))
     }
-    fn apply_profile(&self, toml: String) -> BoxFuture<'static, Result<String, String>> {
-        Box::pin(ipc_client::apply_profile(toml))
+    fn apply_profile(
+        &self,
+        toml: String,
+        stem: Option<String>,
+    ) -> BoxFuture<'static, Result<String, String>> {
+        Box::pin(ipc_client::apply_profile(toml, stem))
     }
-    fn save_profile_file(&self, toml: String) -> BoxFuture<'static, Result<String, String>> {
+    fn save_profile_file(&self, toml: String) -> BoxFuture<'static, Result<SavedProfile, String>> {
         Box::pin(ipc_client::save_profile_file(toml))
     }
     fn list_profiles(&self) -> BoxFuture<'static, Result<Vec<ProfileSummary>, String>> {
@@ -374,6 +387,7 @@ impl MockBackend {
             }),
             error: None,
             profile_name: Some("mock".to_string()),
+            profile_stem: Some("mock".to_string()),
             profile_error: None,
             device_info: Some(flystation_ipc::DeviceInfo {
                 device_type: 85,
@@ -428,13 +442,13 @@ impl DeviceBackend for MockBackend {
         let live = self.live_state();
         Box::pin(async move { Ok(live) })
     }
-    fn load_profile(&self) -> BoxFuture<'static, Result<(String, String), String>> {
+    fn load_profile(&self) -> BoxFuture<'static, Result<LoadedProfile, String>> {
         let toml = self
             .profile_toml
             .lock()
             .map(|t| t.clone())
             .unwrap_or_default();
-        Box::pin(async move { Ok(("mock".to_string(), toml)) })
+        Box::pin(async move { Ok(("mock".to_string(), toml, Some("mock".to_string()))) })
     }
     fn load_motion(&self) -> BoxFuture<'static, Result<MotionSettings, String>> {
         Box::pin(async move {
@@ -448,7 +462,11 @@ impl DeviceBackend for MockBackend {
     ) -> BoxFuture<'static, Result<MotionSettings, String>> {
         Box::pin(async move { Ok(settings) })
     }
-    fn apply_profile(&self, toml: String) -> BoxFuture<'static, Result<String, String>> {
+    fn apply_profile(
+        &self,
+        toml: String,
+        _stem: Option<String>,
+    ) -> BoxFuture<'static, Result<String, String>> {
         Box::pin(async move {
             match Profile::from_toml(&toml) {
                 Ok(p) => Ok(p.name),
@@ -456,13 +474,13 @@ impl DeviceBackend for MockBackend {
             }
         })
     }
-    fn save_profile_file(&self, toml: String) -> BoxFuture<'static, Result<String, String>> {
+    fn save_profile_file(&self, toml: String) -> BoxFuture<'static, Result<SavedProfile, String>> {
         if let Ok(mut slot) = self.profile_toml.lock() {
             *slot = toml.clone();
         }
         Box::pin(async move {
             match Profile::from_toml(&toml) {
-                Ok(p) => Ok(p.name),
+                Ok(p) => Ok((p.name.clone(), Some(p.name))),
                 Err(e) => Err(e.to_string()),
             }
         })
@@ -681,11 +699,11 @@ mod tests {
         let status = snap.status.expect("mock status");
         assert!(status.device_connected);
         assert_eq!(status.device_kind, "flydigi-v1");
-        let (name, toml) = mock.load_profile().await.expect("mock profile");
+        let (name, toml, _stem) = mock.load_profile().await.expect("mock profile");
         assert_eq!(name, "mock");
         let profile = Profile::from_toml(&toml).expect("mock toml parses");
         assert!(profile.validate().is_ok());
-        let applied = mock.apply_profile(toml).await.expect("mock apply");
+        let applied = mock.apply_profile(toml, None).await.expect("mock apply");
         assert!(!applied.is_empty());
     }
 

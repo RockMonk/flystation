@@ -3018,3 +3018,56 @@ TROUBLESHOOTING RU/EN: таблица «что видит игра / ремап 
   hot_path_alloc расширен stick-путём с компенсацией (0 аллокаций).
 Проверка: 520 тестов, clippy -D warnings оба таргета (allow large_enum_variant
   на clap-варианте Set с обоснованием), fmt.
+
+2026-12-20 — Логика профилей (Фаза 1): фикс отката к default после Apply, идентичность по стему файла, авто-выбор/создание/переключение под устройство, раздельные вкладки Стики/Триггеры
+Файлы: crates/flystation-ipc/src/lib.rs; crates/flystationd/src/ipc.rs,
+  session_common.rs; crates/flystation-ui/src/ipc_client.rs, adapter.rs, app.rs,
+  app/update.rs, app/update_profiles.rs, app/tasks.rs, app/tests.rs,
+  pages/profiles.rs, pages/analog.rs; docs/PROFILES.md/.en.md,
+  docs/TROUBLESHOOTING.md/.en.md.
+Запрос владельца: (1) после «Применить» профиля из списка правка+Apply
+  откатывала к default; (2) профиль мог быть одновременно «активен» и
+  «только просмотр»; (3) при подключении устройства должен сразу активироваться
+  подходящий профиль, иначе — создаваться базовый под устройство; (4) при смене
+  устройства/типа подключения профиль должен меняться автоматически;
+  (5) вкладки Стики/Триггеры дублировали друг друга.
+Диагноз:
+  - Откат: применение из списка НЕ грузило профиль в черновик — последующая
+    правка + DraftApply применяла старый черновик (default).
+  - Коллизия идентичности: сгенерированный default (name "default", vader4pro)
+    vs дисковый default.toml (name "default", xinput); UI маркировал «активен»
+    по stem||name — два разных файла с одним именем путались.
+Изменение:
+  - Идентичность активного профиля — по СТЕМУ файла, не по имени:
+    ApplyProfile.stem: Option<String>, Response.profile_stem (serde default),
+    PendingProfile.stem, SharedState.active_profile_stem. UI маркирует «активен»
+    по стему (fallback по имени для старого демона). Конструкторы
+    profile_with_stem / profile_name_with_stem; CLI шлёт stem: None.
+  - Фикс отката: применение из списка грузит профиль в черновик
+    (NamedProfileForApply); DraftApply шлёт draft_stem; грязный черновик защищён
+    при применении другого профиля и при авто-переключении (тост-предупреждение).
+  - Авто-выбор: auto_select_profile(kind) в ipc.rs — первый совместимый профиль
+    по алфавиту стемов (list_profiles сортирует), иначе создаёт и сохраняет на
+    диск базовый "<device>-basic" (без переназначенных кнопок) под устройство.
+    Вызывается из engine_from_shared при отсутствии/несовпадении pending с kind.
+    Dir-параметризованные варианты (_in) для тестируемости; создание базового
+    сериализовано PROFILE_SAVE_LOCK с IPC-сохранениями.
+  - SaveProfile/save_profile_toml возвращают реальный стем файла; save_profile_file
+    → (name, stem); ProfileSaved ставит draft_stem только для текущего черновика
+    (create/duplicate/import не перенацеливают черновик). CurrentProfile/
+    GetProfile/SetMotionSettings/load_slot_profile несут стем.
+  - Авто-переключение: SnapshotLoaded при смене device_kind перезагружает чистый
+    черновик и маркирует active_stem; грязный черновик сохраняется с предупреждением.
+  - Вкладки: чипы control_editor ограничены семейством control.family()
+    (is_stick → LeftStick/RightStick, иначе LeftTrigger/RightTrigger) — вкладки
+    Стики/Триггеры больше не дублируют друг друга.
+Совместимость: новые IPC-поля с serde-дефолтами = прежнее поведение старых
+  профилей/демона; гейт записи конфига/LED на Windows и гейт ApplyProfile по
+  device не ослаблялись.
+Тесты (+10): auto_select выбор первого совместимого по стему / создание базового
+  на диск / пустой kind → None; named_apply грузит черновик (фикс отката) /
+  защищает грязный черновик; ProfileLoaded/ProfileSaved ставят стем (save —
+  только текущий черновик); SnapshotLoaded трекает active_stem + защищает грязный
+  при смене устройства / перезагружает чистый; family разделяет вкладки стик/триггер.
+Проверка: 530 тестов, clippy -D warnings оба таргета (linux-gnu,
+  x86_64-pc-windows-msvc), fmt.
