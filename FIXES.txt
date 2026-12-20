@@ -3071,3 +3071,37 @@ TROUBLESHOOTING RU/EN: таблица «что видит игра / ремап 
   при смене устройства / перезагружает чистый; family разделяет вкладки стик/триггер.
 Проверка: 530 тестов, clippy -D warnings оба таргета (linux-gnu,
   x86_64-pc-windows-msvc), fmt.
+
+2026-12-20 — Независимые «Сохранить»/«Применить»/«Сбросить» + перенос кнопок в левый сайдбар (поправка владельца к Фазе 1)
+Файлы: crates/flystation-ui/src/draft.rs, app/update.rs, app/update_profiles.rs,
+  app/view_chrome.rs, app.rs, i18n.rs, app/tests.rs.
+Запрос владельца: после «Сохранить» кнопка «Применить» исчезала (настройки не
+  применялись); сохранённый профиль в списке выглядел применённым, хотя применялся
+  только кнопкой. Сделать Сохранить и Применить независимыми; кнопки перенести в
+  левый блок вниз, сразу над «Сервис работает».
+Диагноз: ProfileApplied и ProfileSaved оба вызывали draft.mark_saved() — единый
+  флаг dirty гасился и после сохранения, и после применения; панель кнопок была
+  привязана только к is_dirty(), поэтому после Save кнопка Apply пропадала.
+Изменение:
+  - ProfileDraft: два независимых baseline — saved (на диске) и applied (что бежит
+    на геймпаде). is_dirty() = есть несохранённые правки; needs_apply() = есть
+    неприменённые правки. O(1) через version-счётчики (applied_version), синхронные
+    со структурным равенством при undo/redo/edit.
+  - mark_applied(): applied=current, НЕ трогает saved baseline и undo/redo.
+    mark_saved(): только saved baseline. reset_to/new ставят оба (активный профиль
+    демона сохранён и применён). set_applied_baseline/applied_baseline — для загрузки
+    профиля в редактор без применения (RetargetPreview наследует реальный applied).
+  - ProfileApplied → mark_applied (не mark_saved); ProfileSaved → mark_saved только
+    для текущего черновика (create/duplicate/import не гасят dirty чужого файла).
+  - Панель кнопок: видна при is_dirty() || needs_apply(). Применить активна только
+    при needs_apply() && устройство совпадает (после Apply гаснет, label «Применено»);
+    Сохранить и Сбросить активны только при is_dirty(). Сброс возвращает сохранённый
+    baseline (после Apply он отличается от применённого → снова нужен Apply).
+  - Перенос: вертикальная панель в левом сайдбаре внизу, сразу над «Сервис работает»
+    (full mode). На узком окне (<900px, icon-rail) горизонтальная панель остаётся в
+    основной колонке (сайдбар слишком узкий). Сохранён dead-end фикс «Привязать к …».
+Тесты (+9): независимость apply/save в ProfileDraft (mark_applied/mark_saved/undo/
+  set_applied_baseline/revert); ProfileApplied не сохраняет, ProfileSaved не применяет,
+  save→apply и apply→save гасят оба флага, revert после apply возвращает сохранённый
+  и требует Apply.
+Проверка: 539 тестов, clippy -D warnings оба таргета, fmt, GUI smoke (mock) OK.

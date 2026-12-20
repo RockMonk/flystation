@@ -36,8 +36,15 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
                 return Task::none();
             }
             if input_engine::profile::profile_matches_connected(&profile.device, kind) {
-                // Already compatible: just load it into the draft.
-                state.draft = Some(ProfileDraft::new(profile));
+                // Already compatible: load it into the draft for editing. It is
+                // not applied yet — keep tracking what the daemon actually runs
+                // so "Apply" stays available (user request 2026-12-20).
+                let prev_applied = state.draft.as_ref().map(|d| d.applied_baseline().clone());
+                let mut draft = ProfileDraft::new(profile);
+                if let Some(applied) = prev_applied {
+                    draft.set_applied_baseline(applied);
+                }
+                state.draft = Some(draft);
                 state.draft_stem = state.preview_stem.clone();
                 state.preview_profile = None;
                 state.preview_stem = None;
@@ -58,7 +65,12 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
             let mut profile = profile;
             profile.device = device;
             let inactive = inactive_mapping_count(&profile, hidden);
-            state.draft = Some(ProfileDraft::new(profile));
+            let prev_applied = state.draft.as_ref().map(|d| d.applied_baseline().clone());
+            let mut draft = ProfileDraft::new(profile);
+            if let Some(applied) = prev_applied {
+                draft.set_applied_baseline(applied);
+            }
+            state.draft = Some(draft);
             state.draft_stem = state.preview_stem.clone();
             state.preview_profile = None;
             state.preview_stem = None;

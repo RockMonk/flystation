@@ -19,12 +19,18 @@ pub const MAX_UNDO_STEPS: usize = 50;
 pub struct ProfileDraft {
     baseline: Profile,
     current: Profile,
+    /// What the daemon is actually running on the gamepad (the applied
+    /// baseline). Independent of `baseline` (the saved/on-disk state):
+    /// applying does not save, saving does not apply (user request 2026-12-20).
+    applied: Profile,
     undo: VecDeque<Profile>,
     redo: VecDeque<Profile>,
     /// Version of current: incremented on every mutation of current.
     current_version: u64,
     /// Version of baseline: equals current_version when current == baseline.
     baseline_version: u64,
+    /// Version of applied: equals current_version when current == applied.
+    applied_version: u64,
     /// Snapshot of current before a slider drag started (transient series).
     transient_base: Option<Box<Profile>>,
 }
@@ -33,11 +39,13 @@ impl ProfileDraft {
     pub fn new(profile: Profile) -> Self {
         Self {
             baseline: profile.clone(),
+            applied: profile.clone(),
             current: profile,
             undo: VecDeque::new(),
             redo: VecDeque::new(),
             current_version: 0,
             baseline_version: 0,
+            applied_version: 0,
             transient_base: None,
         }
     }
@@ -47,8 +55,17 @@ impl ProfileDraft {
     }
 
     /// Cheaper than structural comparison: O(1) via versions (audit stage 4).
+    /// True when there are unsaved changes (current != saved baseline).
     pub fn is_dirty(&self) -> bool {
         self.current_version != self.baseline_version
+    }
+
+    /// True when the current draft differs from what the daemon runs — i.e.
+    /// there are changes that still need to be applied to the gamepad.
+    /// Independent of `is_dirty`: a profile can be saved but not applied, or
+    /// applied but not saved (user request 2026-12-20).
+    pub fn needs_apply(&self) -> bool {
+        self.current_version != self.applied_version
     }
 
     /// After a mutation of current: if the content matches the baseline
@@ -56,6 +73,9 @@ impl ProfileDraft {
     fn sync_clean_version(&mut self) {
         if self.current == self.baseline {
             self.baseline_version = self.current_version;
+        }
+        if self.current == self.applied {
+            self.applied_version = self.current_version;
         }
     }
 
@@ -173,6 +193,35 @@ impl ProfileDraft {
         self.redo.clear();
     }
 
+    /// The current value was successfully applied to the gamepad: it becomes
+    /// the applied baseline. Does NOT touch the saved baseline (apply ≠ save)
+    /// and keeps undo/redo, so edits can still be reverted after applying
+    /// (user request 2026-12-20).
+    pub fn mark_applied(&mut self) {
+        self.transient_base = None;
+        self.applied = self.current.clone();
+        self.applied_version = self.current_version;
+    }
+
+    /// What the daemon is currently running (the applied baseline).
+    pub fn applied_baseline(&self) -> &Profile {
+        &self.applied
+    }
+
+    /// Set the applied baseline independently of the saved baseline — used when
+    /// a profile is loaded for editing without being applied, so `needs_apply`
+    /// keeps reflecting what the daemon actually runs.
+    pub fn set_applied_baseline(&mut self, profile: Profile) {
+        self.applied = profile;
+        if self.current == self.applied {
+            self.applied_version = self.current_version;
+        } else {
+            // Force "needs apply" until current matches the applied baseline
+            // again (sync_clean_version restores equality on undo/redo/edit).
+            self.applied_version = self.current_version.wrapping_sub(1);
+        }
+    }
+
     /// Number of differences current↔baseline for the apply bar ("N changes"):
     /// changed layer entries (added/removed/modified
     /// mappings and activators) + one for each changed
@@ -238,14 +287,17 @@ impl ProfileDraft {
     }
 
     /// Full replacement of the draft with another profile (load/switch).
+    /// Used for the daemon's active profile, which is both saved and applied.
     pub fn reset_to(&mut self, profile: Profile) {
         self.transient_base = None;
         self.baseline = profile.clone();
+        self.applied = profile.clone();
         self.current = profile;
         self.undo.clear();
         self.redo.clear();
         self.current_version = self.current_version.wrapping_add(1);
         self.baseline_version = self.current_version;
+        self.applied_version = self.current_version;
     }
 }
 
@@ -310,6 +362,78 @@ mod tests {
         assert!(!draft.is_dirty());
         assert!(!draft.can_undo());
         assert_eq!(draft.current().gyro.sensitivity_x, 9.0);
+    }
+
+    #[test]
+    fn apply_and_save_are_independent() {
+        // User request 2026-12-20: applying does not save, saving does not apply.
+        let mut draft = ProfileDraft::new(sample());
+        assert!(!draft.is_dirty());
+        assert!(!draft.needs_apply());
+        draft.edit(|p| p.gyro.sensitivity_x = 9.0);
+        assert!(draft.is_dirty());
+        assert!(draft.needs_apply());
+        // Apply: clears needs_apply, keeps unsaved flag and undo.
+        draft.mark_applied();
+        assert!(!draft.needs_apply());
+        assert!(draft.is_dirty());
+        assert!(draft.can_undo());
+        // Save: clears unsaved flag; both clean now.
+        draft.mark_saved();
+        assert!(!draft.is_dirty());
+        assert!(!draft.needs_apply());
+    }
+
+    #[test]
+    fn save_keeps_needs_apply() {
+        let mut draft = ProfileDraft::new(sample());
+        draft.edit(|p| p.gyro.sensitivity_x = 9.0);
+        draft.mark_saved();
+        assert!(!draft.is_dirty());
+        assert!(draft.needs_apply(), "save не применяет к геймпаду");
+        draft.mark_applied();
+        assert!(!draft.needs_apply());
+    }
+
+    #[test]
+    fn undo_back_to_applied_clears_needs_apply() {
+        let mut draft = ProfileDraft::new(sample());
+        draft.edit(|p| p.gyro.sensitivity_x = 9.0);
+        draft.mark_applied(); // applied = 9.0
+        draft.edit(|p| p.gyro.sensitivity_x = 10.0);
+        assert!(draft.needs_apply());
+        draft.undo(); // back to 9.0 == applied
+        assert!(!draft.needs_apply());
+    }
+
+    #[test]
+    fn set_applied_baseline_flags_needs_apply_when_different() {
+        let mut draft = ProfileDraft::new(sample());
+        let other = {
+            let mut p = sample();
+            p.gyro.sensitivity_x = 42.0;
+            p
+        };
+        // Loading a profile for editing without applying it: the daemon runs
+        // `other`, so the current draft needs apply.
+        draft.set_applied_baseline(other);
+        assert!(draft.needs_apply());
+        assert!(!draft.is_dirty(), "saved baseline не тронут");
+        // Editing back to the applied content clears needs_apply.
+        draft.edit(|p| p.gyro.sensitivity_x = 42.0);
+        assert!(!draft.needs_apply());
+    }
+
+    #[test]
+    fn revert_after_apply_returns_to_saved_and_needs_apply() {
+        let mut draft = ProfileDraft::new(sample());
+        let original = draft.current().gyro.sensitivity_x;
+        draft.edit(|p| p.gyro.sensitivity_x = 9.0);
+        draft.mark_applied();
+        draft.revert(); // back to saved baseline (original)
+        assert_eq!(draft.current().gyro.sensitivity_x, original);
+        assert!(!draft.is_dirty());
+        assert!(draft.needs_apply(), "saved != applied после сброса");
     }
 
     #[test]

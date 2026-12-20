@@ -53,6 +53,8 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "nav_settings" => ("Настройки", "Settings"),
         "nav_tester" => ("Тестер ввода", "Input tester"),
         "apply" => ("Применить", "Apply"),
+        "applied" => ("Применено", "Applied"),
+        "not_applied" => ("не применено", "not applied"),
         "save" => ("Сохранить", "Save"),
         "discard" => ("Сбросить", "Discard"),
         "undo" => ("Отменить", "Undo"),
