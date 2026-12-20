@@ -294,10 +294,12 @@ pub(crate) fn named_for_apply_task(
     backend: &std::sync::Arc<dyn DeviceBackend>,
     stem: String,
 ) -> Task<Message> {
-    Task::perform(
-        backend.load_named_profile(stem),
-        Message::NamedProfileForApply,
-    )
+    Task::perform(backend.load_named_profile(stem.clone()), move |result| {
+        Message::NamedProfileForApply {
+            stem: stem.clone(),
+            result,
+        }
+    })
 }
 
 pub(crate) fn named_for_preview_task(
@@ -400,8 +402,9 @@ pub(crate) fn save_task(
 pub(crate) fn apply_profile_task(
     backend: &std::sync::Arc<dyn DeviceBackend>,
     toml: String,
+    stem: Option<String>,
 ) -> Task<Message> {
-    Task::perform(backend.apply_profile(toml), Message::ProfileApplied)
+    Task::perform(backend.apply_profile(toml, stem), Message::ProfileApplied)
 }
 
 pub(crate) fn save_profile_task(

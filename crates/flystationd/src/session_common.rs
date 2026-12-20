@@ -79,6 +79,7 @@ pub fn clear_session_state(shared_state: &Arc<Mutex<SharedState>>) {
         // "profile applied" without a pad (audit 2026-12-13, P3-9). On reconnect
         // pending_profile will be applied and the name restored.
         s.active_profile_name = None;
+        s.active_profile_stem = None;
         s.applied_output_device = String::new();
         s.virtual_pad_present = false;
         s.output_error = None;
@@ -442,6 +443,7 @@ pub fn engine_from_shared(shared_state: &Arc<Mutex<SharedState>>) -> (Engine, Op
                 if input_engine::profile::profile_matches_connected(&profile.device, &kind) {
                     if let Ok(mut s) = shared_state.lock() {
                         s.active_profile_name = Some(profile.name.clone());
+                        s.active_profile_stem = p.stem.clone();
                     }
                     return (Engine::new(profile), Some(p.toml));
                 }
@@ -449,16 +451,33 @@ pub fn engine_from_shared(shared_state: &Arc<Mutex<SharedState>>) -> (Engine, Op
                     profile = %p.name,
                     device = %profile.device,
                     kind = %kind,
-                    "pending-профиль создан для другого геймпада, использую default для подключённого"
+                    "pending-профиль создан для другого геймпада, выбираю профиль для подключённого"
                 );
             }
             _ => {
-                tracing::warn!(profile = %p.name, "pending-профиль невалиден, использую default");
+                tracing::warn!(profile = %p.name, "pending-профиль невалиден, выбираю профиль для подключённого");
             }
         }
     }
+    // Auto-selection (user request 2026-12-20): on connect / device-type change
+    // pick the first compatible profile on disk, or create a basic one. This
+    // replaces the old anonymous passthrough default so the active profile is
+    // always a real, editable file matching the connected device.
+    if let Some(sel) = crate::ipc::auto_select_profile(&kind) {
+        if let Ok(profile) = Profile::from_toml(&sel.toml) {
+            if let Ok(mut s) = shared_state.lock() {
+                s.active_profile_name = Some(sel.name.clone());
+                s.active_profile_stem = sel.stem.clone();
+                s.pending_profile = Some(sel.clone());
+            }
+            tracing::info!(profile = %sel.name, kind = %kind, "авто-выбор профиля для подключённого устройства");
+            return (Engine::new(profile), Some(sel.toml));
+        }
+    }
+    // Last resort: no disk profile available (e.g. profiles dir unreadable).
     if let Ok(mut s) = shared_state.lock() {
         s.active_profile_name = None;
+        s.active_profile_stem = None;
     }
     (
         Engine::new(Profile::default_for_connected_kind(&kind)),
@@ -488,6 +507,7 @@ pub fn apply_pending_profile(
             tracing::info!(profile = %profile.name, "горячая замена профиля в сессии");
             if let Ok(mut s) = shared_state.lock() {
                 s.active_profile_name = Some(profile.name.clone());
+                s.active_profile_stem = pending.stem.clone();
             }
             let batch = engine.set_profile(profile);
             *applied_toml = Some(pending.toml);

@@ -50,6 +50,17 @@ impl AnalogControl {
     pub fn is_stick(self) -> bool {
         matches!(self, Self::LeftStick | Self::RightStick)
     }
+
+    /// The two controls of this control's family. The Sticks and Triggers nav
+    /// tabs are separate editors (user request 2026-12-20): each tab shows only
+    /// its own family, so the tabs no longer duplicate one another.
+    pub fn family(self) -> [AnalogControl; 2] {
+        if self.is_stick() {
+            [AnalogControl::LeftStick, AnalogControl::RightStick]
+        } else {
+            [AnalogControl::LeftTrigger, AnalogControl::RightTrigger]
+        }
+    }
 }
 
 /// Response curve presets. "Custom" is 7 points draggable on the
@@ -944,13 +955,11 @@ pub fn control_editor<'a>(
         }
     }
 
+    // The Sticks and Triggers nav tabs are separate editors (user request
+    // 2026-12-20): show only the two controls of the active family, so the
+    // Triggers tab no longer duplicates the stick settings and vice versa.
     let mut controls_row = row![].spacing(6);
-    for c in [
-        AnalogControl::LeftStick,
-        AnalogControl::RightStick,
-        AnalogControl::LeftTrigger,
-        AnalogControl::RightTrigger,
-    ] {
+    for c in control.family() {
         controls_row = controls_row.push(chip(
             c.label().to_string(),
             control == c,
@@ -1559,6 +1568,27 @@ pub fn gyro_advanced<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn family_separates_stick_and_trigger_tabs() {
+        // Sticks tab: only the two sticks, never a trigger (user request 2026-12-20).
+        for c in [AnalogControl::LeftStick, AnalogControl::RightStick] {
+            let fam = c.family();
+            assert_eq!(fam, [AnalogControl::LeftStick, AnalogControl::RightStick]);
+            assert!(fam.iter().all(|x| x.is_stick()));
+            assert!(fam.contains(&c));
+        }
+        // Triggers tab: only the two triggers, never a stick.
+        for c in [AnalogControl::LeftTrigger, AnalogControl::RightTrigger] {
+            let fam = c.family();
+            assert_eq!(
+                fam,
+                [AnalogControl::LeftTrigger, AnalogControl::RightTrigger]
+            );
+            assert!(fam.iter().all(|x| !x.is_stick()));
+            assert!(fam.contains(&c));
+        }
+    }
 
     fn sample() -> Profile {
         let text = include_str!("../../../../profiles/advanced.toml");

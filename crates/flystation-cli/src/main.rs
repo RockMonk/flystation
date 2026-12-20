@@ -727,7 +727,10 @@ fn main() -> anyhow::Result<()> {
             }
             parsed.validate().map_err(anyhow::Error::msg)?;
             match flystation_ipc::request(
-                &Request::ApplyProfile { toml: text },
+                &Request::ApplyProfile {
+                    toml: text,
+                    stem: None,
+                },
                 Duration::from_secs(2),
             ) {
                 Ok(resp) if resp.ok => println!(

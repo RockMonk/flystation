@@ -186,9 +186,20 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             }
             state.snapshot_in_flight = false;
             let snap = *snap;
+            let prev_kind = state
+                .status
+                .as_ref()
+                .map(|s| s.device_kind.clone())
+                .unwrap_or_default();
+            let new_kind = snap
+                .status
+                .as_ref()
+                .map(|s| s.device_kind.clone())
+                .unwrap_or_default();
             state.status = snap.status;
             state.error = snap.error;
             state.profile_name = snap.profile_name;
+            state.active_stem = snap.profile_stem;
             state.snapshot_profile_error = snap.profile_error;
             state.device_info = snap.device_info;
             state.snapshot_device_info_error = snap.device_info_error;
@@ -199,6 +210,20 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 state.live_error = snap.live_error;
             } else if state.live_state.is_none() {
                 state.live_error = snap.live_error;
+            }
+            // Auto-switch (user request 2026-12-20): when the connected device
+            // type changes, the daemon auto-selects the matching profile; reload
+            // it into the draft so the editing surface follows the hardware. A
+            // dirty draft is protected — the user's edits are not silently lost.
+            if !new_kind.is_empty() && new_kind != prev_kind {
+                if state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false) {
+                    push_toast(
+                        state,
+                        "устройство сменилось, но в черновике несохранённые правки — профиль не перезагружен".into(),
+                    );
+                } else {
+                    return Task::batch([profile_task(state, true), motion_task(state, true)]);
+                }
             }
             Task::none()
         }
@@ -491,7 +516,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             }
             state.profile_in_flight = false;
             match result {
-                Ok((name, toml)) => match Profile::from_toml(&toml) {
+                Ok((name, toml, stem)) => match Profile::from_toml(&toml) {
                     Ok(profile) => {
                         // Do not overwrite a dirty draft with a reload (audit
                         // stage 4): the profile name is updated, edits and undo
@@ -511,6 +536,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                         }
                         state.draft_error = None;
                         state.profile_name = Some(name);
+                        state.draft_stem = stem;
                         sync_motion_from_draft(state);
                     }
                     Err(e) => {
@@ -554,7 +580,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 return Task::none();
             }
             match resolved_profile(state, draft.current()).to_toml() {
-                Ok(toml) => apply_profile_task(&state.backend, toml),
+                Ok(toml) => apply_profile_task(&state.backend, toml, state.draft_stem.clone()),
                 Err(e) => {
                     push_toast(state, format!("не удалось сериализовать профиль: {e}"));
                     Task::none()
@@ -653,6 +679,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             match result {
                 Ok(name) => {
                     state.profile_name = Some(name.clone());
+                    state.active_stem = state.draft_stem.clone();
                     state.preview_profile = None;
                     state.preview_stem = None;
                     // The applied draft is the new baseline (audit stage 4):
@@ -721,9 +748,20 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         }
         Message::ProfileSaved(result) => {
             match result {
-                Ok(name) => {
+                Ok((name, stem)) => {
+                    // Only a save of the CURRENT draft updates its file identity;
+                    // create/duplicate/import write a different file and must not
+                    // repoint the draft's stem.
+                    let is_current = state
+                        .draft
+                        .as_ref()
+                        .map(|d| d.current().name == name)
+                        .unwrap_or(false);
                     if let Some(draft) = &mut state.draft {
                         draft.mark_saved();
+                    }
+                    if is_current {
+                        state.draft_stem = stem;
                     }
                     push_toast(state, format!("профиль сохранён в файл: {name}"));
                     // A new/duplicated/imported profile appears
@@ -848,8 +886,37 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         Message::RumblePatternDeleted(result) => rumble_pattern_deleted(state, result),
         Message::RumblePreviewDone(result) => rumble_preview_done(state, result),
         Message::RumblePreviewStopped(result) => rumble_preview_stopped(state, result),
-        Message::NamedProfileForApply(result) => match result {
-            Ok((_name, toml)) => apply_profile_task(&state.backend, toml),
+        Message::NamedProfileForApply { stem, result } => match result {
+            Ok((_name, toml)) => {
+                // Protect unsaved edits: switching the applied profile replaces
+                // the draft, so a dirty draft must be saved or discarded first.
+                if state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false) {
+                    push_toast(
+                        state,
+                        "в черновике несохранённые правки — сохраните или отмените их перед применением другого профиля".into(),
+                    );
+                    return Task::none();
+                }
+                // Load the applied profile into the draft so the editing surface
+                // matches what the daemon runs. Fixes the revert-to-default bug:
+                // previously list-apply left the draft on the old profile, so a
+                // later edit + Apply re-applied that old (default) profile.
+                match Profile::from_toml(&toml) {
+                    Ok(profile) => {
+                        state.draft = Some(ProfileDraft::new(profile));
+                        state.draft_stem = Some(stem.clone());
+                        state.draft_error = None;
+                        state.preview_profile = None;
+                        state.preview_stem = None;
+                        sync_motion_from_draft(state);
+                    }
+                    Err(e) => {
+                        push_toast(state, format!("профиль не парсится: {e}"));
+                        return Task::none();
+                    }
+                }
+                apply_profile_task(&state.backend, toml, Some(stem))
+            }
             Err(e) => {
                 push_toast(state, format!("не удалось загрузить профиль: {e}"));
                 Task::none()

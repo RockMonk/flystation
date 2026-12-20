@@ -38,6 +38,7 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
             if input_engine::profile::profile_matches_connected(&profile.device, kind) {
                 // Already compatible: just load it into the draft.
                 state.draft = Some(ProfileDraft::new(profile));
+                state.draft_stem = state.preview_stem.clone();
                 state.preview_profile = None;
                 state.preview_stem = None;
                 state.draft_error = None;
@@ -58,6 +59,7 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
             profile.device = device;
             let inactive = inactive_mapping_count(&profile, hidden);
             state.draft = Some(ProfileDraft::new(profile));
+            state.draft_stem = state.preview_stem.clone();
             state.preview_profile = None;
             state.preview_stem = None;
             state.draft_error = None;

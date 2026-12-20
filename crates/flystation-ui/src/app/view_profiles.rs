@@ -207,6 +207,7 @@ pub(crate) fn profiles_view(state: &FlyStation) -> Element<'_, Message> {
         profiles::view(profiles::ProfilesView {
             profiles: &state.profiles,
             active: state.profile_name.as_deref(),
+            active_stem: state.active_stem.as_deref(),
             connected_kind: connected_kind(state),
             preview_stem: state.preview_stem.as_deref(),
             new_name: &state.new_profile_name,

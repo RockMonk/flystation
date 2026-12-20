@@ -14,6 +14,8 @@ pub struct DaemonSnapshot {
     pub status: Option<DaemonStatus>,
     pub error: Option<String>,
     pub profile_name: Option<String>,
+    /// Active profile file stem (unambiguous identity for the UI list).
+    pub profile_stem: Option<String>,
     /// CurrentProfile error kept separate from daemon unavailability
     /// (audit stage 4): profile not applied ≠ service dead.
     pub profile_error: Option<String>,
@@ -51,7 +53,10 @@ pub async fn load_snapshot() -> DaemonSnapshot {
     // Do not swallow CurrentProfile/DeviceInfo errors (audit stage 4):
     // otherwise the UI lies "profile not applied" while the daemon is alive.
     match req(Request::CurrentProfile, timeout).await {
-        Ok(resp) if resp.ok => snap.profile_name = resp.profile_name,
+        Ok(resp) if resp.ok => {
+            snap.profile_name = resp.profile_name;
+            snap.profile_stem = resp.profile_stem;
+        }
         Ok(resp) => {
             snap.profile_error = Some(
                 resp.error
@@ -190,10 +195,10 @@ pub async fn save_motion(settings: MotionSettings) -> Result<MotionSettings, Str
     }
 }
 
-pub async fn load_profile() -> Result<(String, String), String> {
+pub async fn load_profile() -> Result<(String, String, Option<String>), String> {
     match req(Request::GetProfile, Duration::from_millis(500)).await {
         Ok(resp) if resp.ok => match (resp.profile_name, resp.profile_toml) {
-            (Some(name), Some(toml)) => Ok((name, toml)),
+            (Some(name), Some(toml)) => Ok((name, toml, resp.profile_stem)),
             _ => Err("сервис не вернул полный профиль".to_string()),
         },
         Ok(resp) => Err(resp
@@ -203,8 +208,8 @@ pub async fn load_profile() -> Result<(String, String), String> {
     }
 }
 
-pub async fn apply_profile(toml: String) -> Result<String, String> {
-    match req(Request::ApplyProfile { toml }, Duration::from_secs(2)).await {
+pub async fn apply_profile(toml: String, stem: Option<String>) -> Result<String, String> {
+    match req(Request::ApplyProfile { toml, stem }, Duration::from_secs(2)).await {
         Ok(resp) if resp.ok => resp
             .profile_name
             .ok_or_else(|| "сервис не вернул имя применённого профиля".to_string()),
@@ -215,10 +220,11 @@ pub async fn apply_profile(toml: String) -> Result<String, String> {
     }
 }
 
-pub async fn save_profile_file(toml: String) -> Result<String, String> {
+pub async fn save_profile_file(toml: String) -> Result<(String, Option<String>), String> {
     match req(Request::SaveProfile { toml }, Duration::from_secs(2)).await {
         Ok(resp) if resp.ok => resp
             .profile_name
+            .map(|name| (name, resp.profile_stem))
             .ok_or_else(|| "сервис не вернул имя сохранённого профиля".to_string()),
         Ok(resp) => Err(resp
             .error

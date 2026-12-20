@@ -123,8 +123,13 @@ pub enum Request {
     ListProfiles,
     /// Apply a profile: the full TOML text; the daemon validates it itself
     /// via input-engine and puts it in pending for hot-swapping in the session.
+    /// `stem` is the source file name (without .toml) when known, so the daemon
+    /// can report the active profile by its unambiguous file identity rather
+    /// than by name (two files may share a name). None for an unsaved draft.
     ApplyProfile {
         toml: String,
+        #[serde(default)]
+        stem: Option<String>,
     },
     /// Name of the active profile.
     CurrentProfile,
@@ -419,6 +424,11 @@ pub struct Response {
     pub profile_summaries: Option<Vec<ProfileSummary>>,
     #[serde(default)]
     pub profile_name: Option<String>,
+    /// File stem (without .toml) of the active/returned profile, when known.
+    /// The unambiguous identity used by the UI to mark the active profile in
+    /// the list (names can collide between files). None for old daemons.
+    #[serde(default)]
+    pub profile_stem: Option<String>,
     #[serde(default)]
     pub motion_settings: Option<MotionSettings>,
     #[serde(default)]
@@ -500,6 +510,22 @@ impl Response {
         }
     }
 
+    /// Like `profile`, but also reports the source file stem (active identity).
+    pub fn profile_with_stem(name: String, toml: String, stem: Option<String>) -> Self {
+        Self {
+            profile_stem: stem,
+            ..Self::profile(name, toml)
+        }
+    }
+
+    /// Like `profile_name`, but also reports the active file stem.
+    pub fn profile_name_with_stem(name: String, stem: Option<String>) -> Self {
+        Self {
+            profile_stem: stem,
+            ..Self::profile_name(name)
+        }
+    }
+
     pub fn live_state(state: LiveState) -> Self {
         Self {
             live_state: Some(state),
@@ -546,6 +572,7 @@ impl Response {
             profiles: None,
             profile_summaries: None,
             profile_name: None,
+            profile_stem: None,
             motion_settings: None,
             profile_toml: None,
             live_state: None,
@@ -1405,6 +1432,7 @@ mod tests {
         fn oversized_request_rejected_before_connect() {
             let req = Request::ApplyProfile {
                 toml: "x".repeat(MAX_REQUEST_BYTES + 1),
+                stem: None,
             };
             // The path is known to be absent: the size check must fire before connect.
             let path = std::env::temp_dir().join("flystation-ipc-mock-absent.sock");

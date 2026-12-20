@@ -1663,7 +1663,7 @@ fn profile_loaded_never_overwrites_dirty_draft() {
     // seq 0 == the current profile_seq of a fresh state.
     let _ = update(
         &mut state,
-        Message::ProfileLoaded(0, Ok(("other".into(), toml))),
+        Message::ProfileLoaded(0, Ok(("other".into(), toml, Some("other".into())))),
     );
     let draft = state.draft.as_ref().unwrap();
     assert!(draft.is_dirty());
@@ -2141,6 +2141,159 @@ fn inactive_mapping_count_counts_hidden_sources() {
         1
     );
     assert_eq!(inactive_mapping_count(&profile, &[]), 0);
+}
+
+#[test]
+fn named_apply_loads_profile_into_draft_fixing_revert() {
+    // Regression (user request 2026-12-20): applying a profile from the list
+    // used to leave the draft on the old profile, so a later edit + Apply
+    // re-applied that old (default) profile. Now list-apply loads the draft.
+    let queens = Profile {
+        name: "queens domain".into(),
+        device: "vader4pro".into(),
+        ..Profile::default()
+    };
+    let toml = queens.to_toml().unwrap();
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        ..Default::default()
+    };
+    let _ = update(
+        &mut state,
+        Message::NamedProfileForApply {
+            stem: "queens-domain".into(),
+            result: Ok(("queens domain".into(), toml)),
+        },
+    );
+    let draft = state.draft.as_ref().unwrap();
+    assert_eq!(draft.current().name, "queens domain");
+    assert!(!draft.is_dirty());
+    assert_eq!(state.draft_stem.as_deref(), Some("queens-domain"));
+}
+
+#[test]
+fn named_apply_protects_dirty_draft() {
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        ..Default::default()
+    };
+    state
+        .draft
+        .as_mut()
+        .unwrap()
+        .edit(|p| p.gyro.sensitivity_x = 9.0);
+    let queens = Profile {
+        name: "q".into(),
+        device: "vader4pro".into(),
+        ..Profile::default()
+    };
+    let _ = update(
+        &mut state,
+        Message::NamedProfileForApply {
+            stem: "q".into(),
+            result: Ok(("q".into(), queens.to_toml().unwrap())),
+        },
+    );
+    assert_eq!(
+        state.draft.as_ref().unwrap().current().gyro.sensitivity_x,
+        9.0
+    );
+    assert!(state
+        .toasts
+        .iter()
+        .any(|t| t.text.contains("несохранённые")));
+}
+
+#[test]
+fn profile_loaded_sets_draft_stem() {
+    let mut state = FlyStation::default();
+    let p = Profile {
+        name: "aim".into(),
+        device: "vader4pro".into(),
+        ..Profile::default()
+    };
+    let _ = update(
+        &mut state,
+        Message::ProfileLoaded(
+            0,
+            Ok(("aim".into(), p.to_toml().unwrap(), Some("aim".into()))),
+        ),
+    );
+    assert_eq!(state.draft_stem.as_deref(), Some("aim"));
+    assert_eq!(state.draft.as_ref().unwrap().current().name, "aim");
+}
+
+#[test]
+fn profile_saved_updates_stem_only_for_current_draft() {
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        ..Default::default()
+    };
+    // Save of the current draft (name matches) repoints its stem.
+    let _ = update(
+        &mut state,
+        Message::ProfileSaved(Ok(("default".into(), Some("default-file".into())))),
+    );
+    assert_eq!(state.draft_stem.as_deref(), Some("default-file"));
+    // Create/duplicate/import of a different profile must not repoint the draft.
+    let _ = update(
+        &mut state,
+        Message::ProfileSaved(Ok(("other".into(), Some("other".into())))),
+    );
+    assert_eq!(state.draft_stem.as_deref(), Some("default-file"));
+}
+
+#[test]
+fn snapshot_tracks_active_stem_and_protects_dirty_on_device_change() {
+    let mut state = FlyStation {
+        status: Some(connected_status()),
+        draft: Some(ProfileDraft::new(Profile::default())),
+        ..Default::default()
+    };
+    state
+        .draft
+        .as_mut()
+        .unwrap()
+        .edit(|p| p.gyro.sensitivity_x = 9.0);
+    let mut new_status = connected_status();
+    new_status.device_kind = "xinput".into();
+    let snap = DaemonSnapshot {
+        status: Some(new_status),
+        profile_name: Some("aim".into()),
+        profile_stem: Some("aim".into()),
+        ..Default::default()
+    };
+    let _ = update(&mut state, Message::SnapshotLoaded(0, Box::new(snap)));
+    assert_eq!(state.active_stem.as_deref(), Some("aim"));
+    // Dirty draft preserved with a warning on device-type change.
+    assert_eq!(
+        state.draft.as_ref().unwrap().current().gyro.sensitivity_x,
+        9.0
+    );
+    assert!(state
+        .toasts
+        .iter()
+        .any(|t| t.text.contains("устройство сменилось")));
+}
+
+#[test]
+fn snapshot_device_change_reloads_clean_draft() {
+    let mut state = FlyStation {
+        status: Some(connected_status()),
+        draft: Some(ProfileDraft::new(Profile::default())),
+        ..Default::default()
+    };
+    let mut new_status = connected_status();
+    new_status.device_kind = "xinput".into();
+    let snap = DaemonSnapshot {
+        status: Some(new_status),
+        ..Default::default()
+    };
+    let _ = update(&mut state, Message::SnapshotLoaded(0, Box::new(snap)));
+    assert!(
+        state.profile_in_flight,
+        "clean draft must reload when the device type changes"
+    );
 }
 
 #[test]

@@ -33,6 +33,10 @@ A profile is applied only to its own gamepad type. A Vader 4 Pro profile cannot 
 
 If the profile is rejected as too large, reduce the number of macro steps: the IPC request is limited by `flystation_ipc::MAX_REQUEST_BYTES`.
 
+**After "Apply" of a profile from the list, an edit reverted to default (fixed 2026-12-20).** Previously, applying from the list did not load the profile into the editor draft, so the next edit + "Apply" applied the old draft (often default). Now applying from the list loads the profile into the draft, and edit + "Apply" modifies that very profile. The active profile is identified by its file name (stem), not the `name` field: two files with the same `name` are no longer confused, and a profile can no longer be both "active" and "view-only". If you run an older daemon without the stem field, the UI falls back to matching by name — update the daemon and UI together.
+
+**On device connection a profile is selected automatically (2026-12-20).** The daemon activates the first compatible profile (alphabetical by file name); if none is compatible it creates and saves a basic `<device>-basic` with no remapped buttons. When the device/connection type changes, the active profile switches automatically; unsaved draft changes are preserved and a device-change warning is shown. If the basic profile does not appear in the list, press "Refresh list" and check permissions on the profiles directory.
+
 ## A macro was recorded, but the button does nothing
 
 A macro by itself is not bound to a button: after recording you need to select it as the

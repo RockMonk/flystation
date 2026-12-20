@@ -38,6 +38,9 @@ pub enum ProfilesMessage {
 pub struct ProfilesView<'a> {
     pub profiles: &'a [ProfileSummary],
     pub active: Option<&'a str>,
+    /// Active profile file stem (unambiguous). When present, the active row is
+    /// matched by stem only — profile names can collide between files.
+    pub active_stem: Option<&'a str>,
     pub connected_kind: &'a str,
     pub preview_stem: Option<&'a str>,
     pub new_name: &'a str,
@@ -50,6 +53,7 @@ pub fn view<'a>(params: ProfilesView<'a>) -> Element<'a, ProfilesMessage> {
     let ProfilesView {
         profiles,
         active,
+        active_stem,
         connected_kind,
         preview_stem,
         new_name,
@@ -67,8 +71,12 @@ pub fn view<'a>(params: ProfilesView<'a>) -> Element<'a, ProfilesMessage> {
     }
     for summary in profiles {
         let stem = summary.stem.clone();
-        let is_active =
-            Some(summary.stem.as_str()) == active || Some(summary.name.as_str()) == active;
+        // Match the active row by file stem when the daemon reports it (names
+        // can collide); fall back to name only for an old daemon without stem.
+        let is_active = match active_stem {
+            Some(as_) => summary.stem == as_,
+            None => Some(summary.name.as_str()) == active,
+        };
         let is_preview = Some(summary.stem.as_str()) == preview_stem;
         let compatible = profile_matches_connected(&summary.device, connected_kind);
         let mut title_row = row![
