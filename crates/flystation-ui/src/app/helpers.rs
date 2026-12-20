@@ -462,6 +462,24 @@ pub(crate) fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
                 MotionMessage::GyroSmoothing(value.clamp(0.0, 0.95) as f32),
             );
         }
+        NumberTarget::GyroStickFilter => {
+            return update_motion(
+                state,
+                MotionMessage::GyroStickFilter(value.clamp(-1.0, 1.0) as f32),
+            );
+        }
+        NumberTarget::GyroStickDeadzone => {
+            return update_motion(
+                state,
+                MotionMessage::GyroStickDeadzone(value.clamp(0.0, 0.3) as f32),
+            );
+        }
+        NumberTarget::GyroStickCurve => {
+            return update_motion(
+                state,
+                MotionMessage::GyroStickCurve(value.clamp(0.3, 3.0) as f32),
+            );
+        }
         NumberTarget::StickMouseSensX(c) => {
             state.analog_control = c;
             return update_analog(

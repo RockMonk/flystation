@@ -2874,3 +2874,17 @@ UI: новый canvas-виджет RangeSlider (паттерн curve_view): rail
 jitter-усиление, re-prime после off, дефолты старого TOML, движковые
 left-side и add+clamp. input-engine: 171+1 тест.
 Проверка: cargo test -p input-engine, clippy -D warnings linux+windows-msvc, fmt.
+
+2026-12-20 — Gyro→stick UI: сторона/слияние/фильтр/зона/кривая в панели «Gyro и мышь» (g2)
+Файлы: crates/flystation-ui/src/pages/motion.rs, app/update_motion.rs,
+  app/helpers.rs, number_edit.rs, app/tests.rs.
+При цели gyro = «стик» в essentials появляются: чипы стороны (левый/правый)
+  и слияния (заменить/добавить), слайдер dt-фильтра jitter↔smooth
+  (-1..=1), мёртвая зона отклонения (0..=0.3) и кривая отклика
+  (0.3..=3.0) — каждый с ручным вводом числа (NumberTarget::GyroStickFilter/
+  Deadzone/Curve, clamp по движковым лимитам). Слайдеры — transient-серии
+  с коммитом по отпусканию, как остальные gyro-слайдеры. Подсказка про
+  flick stick и полное отклонение в advanced. Тест: все пять сообщений
+  доходят до MotionSettings и черновика профиля; вне-диапазонные значения
+  клампятся.
+Проверка: 505 тестов workspace, clippy -D warnings оба таргета, fmt.

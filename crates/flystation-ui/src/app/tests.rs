@@ -1888,6 +1888,47 @@ fn gyro_target_chip_applies_to_motion_and_draft() {
 }
 
 #[test]
+fn gyro_stick_controls_apply_to_motion_and_draft() {
+    // Gyro→stick fine-tuning (side/merge/filter/deadzone/curve, user
+    // request 2026-12-20): messages must land in both MotionSettings
+    // and the profile draft, like the other motion controls.
+    use input_engine::gyro::GyroStickMerge;
+    use input_engine::stick_mouse::StickSide;
+    let mut state = FlyStation {
+        draft: Some(ProfileDraft::new(Profile::default())),
+        motion: Some(MotionSettings::from(&Profile::default())),
+        ..Default::default()
+    };
+    for msg in [
+        MotionMessage::GyroStickSide(StickSide::Left),
+        MotionMessage::GyroStickMerge(GyroStickMerge::Add),
+        MotionMessage::GyroStickFilter(0.7),
+        MotionMessage::GyroStickDeadzone(0.12),
+        MotionMessage::GyroStickCurve(0.6),
+    ] {
+        let _ = update(&mut state, Message::Motion(msg));
+    }
+    let m = state.motion.as_ref().unwrap();
+    assert_eq!(m.gyro.stick_side, StickSide::Left);
+    assert_eq!(m.gyro.stick_merge, GyroStickMerge::Add);
+    assert_eq!(m.gyro.stick_filter, 0.7);
+    assert_eq!(m.gyro.stick_deadzone, 0.12);
+    assert_eq!(m.gyro.stick_curve, 0.6);
+    let g = &state.draft.as_ref().unwrap().current().gyro;
+    assert_eq!(g.stick_side, StickSide::Left);
+    assert_eq!(g.stick_merge, GyroStickMerge::Add);
+    assert_eq!(g.stick_filter, 0.7);
+    assert_eq!(g.stick_deadzone, 0.12);
+    assert_eq!(g.stick_curve, 0.6);
+    // Out-of-range slider values are clamped to the engine limits.
+    let _ = update(
+        &mut state,
+        Message::Motion(MotionMessage::GyroStickCurve(9.0)),
+    );
+    assert_eq!(state.motion.as_ref().unwrap().gyro.stick_curve, 3.0);
+}
+
+#[test]
 fn tick_does_not_auto_retry_failed_device_reads() {
     // Regression (2026-12-13): after a read error the tick restarted
     // the task — on the "Device" page reading went on endlessly.
