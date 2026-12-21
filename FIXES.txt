@@ -3200,8 +3200,16 @@ TROUBLESHOOTING RU/EN: таблица «что видит игра / ремап 
   Сохранить/Применить/Сбросить, переработка логики профилей, точность gyro→стик
   (side/merge/filter/deadzone/curve + game-компенсация + dt-smoothing +
   stick_precision), правда о режиме вывода.
-Сборка: Linux AppImage — packaging/build-appimage.sh (локально); Windows zip +
-  installer — CI windows-package (windows-latest, ViGEmClient.dll pinned b66d02d,
-  Inno Setup, SHA256-проверка драйверов). Релиз создаётся gh release create
-  v0.3.0-alpha --prerelease --latest с ассетами AppImage + zip + Setup.exe.
-Проверка: 559 тестов, clippy оба таргета, fmt, GUI smoke OK; CI зелёный.
+Сборка: Linux AppImage — packaging/build-appimage.sh (локально, APPIMAGE_EXTRACT_AND_RUN=1);
+  Windows zip + installer — CI windows-package (windows-latest, ViGEmClient.dll pinned
+  b66d02d, Inno Setup, SHA256-проверка драйверов), run 50785707282 зелёный.
+Публикация: gh release create v0.3.0-alpha --prerelease (тег → 862f8d3), ассеты
+  FlyStation-0.3.0-alpha-x86_64.AppImage + FlyStation-windows-x64.zip +
+  FlyStation-Setup-x64.exe, notes RU/EN + SHA256. Релиз в топе страницы releases.
+  --latest отклонён GitHub (HTTP 422: Latest не может быть prerelease) — статус alpha
+  сохранён (prerelease=true), зелёный бейдж Latest остаётся на v0.1.0-alpha.
+SHA256: AppImage bb09eacb2b93f5e05a2c1edc7a7d35cf4d2a559dc76ae78be2fe27208c77aa1e;
+  zip 1a72a879c86dfceff614d80e6edf3048f7a90f056737d81060f1174c6b3858da;
+  Setup.exe 5835ef3e25830798a1260c4e73ffbc9bd59bcc3150227fc8124260bbd8c14d78.
+Проверка: 559 тестов, clippy оба таргета, fmt, GUI smoke OK; CI зелёный; версия
+  0.3.0-alpha подтверждена в упакованных CLI/демоне (Linux) и exe (Windows).
