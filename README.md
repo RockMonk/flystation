@@ -10,7 +10,7 @@ Written in **Rust**, GUI on **iced**, running on **Linux and Windows**.
 **[Русская версия / Russian version](./README.ru.md)**
 
 > ## ⚠️ Early alpha — v0.3.0-alpha
-> This is an **early alpha** release. The core is covered by **400+ automated tests**
+> This is an **early alpha** release. The core is covered by **560+ automated tests**
 > (unit, property-based, fuzzing, mock-IPC integration) and runs on real hardware,
 > but only some device paths have been hardware-verified (see the honest status
 > table below). Expect rough edges. Device-config writes always follow a
@@ -34,19 +34,28 @@ talk to the daemon over a Unix-socket JSON IPC.
 
 - **Remapping**: button → button / key / mouse, activators
   (single/double/triple/long/start/release), turbo, toggle, swap, mute.
-- **Profiles**: hot-swap, 4 slots with hotkeys, Shift layers, shortcuts; a profile
-  applies only to its own device kind.
+- **Profiles**: hot-swap, 4 slots with hotkeys, Shift layers, shortcuts;
+  auto-select / auto-create (`<device>-basic`) / auto-switch per device kind;
+  a profile applies only to its own device kind.
+- **Multiple gamepads**: the daemon sees all connected pads; with more than one,
+  an active-pad switcher appears in the top bar (Auto or a specific pad). The
+  active output is always a single pad; switching picks a profile by device type.
 - **Combos/macros** with pauses, rumble and loops; **recording macros from the pad**.
 - **Rumble patterns**: record strength/duration/pause steps, loop them, and bind a
-  pattern on top of any button mapping (e.g. trigger → left-click + weapon recoil);
-  global library shared across profiles, while-held/toggle modes, live preview.
+  pattern on top of any button mapping (e.g. trigger → left-click + weapon recoil)
+  **or to an analog zone** (plays on zone entry, stops on exit — works on Vader 2
+  analog triggers with no digital edge); global library shared across profiles,
+  while-held/toggle modes, live preview.
 - **Radial menus**: 2–8 sectors, opened by holding a button, sector picked with the
   right stick, action fired on release; live wheel overlay in the GUI.
-- **Analog**: deadzones, response curves, stick/trigger zones (with hysteresis).
+- **Analog**: deadzones (inner + outer), response curves, stick/trigger zones
+  (with hysteresis), dt-based stick filtering (jitter↔smooth).
 - **Gyro → mouse/stick**, flick stick, virtual gyro, stick → mouse, mouse → stick.
   For the stick target: left/right stick choice, merge mode (replace or add
   on top of the physical stick), dt-based micro-motion filter (jitter↔smooth),
-  deflection deadzone and response curve.
+  deflection deadzone, response curve, game-channel compensation (the game's own
+  deadzone/curve) and **small-movement precision** (0–1, full-range: soft-knee
+  input gate + micro-gain of fine deflections).
 - **Output standard per profile**: `output_device = xinput / switch-pro / native`.
   The input transport is a property of the source device (DInput/XInput/Switch —
   the pad's own hardware mode); the output is the profile's choice. In `native`
@@ -60,8 +69,9 @@ talk to the daemon over a Unix-socket JSON IPC.
   writes only through the safety model (backup, intent journal, read-back,
   verified rollback, crash recovery).
 - **GUI**: dark "hardware" theme, capability-driven sections per device, vector pad
-  diagrams with live highlighting, undo/redo draft with explicit "Apply", command
-  palette (Ctrl+K), input tester with CSV export, toasts with actions.
+  diagrams with live highlighting, undo/redo draft with **independent Save / Apply /
+  Discard** (apply without saving, save without applying), command palette (Ctrl+K),
+  input tester with CSV export, toasts with actions.
 - FF-passthrough with watchdog, hotplug/reconnect, latency metrics.
 
 ## Device support — honest status
@@ -70,10 +80,10 @@ talk to the daemon over a Unix-socket JSON IPC.
 
 | Device / mode | What was tested |
 |---|---|
-| **Flydigi Vader 4 Pro** (2.4G dongle, DInput, V1 protocol `04b4:2412`) | All buttons incl. M1–M4/C/Z, sticks, triggers, gyro, D-pad; remapping, profiles, Shift layers, combos, zones, radial menu, gyro→mouse; LED & stick-curve writes, config backup/restore; macro recording |
+| **Flydigi Vader 4 Pro** (2.4G dongle, DInput, V1 protocol `04b4:2412`) | All buttons incl. M1–M4/C/Z, sticks, triggers, gyro, D-pad; remapping, profiles, Shift layers, combos, zones, radial menu, gyro→mouse; gyro→stick incl. small-movement precision (live-checked 2026-12-21); rumble patterns live; active-pad switcher with a second pad (Vader 2); LED & stick-curve writes, config backup/restore; macro recording. Known quirk: gyro X/Y signs in V1 DInput reported inverted (workaround: `invert_x`/`invert_y`; default-sign fix planned) |
 | **Vader 4 Pro in XInput mode** (dongle `045e:028e`, evdev/xpad) | Connection, buttons/sticks, Xbox layout, profile separation, rumble |
 | **Vader 4 Pro in Switch Pro mode over Bluetooth** (`057e:2009`) | Buttons, D-pad, sticks, HD rumble, IMU gyro→mouse (axis mapping confirmed), no double input |
-| **Flydigi Vader 2 / Vader 2 Pro** (`04b4:2412`, DeviceType 20/21/22/23) | Model detection via `0xEC` info response, packed 12-bit gyro parsing, **LED writes** (steady colors + off, hardware-verified); full config writes enabled (the write path is hardware-verified by the LED patch); **rumble** — strength + duration adjustable and sustained (hardware-verified 2026-12-15: V1 motors auto-stop, so the daemon refreshes the `0x0F` command every 50 ms while active) |
+| **Flydigi Vader 2 / Vader 2 Pro** (`04b4:2412`, DeviceType 20/21/22/23) | Model detection via `0xEC` info response, packed 12-bit gyro parsing (gyro live-verified 2026-12-21), **LED writes** (steady colors + off; streamlined live-verified 2026-12-21, speed range remapped slower); full config writes enabled (the write path is hardware-verified by the LED patch); **rumble** — strength + duration adjustable and sustained, overall level adjustable (hardware-verified 2026-12-15/21: V1 motors auto-stop, so the daemon refreshes the `0x0F` command every 50 ms while active); rumble patterns live; active-pad switcher with a second pad (V4P) |
 | **Flydigi Vader 4 Pro on Windows 11** (2.4G dongle & USB: DInput, XInput, Switch Pro incl. Bluetooth) | Windows port W0–W7 hardware-verified (2026-12-17/18): discovery/info, virtual Xbox 360 pad (ViGEmBus), end-to-end remap, Key/MouseButton, gyro→mouse, GUIDE bit, profile slots, 4-channel rumble + game FF, HidHide physical-pad hiding, WM_DEVICECHANGE hotplug (~120 ms reconnect), XInput session (XInputGetStateEx, ~420 Hz), Switch Pro session (init/calibration/IMU), installer; UI without a console window |
 
 ### 🧪 Experimental — implemented, NOT hardware-verified
@@ -88,7 +98,7 @@ talk to the daemon over a Unix-socket JSON IPC.
 
 ### ❌ Not implemented yet
 
-- Per-app auto-profiles and tray icon (phase 6b).
+- Per-app auto-profiles; tray icon (planned — see `docs/NEXT_STEPS.md`).
 - Windows: Sony *input* sessions are Linux-only; on Windows the Flydigi V1 family,
   XInput pads and Switch Pro controllers are read. Config/LED writes on Windows stay
   disabled until verified. An XInput pad cannot be hidden by HidHide (double input in
@@ -168,7 +178,7 @@ Rust toolchain is pinned in `rust-toolchain.toml` (1.98.1).
 
 ```bash
 cargo build --workspace
-cargo test --workspace            # 400+ tests
+cargo test --workspace            # 560+ tests
 cargo clippy --workspace --all-targets -- -D warnings
 
 cargo run -p flystationd          # daemon

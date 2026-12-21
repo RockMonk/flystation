@@ -1351,6 +1351,39 @@ fn zone_mapping_editor_all_button_modes() {
         )),
     );
     assert_eq!(mappings(&state), vec!["radial:menu1".to_string()]);
+    // Zone rumble (owner request 2026-12-21): without any pattern the mode
+    // cannot be selected (toast, mapping unchanged).
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneMappingKindChanged(
+            0,
+            0,
+            analog::ZoneMappingKind::Rumble,
+        )),
+    );
+    assert_eq!(mappings(&state), vec!["radial:menu1".to_string()]);
+    // A library pattern makes it selectable; the first one becomes default.
+    state.rumble_lib = vec![input_engine::rumble::RumblePattern {
+        name: "recoil".into(),
+        steps: vec![input_engine::rumble::RumbleStep::Rumble {
+            left: 200,
+            right: 200,
+            left_trigger: 0,
+            right_trigger: 0,
+            duration_ms: 60,
+        }],
+        looped: true,
+        description: None,
+    }];
+    let _ = update(
+        &mut state,
+        Message::Analog(AnalogMessage::ZoneMappingKindChanged(
+            0,
+            0,
+            analog::ZoneMappingKind::Rumble,
+        )),
+    );
+    assert_eq!(mappings(&state), vec!["rumble:recoil".to_string()]);
     let _ = update(
         &mut state,
         Message::Analog(AnalogMessage::ZoneMappingKindChanged(

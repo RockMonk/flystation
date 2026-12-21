@@ -3213,3 +3213,55 @@ SHA256: AppImage bb09eacb2b93f5e05a2c1edc7a7d35cf4d2a559dc76ae78be2fe27208c77aa1
   Setup.exe 5835ef3e25830798a1260c4e73ffbc9bd59bcc3150227fc8124260bbd8c14d78.
 Проверка: 559 тестов, clippy оба таргета, fmt, GUI smoke OK; CI зелёный; версия
   0.3.0-alpha подтверждена в упакованных CLI/демоне (Linux) и exe (Windows).
+
+2026-12-21 — Пакет обратной связи владельца: precision полный диапазон, LED V2 медленнее, вибро к зонам
+Файлы: crates/input-engine/src/gyro.rs, crates/flystationd/src/device_op.rs,
+  crates/input-engine/src/analog.rs, crates/input-engine/src/profile.rs,
+  crates/input-engine/src/engine.rs, crates/flystation-ui/src/pages/analog.rs,
+  crates/flystation-ui/src/pages/motion.rs, crates/flystation-ui/src/pages/device.rs,
+  crates/flystation-ui/src/app/update_analog.rs, crates/flystation-ui/src/app/update_device.rs,
+  crates/flystation-ui/src/app/view_mapping.rs, crates/flystation-ui/src/app/tests.rs,
+  docs/NEXT_STEPS.md, docs/NEXT_STEPS.en.md, docs/PROFILES.md, docs/PROFILES.en.md,
+  README.md, README.ru.md.
+Живые проверки владельца 2026-12-21: мульти-геймпад V2+V4P (выбор/применение OK),
+  precision (хорошо, но >0.10 без разницы), паттерны вибрации V4P/V2 (OK), gyro V2 (OK),
+  общий уровень вибро V2 (OK), LED streamlined V2 (работает, 0 слишком быстрый).
+  Windows-тесты позже; Apex4/V3P/Sony проверить не может (нет устройств).
+Изменение 1 (precision): владелец не видел разницы выше 0.10 — прежнее снижение
+  зоны до 50% насыщалось (после knee остаток линеен по p и сжимается кривой игры).
+  Редизайн: входная зона снижается до 90% (dz=deadzone*(1-0.9p)), knee шириной в
+  полную зону (knee=deadzone*p); микро-усиление precision_micro_gain в пространстве
+  отклонения после stick_curve: до 4× при |d|≤0.04, smoothstep к 1× к 0.12 (крупные
+  движения не затрагиваются); stick_deadzone тоже снижается до 90%. precision=0 и
+  mouse target — прежний путь байт-в-байт. Лестница отклика на шаг 2.2°/с при
+  deadzone=3: ≈0/8/154/435/830 counts для p=0/0.25/0.5/0.75/1 — эффект во всём
+  диапазоне. Цена высоких значений — шум покоя (усредняется smoothing/stick_filter).
+Изменение 2 (LED V1): двойная конверсия UI→демон давала на Vader 2 эффективный
+  диапазон period 7..0 (slider 0 → 7, слишком быстро). led_speed_to_period теперь
+  восстанавливает lt=100-speed и мапит в 28..5 (log): slider 0 → 28 (≈4× медленнее
+  прежнего), slider 100 → 5 (значительно медленнее прежнего 0). Весь диапазон внутри
+  исторического 0..50 — новых территорий прошивки нет. V4P (set_streamlined) не
+  изменён. Нужна повторная живая проверка владельцем.
+Изменение 3 (вибро к зонам): назначение вибро было только к кнопкам (Layer.rumble);
+  к аналоговой зоне добавить было нельзя. Новое: ZoneAction::Rumble + строка
+  "rumble:<паттерн>" в маппингах зон; валидация существования паттерна;
+  resolve_rumble_library резолвит zone-ссылки из библиотеки; engine: по входу в зону
+  стартует ComboPlayer (ключ "zone:<zidx>:<midx>", первый шаг дренируется сразу),
+  по выходу — stop + STOP-импульс; zone-плееры переживают смену слоя (кнопочные
+  гаснут); не-бегущие плееры удаляются в дренировании. UI: вид маппинга «Вибрация»
+  (пикер паттернов из библиотеки + профильных, guard-тост если паттернов нет).
+  Работает на аналоговых триггерах Vader 2 без цифрового фронта RT/LT.
+Доки: NEXT_STEPS RU/EN переписаны под текущее состояние (статус v0.3.0-alpha,
+  итог живых проверок, план: исследование таймера сна через diff конфига с
+  официальным приложением, tray-иконка (tray-icon+muda, close-to-tray, ПКМ-меню),
+  предложение фикса знаков gyro V4P V1 (ждёт решения владельца), бэклог).
+  README RU/EN: фичи v0.3.0 (мульти-геймпад, независимые кнопки, precision,
+  вибро к зонам), статусы проверок V2/V4P, 560+ тестов, особенность знаков gyro V4P.
+  PROFILES RU/EN: rumble:<паттерн> в зонах + новая семантика stick_precision.
+Ответы владельцу (в чате): таймер сна — поля в известном протоколе нет, план
+  исследования через diff конфига; трей — реализуемо, план в NEXT_STEPS §2.2,
+  реализация после подтверждения; оси V4P — фикс знаков предложен, ждёт решения
+  (существующие ручные инверсии нужно будет убрать).
+Проверка: 566 тестов (+7: 4 gyro precision, 2 engine zone-rumble, 1 profile
+  zone-rumble; UI-тест расширен), clippy -D warnings оба таргета (linux-gnu,
+  x86_64-pc-windows-msvc), fmt, GUI smoke (mock) OK.

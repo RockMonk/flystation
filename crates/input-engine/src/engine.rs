@@ -438,6 +438,29 @@ fn profile_zone_count(profile: &Profile) -> usize {
         + profile.analog.right_trigger.zones.len()
 }
 
+/// Whether the profile has any rumble bindings — button (`Layer.rumble`) or
+/// zone (`rumble:<pattern>` mappings, owner request 2026-12-21). Precomputed
+/// on profile change: the hot path skips the rumble stage entirely when false.
+fn profile_has_rumble(profile: &Profile) -> bool {
+    if profile.layers.iter().any(|l| !l.rumble.is_empty()) {
+        return true;
+    }
+    [
+        &profile.analog.left_stick.zones,
+        &profile.analog.right_stick.zones,
+        &profile.analog.left_trigger.zones,
+        &profile.analog.right_trigger.zones,
+    ]
+    .iter()
+    .any(|zones| {
+        zones.iter().any(|z| {
+            z.mappings
+                .iter()
+                .any(|m| matches!(parse_zone_action(m), Some(ZoneAction::Rumble(_))))
+        })
+    })
+}
+
 /// Normalized stick-filter output back to the i16 stick scale. The 32768
 /// divisor/multiplier is a power of two, so with filtering off the
 /// i16 -> f32 -> i16 roundtrip is exact.
@@ -684,7 +707,7 @@ impl Engine {
             zone_toggle: HashMap::new(),
             combo_held_buttons: Vec::new(),
             rumble_players: BTreeMap::new(),
-            has_rumble_bindings: profile.layers.iter().any(|l| !l.rumble.is_empty()),
+            has_rumble_bindings: profile_has_rumble(&profile),
             zone_prev_active: HashMap::new(),
             zone_suppressed: std::collections::HashSet::new(),
             turbo_blocked: [false; N],
@@ -813,7 +836,7 @@ impl Engine {
         self.combo_trigger = [None; 2];
         self.combo_held_buttons.clear();
         self.rumble_players.clear();
-        self.has_rumble_bindings = self.profile.layers.iter().any(|l| !l.rumble.is_empty());
+        self.has_rumble_bindings = profile_has_rumble(&self.profile);
         self.zone_turbo.clear();
         self.zone_prev_active.clear();
         self.zone_suppressed.clear();
@@ -1766,6 +1789,51 @@ impl Engine {
                                 }
                             }
                         }
+                        // Zone rumble (owner request 2026-12-21): the pattern
+                        // plays on zone entry and stops on zone exit (a finite
+                        // pattern may end earlier). The shared player drain runs
+                        // EARLIER in the frame than the zone loop, so the first
+                        // step events are drained here immediately; later frames
+                        // are drained by process_rumble_bindings. The "zone:" key
+                        // namespace keeps zone players alive across layer changes
+                        // (zones are profile-level, not layer-level).
+                        Some(ZoneAction::Rumble(name)) => {
+                            let key = format!("zone:{zone_idx}:{map_idx}");
+                            if entered {
+                                if let Some(pattern) =
+                                    self.profile.rumble_patterns.iter().find(|p| p.name == name)
+                                {
+                                    let mut player = ComboPlayer::new(pattern.to_combo());
+                                    player.start(now_ms);
+                                    for ev in player.update(now_ms) {
+                                        if let ComboEvent::Rumble {
+                                            left,
+                                            right,
+                                            left_trigger,
+                                            right_trigger,
+                                            duration_ms,
+                                        } = ev
+                                        {
+                                            rumble_events.push(RumbleEvent {
+                                                left,
+                                                right,
+                                                left_trigger,
+                                                right_trigger,
+                                                duration_ms,
+                                            });
+                                        }
+                                    }
+                                    self.rumble_players.insert(key, player);
+                                }
+                            } else if exited {
+                                if let Some(player) = self.rumble_players.get_mut(&key) {
+                                    if player.is_running() {
+                                        player.stop();
+                                        rumble_events.push(RumbleEvent::STOP);
+                                    }
+                                }
+                            }
+                        }
                         // Zone Shift was accounted for at frame start (active layer).
                         Some(ZoneAction::Shift(_)) => {}
                         // Zone Radial: open in the zone, sector — right stick,
@@ -2007,11 +2075,16 @@ impl Engine {
         if !self.has_rumble_bindings {
             return;
         }
-        // Layer change: extinguish the old layer's bindings (the source may
-        // not be bound in the new one); the edge will be recomputed with was=false.
-        if layer_changed && !self.rumble_players.is_empty() {
-            rumble_events.push(RumbleEvent::STOP);
-            self.rumble_players.clear();
+        // Layer change: extinguish the old layer's BUTTON bindings (the source
+        // may not be bound in the new one); the edge will be recomputed with
+        // was=false. Zone players ("zone:" keys) survive: zones are
+        // profile-level and stay active across layer switches.
+        if layer_changed {
+            let had_button_players = self.rumble_players.keys().any(|k| !k.starts_with("zone:"));
+            self.rumble_players.retain(|k, _| k.starts_with("zone:"));
+            if had_button_players {
+                rumble_events.push(RumbleEvent::STOP);
+            }
         }
         let prev = self.prev_buttons;
         let mut stopped = false;
@@ -2079,6 +2152,9 @@ impl Engine {
         let mut finished: Vec<String> = Vec::new();
         for (key, player) in &mut self.rumble_players {
             if !player.is_running() {
+                // Stopped players (button release/toggle, zone exit) are
+                // removed here; a re-trigger inserts a fresh player.
+                finished.push(key.clone());
                 continue;
             }
             for ev in player.update(now_ms) {
@@ -3278,6 +3354,119 @@ mod tests {
         s.lt = 0;
         let out = e.process(&s, 32);
         assert!(!out.pad.buttons.contains(Buttons::B));
+    }
+
+    /// Profile with a looped rumble pattern "p" bound to a left-trigger ZONE
+    /// (owner request 2026-12-21: rumble on analog zones, e.g. Vader 2 triggers
+    /// which give no digital RT/LT edge).
+    fn zone_rumble_profile() -> Profile {
+        let mut p = profile_with(BTreeMap::new());
+        p.rumble_patterns.push(crate::rumble::RumblePattern {
+            name: "p".into(),
+            steps: vec![
+                crate::rumble::RumbleStep::Rumble {
+                    left: 200,
+                    right: 200,
+                    left_trigger: 0,
+                    right_trigger: 0,
+                    duration_ms: 60,
+                },
+                crate::rumble::RumbleStep::Pause { ms: 40 },
+            ],
+            looped: true,
+            description: None,
+        });
+        p.analog.left_trigger.zones = vec![crate::analog::AnalogZone {
+            name: "rz".into(),
+            min: 0.5,
+            max: 1.0,
+            mappings: vec!["rumble:p".into()],
+            direction: crate::analog::ZoneDirection::Any,
+        }];
+        p
+    }
+
+    #[test]
+    fn zone_rumble_plays_on_entry_stops_on_exit() {
+        let p = zone_rumble_profile();
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::empty());
+        s.lt = 200;
+        // Entry — the first pulse is drained in the same frame.
+        let out = e.process(&s, 0);
+        assert_eq!(rumble_pulses(&out), 1);
+        // Holding — the looped pattern keeps pulsing (period 100 ms).
+        let mut pulses = 0;
+        for t in (16..=256).step_by(16) {
+            pulses += rumble_pulses(&e.process(&s, t));
+        }
+        assert!(pulses >= 2, "цикл должен идти пока вход в зоне: {pulses}");
+        // Exit — immediate stop (zero pulse), then silence.
+        s.lt = 0;
+        let out = e.process(&s, 272);
+        assert!(
+            out.rumble_events.contains(&RumbleEvent::STOP),
+            "стоп по выходу из зоны: {:?}",
+            out.rumble_events
+        );
+        let out = e.process(&s, 288);
+        assert!(out.rumble_events.is_empty());
+        // Re-entry starts a fresh player.
+        s.lt = 200;
+        let out = e.process(&s, 304);
+        assert_eq!(rumble_pulses(&out), 1);
+    }
+
+    #[test]
+    fn zone_rumble_survives_layer_change_button_rumble_does_not() {
+        let mut p = zone_rumble_profile();
+        // A second layer activated by M1 (Shift) + a BUTTON rumble binding on
+        // RB in the base layer: the layer switch must extinguish the button
+        // player but keep the zone player (zones are profile-level).
+        p.layers.push(Layer {
+            name: "alt".into(),
+            map: BTreeMap::new(),
+            activators: Default::default(),
+            activator_bindings: Vec::new(),
+            rumble: Default::default(),
+        });
+        p.layers[0].map.insert(
+            "M1".into(),
+            Action::Shift {
+                layer: "alt".into(),
+            },
+        );
+        p.layers[0].rumble.insert(
+            "RB".into(),
+            crate::rumble::RumbleBinding {
+                pattern: "p".into(),
+                mode: crate::rumble::RumbleMode::WhileHeld,
+            },
+        );
+        assert!(p.validate().is_ok());
+        let mut e = Engine::new(p);
+        let mut s = state(Buttons::RB);
+        s.lt = 200;
+        // Frame 0: BOTH players start (button RB + zone entry) → two pulses.
+        assert_eq!(rumble_pulses(&e.process(&s, 0)), 2);
+        // Switch the layer while holding the zone and RB.
+        s.buttons = Buttons::M1 | Buttons::RB;
+        let out = e.process(&s, 16);
+        assert_eq!(out.active_layer.as_ref(), "alt");
+        assert!(
+            out.rumble_events.contains(&RumbleEvent::STOP),
+            "кнопочный плеер должен погаснуть при смене слоя"
+        );
+        // The zone rumble keeps looping in the new layer.
+        let mut pulses = 0;
+        for t in (32..=256).step_by(16) {
+            pulses += rumble_pulses(&e.process(&s, t));
+        }
+        assert!(
+            pulses >= 2,
+            "zone rumble должен пережить смену слоя: {pulses}"
+        );
     }
 
     #[test]

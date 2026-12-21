@@ -66,6 +66,9 @@ pub(crate) fn update_device(state: &mut FlyStation, msg: DeviceMessage) -> Task<
         DeviceMessage::ApplyStreamlined => {
             state.device_busy = true;
             // UI scale 0..100 → device loop_time (minimum = the former 50).
+            // V2 (Vader 4 Pro): loop_time = 100 - speed round-trips this scale.
+            // V1 (Vader 2/2 Pro): the daemon remaps the composite speed onto a
+            // slower period range (28..5, owner feedback 2026-12-21).
             let speed = 100u8.saturating_sub(device::speed_to_loop_time(state.led_speed));
             let brightness = state.led_brightness as u8;
             Task::perform(

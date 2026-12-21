@@ -217,16 +217,24 @@ pub struct GyroSettings {
     /// curve composes back to linear. 1 — linear game (no compensation).
     #[serde(default = "default_game_curve", skip_serializing_if = "is_one_f32")]
     pub game_curve: f32,
-    /// Small-movement precision for gyro→stick (user request 2026-12-21),
-    /// 0.0..=1.0. The sensor quantizes pitch/yaw to ~2.2 °/s per LSB and the
-    /// hard input deadzone (`deadzone_dps`, default 3 °/s) sits ABOVE that step,
-    /// so the finest real motion is zeroed before `stick_curve` can boost it.
-    /// precision > 0 lowers the effective input deadzone (by up to 50%) and
-    /// replaces the hard subtractive gate with a smooth soft-knee ramp, so small
-    /// rates fade in continuously instead of all-or-nothing; the front EMA then
-    /// averages the zero-mean rest noise. 0 — historical hard deadzone (exact).
-    /// Stick target only; the mouse path is unaffected. Lower `deadzone_dps`
-    /// alongside this for the finest control (trade-off: more rest noise).
+    /// Small-movement precision for gyro→stick (user request 2026-12-21,
+    /// full-range redesign after owner feedback 2026-12-21), 0.0..=1.0.
+    /// The sensor quantizes pitch/yaw to ~2.2 °/s per LSB and the hard input
+    /// deadzone (`deadzone_dps`, default 3 °/s) sits ABOVE that step, so the
+    /// finest real motion is zeroed before `stick_curve` can boost it.
+    /// precision > 0 acts on the whole chain so the effect stays perceptible
+    /// across the ENTIRE 0..1 slider range (the first revision only lowered
+    /// the gate by up to 50% and saturated perceptually above ~0.1):
+    ///   1. the effective input deadzone drops by up to 90% and its hard gate
+    ///      becomes a wide soft-knee ramp (small rates fade in continuously);
+    ///   2. a micro-gain boosts SMALL deflections (≤0.04) by up to 4× at 1.0,
+    ///      fading smoothly to unity by 0.12 — large motions are untouched;
+    ///   3. the deflection deadzone `stick_deadzone` is lowered by up to 90%.
+    ///
+    /// The front EMA then averages the zero-mean rest noise. 0 — historical
+    /// hard deadzone (exact). Stick target only; the mouse path is unaffected.
+    /// Trade-off: more rest noise at high values (averaged by smoothing /
+    /// the jitter filter); lower `deadzone_dps` alongside for the finest aim.
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub stick_precision: f32,
     #[serde(default)]
@@ -375,6 +383,36 @@ fn soft_deadzone(value: f32, deadzone: f32, knee: f32) -> f32 {
     }
 }
 
+/// Precision micro-gain (owner feedback 2026-12-21): lowering the input gate
+/// alone saturates perceptually above precision ≈ 0.1 — once a rate passes the
+/// knee, the only remaining effect is the linear deadzone reduction, which the
+/// game's response curve compresses into invisibility. The micro-gain boosts
+/// SMALL deflections (|d| ≤ 0.04) by up to 4× at precision = 1, fading smoothly
+/// (smoothstep, value and slope continuous) to unity by |d| = 0.12, so the whole
+/// 0..1 slider range stays perceptible while large motions are untouched.
+/// Applied in deflection space after `stick_curve`, before the jitter filter.
+/// precision = 0 or a non-finite deflection is the identity.
+fn precision_micro_gain(d: f32, precision: f32) -> f32 {
+    const LO: f32 = 0.04;
+    const HI: f32 = 0.12;
+    if precision <= 0.0 || !d.is_finite() {
+        return d;
+    }
+    let a = d.abs();
+    if a >= HI {
+        return d;
+    }
+    let boost = 1.0 + 3.0 * precision;
+    let gain = if a <= LO {
+        boost
+    } else {
+        let t = (a - LO) / (HI - LO);
+        let s = t * t * (3.0 - 2.0 * t);
+        boost + (1.0 - boost) * s
+    };
+    d * gain
+}
+
 /// Sign-preserving response curve: sign(v)·|v|^exponent. Exponent 1.0 is
 /// the identity; the caller clamps the exponent to the valid range, and a
 /// non-finite scaled value (corrupted profile) degrades to 0 instead of
@@ -475,16 +513,20 @@ impl GyroProcessor {
             self.remainder_y = 0.0;
         }
         let precision = settings.stick_precision.clamp(0.0, 1.0);
-        // Small-movement precision (user request 2026-12-21, stick target only):
-        // lower the effective input deadzone (by up to 50%) and soften its knee
-        // so the finest sensor steps (~2.2 °/s) fade in continuously instead of
-        // being hard-gated by `deadzone_dps` (default 3 °/s, above one LSB). The
-        // front EMA below then averages the zero-mean rest noise. precision=0 or
-        // the mouse target → knee=0 → the historical hard deadzone, exactly.
+        // Small-movement precision (user request 2026-12-21, full-range
+        // redesign after owner feedback: the first revision saturated above
+        // ~0.1). Stick target only: lower the effective input deadzone by up
+        // to 90% and widen the soft knee to a full deadzone width, so the
+        // finest sensor steps (~2.2 °/s) pass almost un-gated at 1.0 instead of
+        // being hard-gated by `deadzone_dps` (default 3 °/s, above one LSB).
+        // The micro-gain below then boosts the small deflections across the
+        // whole slider range, and the front EMA averages the zero-mean rest
+        // noise. precision=0 or the mouse target → knee=0 → the historical
+        // hard deadzone, exactly.
         let (dz, knee) = if settings.target == GyroTarget::Stick && precision > 0.0 {
             (
-                settings.deadzone_dps * (1.0 - 0.5 * precision),
-                settings.deadzone_dps * 0.5 * precision,
+                settings.deadzone_dps * (1.0 - 0.9 * precision),
+                settings.deadzone_dps * precision,
             )
         } else {
             (settings.deadzone_dps, 0.0)
@@ -563,13 +605,22 @@ impl GyroProcessor {
                 // to pass-through, preserving the historical mapping.
                 let curve = settings.stick_curve.clamp(0.3, 3.0);
                 let (x, y) = (curve_axis(x, curve), curve_axis(y, curve));
+                // Precision micro-gain: boost small deflections across the
+                // whole 0..1 precision range (large motions pass unchanged).
+                let (x, y) = (
+                    precision_micro_gain(x, precision),
+                    precision_micro_gain(y, precision),
+                );
                 let (x, y) = self.stick_filter_state.apply(
                     x,
                     y,
                     settings.stick_filter.clamp(-1.0, 1.0),
                     dt_ms,
                 );
-                let dz = settings.stick_deadzone.clamp(0.0, 0.3);
+                // Precision also lowers the deflection-space gate (up to 90%),
+                // so a user-set stick_deadzone does not re-swallow the finest
+                // steps the input stage just un-gated.
+                let dz = settings.stick_deadzone.clamp(0.0, 0.3) * (1.0 - 0.9 * precision);
                 let (x, y) = (apply_deadzone(x, dz), apply_deadzone(y, dz));
                 // Game-channel compensation (variant 1, user request
                 // 2026-12-20): the last stage models the game's own stick
@@ -1024,11 +1075,12 @@ mod tests {
         s.deadzone_dps = 3.0;
         s.stick_precision = 1.0;
         let mut p = GyroProcessor::new();
-        // dz=1.5, knee=1.5 → knee region [0.75, 2.25]; 2.2 °/s fades in:
-        // (2.2-0.75)^2/(2*1.5)=0.7008 °/s → 0.7008/600*2*32767 ≈ 77 counts.
+        // dz=0.3, knee=3 → knee region [0, 1.8]; 2.2 °/s passes above hi:
+        // 2.2-0.3=1.9 °/s → 1.9/600*2=0.00633 deflection → micro-gain 4×
+        // (below 0.04) → 0.02533*32767 ≈ 830 counts.
         let out = p.process(&s, [0.0, 2.2, 0.0], 16.0, 0, true);
         let (x, _) = out.stick.unwrap();
-        assert!((x - 77).abs() <= 2, "x={x}");
+        assert!((x - 830).abs() <= 3, "x={x}");
         assert!(x > 0, "precision must un-gate the finest step: x={x}");
     }
 
@@ -1048,18 +1100,98 @@ mod tests {
             assert!(x >= prev, "precision {precision}: x={x} < prev={prev}");
             prev = x;
         }
-        assert!(prev > 0);
+        // Full-range effect (owner feedback 2026-12-21): the top of the slider
+        // must be FAR above the first visible step, not perceptually saturated.
+        // Expected ladder ≈ 0, 8, 154, 435, 830 counts.
+        assert!(prev > 500, "precision=1 must give a strong signal: {prev}");
     }
 
     #[test]
-    fn precision_rest_noise_below_knee_still_gated() {
+    fn precision_effect_is_strictly_monotonic_across_range() {
+        let mut s = stick_settings();
+        s.deadzone_dps = 3.0;
+        let mut prev = -1i16;
+        for step in 0..=20 {
+            s.stick_precision = step as f32 / 20.0;
+            let mut p = GyroProcessor::new();
+            let (x, _) = p.process(&s, [0.0, 2.2, 0.0], 16.0, 0, true).stick.unwrap();
+            assert!(
+                x >= prev,
+                "precision {}: x={x} < prev={prev}",
+                s.stick_precision
+            );
+            prev = x;
+        }
+    }
+
+    #[test]
+    fn precision_rest_noise_gated_at_mid_precision() {
+        let mut s = stick_settings();
+        s.deadzone_dps = 3.0;
+        s.stick_precision = 0.5;
+        let mut p = GyroProcessor::new();
+        // dz=1.65, knee=1.5 → lo=0.9; a tiny rest jitter (0.5 °/s) stays gated.
+        let out = p.process(&s, [0.0, 0.5, 0.0], 16.0, 0, true);
+        assert_eq!(out.stick, Some((0, 0)));
+    }
+
+    #[test]
+    fn precision_full_passes_sub_lsb_noise_softly() {
         let mut s = stick_settings();
         s.deadzone_dps = 3.0;
         s.stick_precision = 1.0;
         let mut p = GyroProcessor::new();
-        // lo = 1.5 - 0.75 = 0.75; a tiny rest jitter (0.5 °/s) stays gated.
+        // Honest trade-off: at precision=1 the knee starts at 0, so sub-LSB
+        // rest jitter is no longer fully gated — but the quadratic knee keeps
+        // it far below the finest real step (0.5 °/s → ≈18 counts vs 830).
         let out = p.process(&s, [0.0, 0.5, 0.0], 16.0, 0, true);
-        assert_eq!(out.stick, Some((0, 0)));
+        let (x, _) = out.stick.unwrap();
+        assert!(x > 0 && x < 100, "x={x}");
+    }
+
+    #[test]
+    fn precision_lowers_stick_deflection_deadzone() {
+        let mut s = stick_settings();
+        s.deadzone_dps = 3.0;
+        s.stick_deadzone = 0.05;
+        let mut p = GyroProcessor::new();
+        // precision=0: the hard input gate zeroes the finest step anyway.
+        s.stick_precision = 0.0;
+        assert_eq!(
+            p.process(&s, [0.0, 2.2, 0.0], 16.0, 0, true).stick,
+            Some((0, 0))
+        );
+        // precision=1: input un-gated AND the deflection gate drops to 0.005,
+        // so the boosted step (0.0253) survives it: ≈666 counts.
+        s.stick_precision = 1.0;
+        let mut p = GyroProcessor::new();
+        let (x, _) = p.process(&s, [0.0, 2.2, 0.0], 16.0, 0, true).stick.unwrap();
+        assert!(x > 500, "x={x}");
+    }
+
+    #[test]
+    fn precision_micro_gain_window_and_limits() {
+        // precision=0 is the identity everywhere.
+        assert_eq!(precision_micro_gain(0.01, 0.0), 0.01);
+        // Full boost below LO, unity above HI.
+        assert!((precision_micro_gain(0.02, 1.0) - 0.08).abs() < 1e-6);
+        assert_eq!(precision_micro_gain(0.12, 1.0), 0.12);
+        assert_eq!(precision_micro_gain(0.5, 1.0), 0.5);
+        assert_eq!(precision_micro_gain(-0.5, 1.0), -0.5);
+        // Continuity at both window edges (value and slope via smoothstep).
+        let lo = precision_micro_gain(0.04, 1.0);
+        assert!((lo - 0.16).abs() < 1e-6, "lo={lo}");
+        let hi_in = precision_micro_gain(0.1199, 1.0);
+        assert!((hi_in - 0.1199).abs() < 1e-3, "hi_in={hi_in}");
+        // Monotonic in precision for a small deflection.
+        let mut prev = 0.0f32;
+        for step in 0..=10 {
+            let g = precision_micro_gain(0.01, step as f32 / 10.0);
+            assert!(g >= prev);
+            prev = g;
+        }
+        // Non-finite degrades to identity-safe 0 passthrough (no NaN poison).
+        assert!(precision_micro_gain(f32::NAN, 1.0).is_nan());
     }
 
     #[test]

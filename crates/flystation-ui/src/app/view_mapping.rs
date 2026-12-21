@@ -351,6 +351,7 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
             state.zones_open,
             state.number_edit.as_ref(),
             kind,
+            &state.rumble_lib,
         )
         .map(Message::Analog),
         MappingPanel::Gyro => {

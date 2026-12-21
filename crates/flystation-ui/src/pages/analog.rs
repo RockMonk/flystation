@@ -228,6 +228,8 @@ pub enum ZoneMappingKind {
     Combo,
     Shift,
     Radial,
+    /// Rumble pattern on zone entry/exit (owner request 2026-12-21).
+    Rumble,
     GyroToggle,
     GyroOn,
     GyroOff,
@@ -245,6 +247,7 @@ impl ZoneMappingKind {
             Self::Combo => "Макрос",
             Self::Shift => "Shift",
             Self::Radial => "Radial",
+            Self::Rumble => "Вибрация",
             Self::GyroToggle => "Гиро вкл/выкл",
             Self::GyroOn => "Гиро вкл",
             Self::GyroOff => "Гиро выкл",
@@ -262,6 +265,7 @@ impl ZoneMappingKind {
             Self::Combo => "combo:",
             Self::Shift => "shift:",
             Self::Radial => "radial:",
+            Self::Rumble => "rumble:",
             Self::GyroToggle | Self::GyroOn | Self::GyroOff => "",
         }
     }
@@ -277,7 +281,7 @@ impl ZoneMappingKind {
 
     /// All kinds for the zone picker (same order as the button inspector:
     /// simple targets first, then composite modes).
-    pub const ALL: [ZoneMappingKind; 12] = [
+    pub const ALL: [ZoneMappingKind; 13] = [
         ZoneMappingKind::Key,
         ZoneMappingKind::Button,
         ZoneMappingKind::Mouse,
@@ -287,6 +291,7 @@ impl ZoneMappingKind {
         ZoneMappingKind::Shift,
         ZoneMappingKind::Combo,
         ZoneMappingKind::Radial,
+        ZoneMappingKind::Rumble,
         ZoneMappingKind::GyroToggle,
         ZoneMappingKind::GyroOn,
         ZoneMappingKind::GyroOff,
@@ -383,6 +388,10 @@ pub fn parse_zone_mapping_full(m: &str) -> ParsedZoneMapping<'_> {
             kind: ZoneMappingKind::Radial,
             name,
         },
+        Some(ZoneAction::Rumble(name)) => ParsedZoneMapping::Named {
+            kind: ZoneMappingKind::Rumble,
+            name,
+        },
         Some(ZoneAction::GyroToggle) => ParsedZoneMapping::Gyro(ZoneMappingKind::GyroToggle),
         Some(ZoneAction::GyroOn) => ParsedZoneMapping::Gyro(ZoneMappingKind::GyroOn),
         Some(ZoneAction::GyroOff) => ParsedZoneMapping::Gyro(ZoneMappingKind::GyroOff),
@@ -417,7 +426,8 @@ pub fn build_zone_mapping(kind: ZoneMappingKind, code: &str) -> String {
         | ZoneMappingKind::Mouse
         | ZoneMappingKind::Combo
         | ZoneMappingKind::Shift
-        | ZoneMappingKind::Radial => format!("{}{code}", kind.prefix()),
+        | ZoneMappingKind::Radial
+        | ZoneMappingKind::Rumble => format!("{}{code}", kind.prefix()),
         ZoneMappingKind::Turbo => build_turbo_mapping(10, ZoneMappingKind::Key, code),
         ZoneMappingKind::Toggle => build_toggle_mapping(ZoneMappingKind::Key, code),
         ZoneMappingKind::Chord => {
@@ -705,8 +715,9 @@ fn zone_chord_target_row<'a>(
 }
 
 /// One zone mapping: action kind (all button modes) + its target and
-/// parameters + delete. Named actions (macro/layer/Radial) select
+/// parameters + delete. Named actions (macro/layer/Radial/rumble) select
 /// existing profile entities via lists.
+#[allow(clippy::too_many_arguments)] // all zone row parameters in one helper
 fn zone_mapping_row<'a>(
     zone_idx: usize,
     map_idx: usize,
@@ -715,6 +726,7 @@ fn zone_mapping_row<'a>(
     device_kind: &str,
     control: AnalogControl,
     number_edit: Option<&'a NumberEdit>,
+    rumble_lib: &'a [input_engine::rumble::RumblePattern],
 ) -> Element<'a, AnalogMessage> {
     let parsed = parse_zone_mapping_full(mapping);
     let kind = parsed.kind();
@@ -826,6 +838,18 @@ fn zone_mapping_row<'a>(
                         name,
                     ),
                 ),
+                ZoneMappingKind::Rumble => {
+                    // Library patterns + profile-local ones (like the button
+                    // inspector's rumble overlay, which lists the library).
+                    let mut names: Vec<String> =
+                        rumble_lib.iter().map(|p| p.name.clone()).collect();
+                    for p in &profile.rumble_patterns {
+                        if !names.contains(&p.name) {
+                            names.push(p.name.clone());
+                        }
+                    }
+                    ("Паттерн", options_with_current(names, name))
+                }
                 _ => (
                     "Radial-меню",
                     options_with_current(
@@ -880,6 +904,7 @@ pub fn control_editor<'a>(
     zones_open: bool,
     number_edit: Option<&'a NumberEdit>,
     device_kind: &str,
+    rumble_lib: &'a [input_engine::rumble::RumblePattern],
 ) -> Element<'a, AnalogMessage> {
     let mut col = column![text(control.label()).size(16)].spacing(10);
 
@@ -1300,7 +1325,7 @@ pub fn control_editor<'a>(
                 zones_col = zones_col.push(dir_row);
             }
             zones_col = zones_col.push(
-                text("Режимы как у кнопок: клавиша/кнопка/мышь и Комбо держатся, пока вход в зоне; Turbo повторяет цель с частотой; Toggle защёлкивает цель по входу в зону; Макрос и действия gyro срабатывают по входу; Shift активен в зоне; Radial открывается в зоне, сектор выбирается правым стиком и срабатывает при выходе из зоны.")
+                text("Режимы как у кнопок: клавиша/кнопка/мышь и Комбо держатся, пока вход в зоне; Turbo повторяет цель с частотой; Toggle защёлкивает цель по входу в зону; Макрос и действия gyro срабатывают по входу; Shift активен в зоне; Radial открывается в зоне, сектор выбирается правым стиком и срабатывает при выходе из зоны; Вибрация играет паттерн по входу в зону и останавливается при выходе (удобно для аналоговых триггеров без цифрового фронта).")
                     .size(12)
                     .style(theme::muted_style),
             );
@@ -1314,6 +1339,7 @@ pub fn control_editor<'a>(
                     device_kind,
                     control,
                     number_edit,
+                    rumble_lib,
                 ));
             }
             let mut add_mapping = button(text("Добавить маппинг").size(12))
@@ -1717,6 +1743,7 @@ mod tests {
             ("combo:reload", ZoneMappingKind::Combo, "reload"),
             ("shift:aim", ZoneMappingKind::Shift, "aim"),
             ("radial:menu1", ZoneMappingKind::Radial, "menu1"),
+            ("rumble:recoil", ZoneMappingKind::Rumble, "recoil"),
         ] {
             match parse_zone_mapping_full(m) {
                 ParsedZoneMapping::Named { kind: k, name: n } => {
