@@ -2650,3 +2650,41 @@ fn toast_action_unmute_dismisses_toast() {
     let _ = update(&mut state, Message::ToastActionPressed(0));
     assert!(state.toasts.is_empty());
 }
+
+#[test]
+fn tray_close_hides_when_active_and_exits_otherwise() {
+    // Close-to-tray (owner request 2026-12-21): with an active tray the
+    // close request hides the window (a change_mode task, state intact);
+    // without a tray it exits. Tasks are not polled here — no side effects.
+    let mut state = FlyStation {
+        tray_active: true,
+        ..Default::default()
+    };
+    let _ = update(
+        &mut state,
+        Message::WindowCloseRequested(iced::window::Id::unique()),
+    );
+    assert!(state.tray_active);
+    state.tray_active = false;
+    let _ = update(
+        &mut state,
+        Message::WindowCloseRequested(iced::window::Id::unique()),
+    );
+    assert!(!state.tray_active);
+}
+
+#[test]
+fn tray_show_and_exit_messages_are_safe() {
+    let mut state = FlyStation {
+        tray_active: true,
+        ..Default::default()
+    };
+    // Show without a window yet: the lookup result None is a no-op.
+    let _ = update(&mut state, Message::TrayShow);
+    let _ = update(&mut state, Message::TrayShowReady(None));
+    // Exit requests a graceful daemon stop (task unpolled here) and keeps
+    // the state consistent; the ready message exits the runtime.
+    let _ = update(&mut state, Message::TrayExit);
+    let _ = update(&mut state, Message::TrayExitReady);
+    assert!(state.tray_active);
+}

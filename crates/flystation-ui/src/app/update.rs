@@ -835,6 +835,11 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         Message::Rumble(msg) => update_rumble(state, msg),
         Message::RumblePatterns(msg) => update_rumble_patterns(state, msg),
         Message::Settings(msg) => update_settings(state, msg),
+        m @ (Message::TrayShow
+        | Message::TrayShowReady(_)
+        | Message::TrayExit
+        | Message::TrayExitReady
+        | Message::WindowCloseRequested(_)) => update_tray(state, m),
         Message::AppSettingsLoaded(settings) => {
             state.app_settings = settings;
             state.app_settings_loaded = true;

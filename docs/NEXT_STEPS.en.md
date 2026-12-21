@@ -18,7 +18,7 @@
   zip + Setup.exe), marked Latest, RU/EN notes + SHA256 + a "Device & protocol
   support" section.
 
-### Functionality (all test-covered, 566 automated tests)
+### Functionality (all test-covered, 571 automated tests)
 - Profile logic (phase 1): file-stem identity, auto-select/create/switch per
   device, separate Sticks/Triggers tabs, profile retarget to the connected device.
 - Independent **Save / Apply / Discard** in the left block.
@@ -38,6 +38,11 @@
   no digital RT/LT edge.
 - Output-mode truth: applied `output_device` in status, native-semantics
   banners, apply toast, CLI gyro-stick flags.
+- New (2026-12-21): **system tray icon** — right-click "Show FlyStation" /
+  "Exit" (graceful daemon stop), close-to-tray, graceful fallback without an
+  SNI shell; ksni (pure-Rust D-Bus) on Linux, native tray on Windows (§2.2).
+- New (2026-12-21): **V4P gyro signs (V1 DInput) fixed** to the V2/Switch Pro
+  convention; manual inversions in old profiles must be removed (§2.3).
 
 ### Owner live checks 2026-12-21 (summary)
 | What | Result |
@@ -48,7 +53,7 @@
 | Gyro on Vader 2 | ✅ works correctly |
 | Overall rumble level V2 | ✅ adjustable, works |
 | LED streamlined V2 | ✅ works; the speed range was shifted slower (0 → period 28 ≈ 4× slower than before, 100 → 5 instead of 0) — **needs a repeat live check** |
-| V4P gyro axes (V1 DInput) | ⚠️ X/Y inverted (Z not checked); workaround: `invert_x`/`invert_y`; default-sign fix planned (§2.3) |
+| V4P gyro axes (V1 DInput) | ✅ default signs fixed (V2/Switch Pro convention: pitch down+, yaw right+, roll right+); **needs a live re-check and removal of manual `invert_x`/`invert_y` from profiles** (§2.3) |
 | Windows regression | ⏳ owner will do it later |
 | Apex 4 / Vader 3 Pro / Sony | ⛔ owner has no devices — stay experimental |
 
@@ -73,34 +78,41 @@ Research plan (needs the owner with hardware):
 5. If it is not in the config — look for a command (capture the official app's
    traffic); otherwise document honestly "not supported".
 
-### 2.2. Tray icon — plan (awaits owner confirmation)
-**Owner question: a tray icon with right-click → Exit?** Yes, feasible.
-iced 0.13 has no built-in tray; plan:
-- The `tray-icon` crate (+ `muda` menus): Windows — native Shell_NotifyIcon;
-  Linux — libappindicator3/ayatana (loaded from the host; graceful fallback
-  when absent: no tray, the app works as today).
-- A dedicated thread with its own message loop (Win32) / gtk iterations
-  (Linux), channels to the iced app.
-- Right-click menu: "Show FlyStation", "Exit" (graceful daemon stop like
-  `flystation-cli stop`, then exit).
-- Close-to-tray: the window close button hides the window (iced
-  `window::close_requests` + `Mode::Hidden`); exit only via the tray menu
-  (behavior to agree with the owner: always hide, or ask).
+### 2.2. Tray icon — implemented (2026-12-21, awaits a live check)
+A tray icon with right-click → Exit is implemented:
+- The `tray-icon` 0.28 crate with the **ksni** feature on Linux — a pure-Rust
+  StatusNotifierItem over D-Bus, no GTK/libappindicator (no host libraries or
+  CI apt packages needed). Windows — native Shell_NotifyIcon.
+- The icon is embedded in the binary (`packaging/flystation-128.png` via `image`).
+- A dedicated tray thread: Win32 message loop (Windows) / keeping the ksni
+  service alive (Linux); communication with the iced app via the global
+  muda/tray-icon receivers, polled by a subscription at 10 Hz.
+- Right-click menu: "Show FlyStation", "Exit". Exit performs a graceful daemon
+  stop (`service::stop()`, like the Settings "Stop" button), then the UI exits;
+  even if the daemon is absent or fails to stop, the UI does not hang. A left
+  click on the icon also shows the window.
+- Close-to-tray: the window close button hides the window (`Mode::Hidden`);
+  exit only via the tray menu. If the tray cannot be created (no SNI shell,
+  headless) — graceful fallback: the close button exits as before. Mock/smoke
+  never creates a tray.
 - Linux/Wayland caveats: needs an SNI-capable shell (KDE Plasma, waybar, etc.;
-  GNOME needs the AppIndicator extension). In the AppImage the tray library
-  comes from the host (like the X11/Wayland client libraries).
-- Tests: menu/state logic unit-tested; live checklists Linux (X11 + Wayland
-  KDE/GNOME) and Windows — owner.
+  GNOME needs the AppIndicator extension). The AppImage needs no extra
+  libraries.
+- Tests: menu mapping, icon decoding, the mock gate, close/show/exit messages
+  are unit-tested. Live checklists Linux (X11 + Wayland KDE/GNOME) and
+  Windows — owner.
 
-### 2.3. Vader 4 Pro gyro axis signs (V1 DInput) — proposed fix
-Owner report: X/Y inverted (Z not checked). Root cause in code:
-`V1Model::gyro_scale()` uses SDL-inverted signs for V4P, while the Vader 2
+### 2.3. Vader 4 Pro gyro axis signs (V1 DInput) — fixed (2026-12-21)
+Owner report: X/Y inverted (Z not checked). Root cause was in code:
+`V1Model::gyro_scale()` used SDL-inverted signs for V4P, while the Vader 2
 (packed) and Switch Pro paths have hardware-confirmed signs giving
-"yaw>0 → right, pitch>0 → down". Proposal: switch the V4P V1 signs to the
-confirmed convention (+ parsing tests). **Important:** profiles where the
-owner already compensated with `invert_x`/`invert_y` must have those cleared
-after the fix (otherwise double inversion). Owner decision needed: fix the
-default signs (recommended) and readiness to remove the manual inversions.
+"yaw>0 → right, pitch>0 → down". Fixed: V4P (and the Unknown V1 model) now use
+positive signs of the same convention (pitch down+, yaw right+, roll right+ —
+roll aligned with Switch Pro, not live-verified on V1). Vader 3 Pro keeps the
+SDL minuses until hardware verification; Apex 4 / Vader 2 untouched. Parsing
+tests added. **Owner action:** remove the manual `invert_x`/`invert_y` from
+the V4P profiles (queens-domain/advanced/Desktop/Elden-Ring/fps) — otherwise
+double inversion; then live re-check all axes.
 
 ### 2.4. Live check of the new LED streamlined range (Vader 2)
 The period range moved from the effective 7..0 to 28..5 (entirely inside the
@@ -150,8 +162,9 @@ the old 100. If needed, tune the constants (one function + tests).
 
 1. Owner live check of the new V2 LED range (§2.4) and the Windows regression
    (later, when ready).
-2. Owner decision on the V4P gyro signs (§2.3) → fix + clearing manual inversions.
-3. Tray confirmation (§2.2) → implementation.
+2. V4P gyro signs fixed (§2.3) → owner removes manual inversions from profiles
+   and live re-checks the axes.
+3. Tray implemented (§2.2) → owner live checklist (X11/Wayland, Windows).
 4. Sleep-timer research (§2.1) — config diff with the official app.
 5. In parallel: pattern export/import, V1 LED CLI, V1 motor limits.
 6. Then Windows: Raw Input, code signing, Sony sessions.

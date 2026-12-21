@@ -189,6 +189,10 @@ pub struct FlyStation {
     service_installed: bool,
     service_busy: bool,
     app_log_open: bool,
+    /// System tray (owner request 2026-12-21): true when the tray icon was
+    /// created — the window close button then hides to the tray instead of
+    /// exiting; exit is only via the tray menu. Set once at boot (main.rs).
+    pub(crate) tray_active: bool,
     // --- Polling (audit stage 4): in-flight guard + response seq ---
     // Tick/LiveTick no longer spawn parallel tasks of the same type:
     // while a request is in flight, new ones do not start; a response with an old seq
@@ -316,6 +320,7 @@ impl Default for FlyStation {
             service_installed: false,
             service_busy: false,
             app_log_open: false,
+            tray_active: false,
             snapshot_seq: 0,
             snapshot_in_flight: false,
             live_seq: 0,
@@ -468,6 +473,17 @@ pub enum Message {
     ActivateSection(NavSection),
     /// Result of setting the host polling rate.
     PollingRateDone(Result<(), String>),
+    // --- System tray (owner request 2026-12-21) ---
+    /// Tray: show/restore the main window (menu or left click).
+    TrayShow,
+    /// Window lookup result for TrayShow.
+    TrayShowReady(Option<iced::window::Id>),
+    /// Tray menu «Выход»: graceful daemon stop, then UI exit.
+    TrayExit,
+    /// Daemon stop finished (or failed) — exit the UI.
+    TrayExitReady,
+    /// Window close request: hide to the tray when active, else exit.
+    WindowCloseRequested(iced::window::Id),
 }
 
 /// Command palette action (Ctrl+K): search across shell actions.
@@ -514,6 +530,7 @@ mod update_radial;
 mod update_rumble;
 mod update_rumble_patterns;
 mod update_settings;
+mod update_tray;
 mod view_chrome;
 mod view_mapping;
 mod view_nav;
@@ -534,6 +551,7 @@ pub(crate) use update_radial::*;
 pub(crate) use update_rumble::*;
 pub(crate) use update_rumble_patterns::*;
 pub(crate) use update_settings::*;
+pub(crate) use update_tray::*;
 pub(crate) use view_chrome::*;
 pub(crate) use view_mapping::*;
 pub(crate) use view_nav::*;

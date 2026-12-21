@@ -80,7 +80,7 @@ talk to the daemon over a Unix-socket JSON IPC.
 
 | Device / mode | What was tested |
 |---|---|
-| **Flydigi Vader 4 Pro** (2.4G dongle, DInput, V1 protocol `04b4:2412`) | All buttons incl. M1–M4/C/Z, sticks, triggers, gyro, D-pad; remapping, profiles, Shift layers, combos, zones, radial menu, gyro→mouse; gyro→stick incl. small-movement precision (live-checked 2026-12-21); rumble patterns live; active-pad switcher with a second pad (Vader 2); LED & stick-curve writes, config backup/restore; macro recording. Known quirk: gyro X/Y signs in V1 DInput reported inverted (workaround: `invert_x`/`invert_y`; default-sign fix planned) |
+| **Flydigi Vader 4 Pro** (2.4G dongle, DInput, V1 protocol `04b4:2412`) | All buttons incl. M1–M4/C/Z, sticks, triggers, gyro, D-pad; remapping, profiles, Shift layers, combos, zones, radial menu, gyro→mouse; gyro→stick incl. small-movement precision (live-checked 2026-12-21); rumble patterns live; active-pad switcher with a second pad (Vader 2); LED & stick-curve writes, config backup/restore; macro recording. Gyro axis signs in V1 DInput fixed to the V2/Switch Pro convention (2026-12-21; live re-check pending — remove manual `invert_x`/`invert_y` from old profiles) |
 | **Vader 4 Pro in XInput mode** (dongle `045e:028e`, evdev/xpad) | Connection, buttons/sticks, Xbox layout, profile separation, rumble |
 | **Vader 4 Pro in Switch Pro mode over Bluetooth** (`057e:2009`) | Buttons, D-pad, sticks, HD rumble, IMU gyro→mouse (axis mapping confirmed), no double input |
 | **Flydigi Vader 2 / Vader 2 Pro** (`04b4:2412`, DeviceType 20/21/22/23) | Model detection via `0xEC` info response, packed 12-bit gyro parsing (gyro live-verified 2026-12-21), **LED writes** (steady colors + off; streamlined live-verified 2026-12-21, speed range remapped slower); full config writes enabled (the write path is hardware-verified by the LED patch); **rumble** — strength + duration adjustable and sustained, overall level adjustable (hardware-verified 2026-12-15/21: V1 motors auto-stop, so the daemon refreshes the `0x0F` command every 50 ms while active); rumble patterns live; active-pad switcher with a second pad (V4P) |
@@ -98,7 +98,7 @@ talk to the daemon over a Unix-socket JSON IPC.
 
 ### ❌ Not implemented yet
 
-- Per-app auto-profiles; tray icon (planned — see `docs/NEXT_STEPS.md`).
+- Per-app auto-profiles; system tray icon with right-click Exit and close-to-tray (live check pending — see `docs/NEXT_STEPS.md`).
 - Windows: Sony *input* sessions are Linux-only; on Windows the Flydigi V1 family,
   XInput pads and Switch Pro controllers are read. Config/LED writes on Windows stay
   disabled until verified. An XInput pad cannot be hidden by HidHide (double input in
