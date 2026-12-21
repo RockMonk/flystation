@@ -2652,10 +2652,11 @@ fn toast_action_unmute_dismisses_toast() {
 }
 
 #[test]
-fn tray_close_hides_when_active_and_exits_otherwise() {
-    // Close-to-tray (owner request 2026-12-21): with an active tray the
-    // close request hides the window (a change_mode task, state intact);
-    // without a tray it exits. Tasks are not polled here — no side effects.
+fn tray_close_closes_window_when_active_and_exits_otherwise() {
+    // Close-to-tray (owner request 2026-12-21, fix 2026-12-22): with an active
+    // tray the close request closes the window (a window::close task; the
+    // daemon-mode app keeps running, state intact); without a tray it exits.
+    // Tasks are not polled here — no side effects.
     let mut state = FlyStation {
         tray_active: true,
         ..Default::default()
@@ -2679,12 +2680,28 @@ fn tray_show_and_exit_messages_are_safe() {
         tray_active: true,
         ..Default::default()
     };
-    // Show without a window yet: the lookup result None is a no-op.
+    // Show with a window open: restore/focus tasks. Show with no window
+    // (closed to tray): a window::open task with the boot settings. Exit
+    // requests a graceful daemon stop; the ready message exits the runtime.
+    // Tasks are not polled here — no side effects, state stays consistent.
     let _ = update(&mut state, Message::TrayShow);
     let _ = update(&mut state, Message::TrayShowReady(None));
-    // Exit requests a graceful daemon stop (task unpolled here) and keeps
-    // the state consistent; the ready message exits the runtime.
+    let _ = update(
+        &mut state,
+        Message::TrayShowReady(Some(iced::window::Id::unique())),
+    );
     let _ = update(&mut state, Message::TrayExit);
     let _ = update(&mut state, Message::TrayExitReady);
     assert!(state.tray_active);
+}
+
+#[test]
+fn main_window_settings_handle_close_in_app() {
+    // The boot window and the tray-recreated window share these settings;
+    // exit_on_close_request must stay false so Message::WindowCloseRequested
+    // decides (close to tray / exit), not the iced runtime.
+    let settings = main_window_settings();
+    assert!(!settings.exit_on_close_request);
+    assert_eq!(settings.size, iced::Size::new(1440.0, 900.0));
+    assert_eq!(settings.min_size, Some(iced::Size::new(1024.0, 720.0)));
 }

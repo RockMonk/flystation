@@ -121,27 +121,35 @@ fn main() -> iced::Result {
     // headless (init is gated inside). Failure = graceful fallback: the app
     // works exactly as before, the close button exits.
     let tray_active = tray::init();
-    // Window per the redesign mockup: starts at 1440×900, minimum 1024×720.
+    // Daemon mode (owner fix 2026-12-22): the app must survive closing the
+    // last window — close-to-tray really closes the window and «Показать
+    // FlyStation» opens a fresh one. Mode::Hidden is not an option: winit's
+    // set_visible is a no-op on Wayland, so the close button did nothing.
+    // iced::daemon keeps running with zero windows; the main window is opened
+    // by the boot task with the shared settings (app::main_window_settings).
     // Inter/JetBrains Mono fonts are embedded in the binary (assets/fonts, OFL).
-    iced::application("FlyStation", app::update, app::view)
+    iced::daemon("FlyStation", app::update, daemon_view)
         .subscription(app::subscription)
-        .theme(app::theme)
+        .theme(|state, _window| app::theme(state))
         .default_font(theme::UI_FONT)
         .font(include_bytes!("../assets/fonts/Inter.ttf").as_slice())
         .font(include_bytes!("../assets/fonts/JetBrainsMono.ttf").as_slice())
-        .window(iced::window::Settings {
-            size: iced::Size::new(1440.0, 900.0),
-            min_size: Some(iced::Size::new(1024.0, 720.0)),
-            // Close requests are handled by the app: hide to the tray when
-            // it is active, exit otherwise (Message::WindowCloseRequested).
-            exit_on_close_request: false,
-            ..iced::window::Settings::default()
-        })
         .run_with(move || {
             let mut state = app::FlyStation::default();
             state.tray_active = tray_active;
-            (state, iced::Task::none())
+            let (_id, open) = iced::window::open(app::main_window_settings());
+            (state, open.discard())
         })
+}
+
+/// Daemon view adapter: `iced::daemon` passes the window Id; FlyStation
+/// renders the same UI in any window. A named fn (not a closure) so the
+/// view lifetime generalizes over `for<'a>` as the daemon View trait needs.
+fn daemon_view(
+    state: &app::FlyStation,
+    _window: iced::window::Id,
+) -> iced::Element<'_, app::Message> {
+    app::view(state)
 }
 
 /// Default iced present mode. `vsync` maps to wgpu AutoVsync, which picks a

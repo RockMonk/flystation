@@ -482,7 +482,7 @@ pub enum Message {
     TrayExit,
     /// Daemon stop finished (or failed) — exit the UI.
     TrayExitReady,
-    /// Window close request: hide to the tray when active, else exit.
+    /// Window close request: close to tray when active, else exit.
     WindowCloseRequested(iced::window::Id),
 }
 
@@ -512,6 +512,21 @@ pub enum PaletteAction {
 
 pub fn theme(state: &FlyStation) -> iced::Theme {
     theme::app_theme(state.app_settings.dark_theme)
+}
+
+/// Main window settings (redesign mockup): 1440×900, minimum 1024×720.
+/// Shared by the boot task (main.rs) and the tray «Показать FlyStation»
+/// (update_tray): close-to-tray really closes the window (winit cannot hide
+/// windows on Wayland), and Show recreates it with identical parameters.
+/// `exit_on_close_request: false` — the close button is handled by the app
+/// (Message::WindowCloseRequested): close to tray, or exit without a tray.
+pub fn main_window_settings() -> iced::window::Settings {
+    iced::window::Settings {
+        size: iced::Size::new(1440.0, 900.0),
+        min_size: Some(iced::Size::new(1024.0, 720.0)),
+        exit_on_close_request: false,
+        ..iced::window::Settings::default()
+    }
 }
 
 // Splitting the monolith (audit 2026-12-13, stage C): section handlers,
