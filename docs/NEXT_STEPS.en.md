@@ -91,10 +91,14 @@ A tray icon with right-click → Exit is implemented:
   stop (`service::stop()`, like the Settings "Stop" button), then the UI exits;
   even if the daemon is absent or fails to stop, the UI does not hang. A left
   click on the icon also shows the window.
-- Close-to-tray: the window close button hides the window (`Mode::Hidden`);
-  exit only via the tray menu. If the tray cannot be created (no SNI shell,
-  headless) — graceful fallback: the close button exits as before. Mock/smoke
-  never creates a tray.
+- Close-to-tray (fix 2026-12-22): the window close button **closes the
+  window**; the app keeps running in the tray — the UI now runs as an iced
+  daemon (survives zero windows); "Show FlyStation" opens a fresh window with
+  the same settings. Hiding via `Mode::Hidden` is impossible on Wayland
+  (winit's `set_visible` is a no-op — the close button silently did nothing),
+  so the window is really closed and recreated. If the tray cannot be created
+  (no SNI shell, headless) — graceful fallback: the close button exits as
+  before. Mock/smoke never creates a tray.
 - Linux/Wayland caveats: needs an SNI-capable shell (KDE Plasma, waybar, etc.;
   GNOME needs the AppIndicator extension). The AppImage needs no extra
   libraries.

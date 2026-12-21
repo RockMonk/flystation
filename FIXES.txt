@@ -3304,3 +3304,28 @@ SHA256: AppImage bb09eacb2b93f5e05a2c1edc7a7d35cf4d2a559dc76ae78be2fe27208c77aa1
   2 app — close/show/exit), clippy -D warnings оба таргета (linux-gnu,
   x86_64-pc-windows-msvc), fmt, GUI smoke (mock) OK. Живой чеклист трея
   (X11/Wayland KDE/GNOME, Windows) и перепроверка осей V4P — за владельцем.
+
+2026-12-22 — Close-to-tray на Wayland: крестик закрывает окно, трей остаётся
+Файлы: crates/flystation-ui/src/main.rs, crates/flystation-ui/src/app.rs,
+  crates/flystation-ui/src/app/update_tray.rs, crates/flystation-ui/src/app/tests.rs,
+  crates/flystation-ui/src/tray.rs, docs/NEXT_STEPS.md, docs/NEXT_STEPS.en.md.
+Проблема (живой чек владельца): крестик окна ничего не делал — окно не
+  закрывалось; выход был только через трей → «Выход». Причина: winit на
+  Wayland не умеет прятать окна — set_visible() no-op («Not possible on
+  Wayland»), поэтому iced Mode::Hidden молча не работал.
+Изменение: UI переведён с iced::application на iced::daemon — daemon-режим
+  переживает закрытие последнего окна (в application-режиме iced завершает
+  процесс при Destroyed последнего окна). Главное окно открывается boot-задачей
+  window::open с общими настройками app::main_window_settings() (1440×900,
+  min 1024×720, exit_on_close_request=false). Крестик (WindowCloseRequested):
+  при активном трее — window::close(id) (окно реально закрывается, демон-режим
+  продолжает работу: подписки/таймеры/IPC живы); без трея — iced::exit() как
+  раньше. «Показать FlyStation» / ЛКМ по трею: get_latest() → если окно есть —
+  Windowed+gain_focus; если нет — window::open(main_window_settings()) (то же
+  окно заново). Состояние приложения (FlyStation) живёт вне окна и не теряется.
+  view-адаптер daemon_view — именованная fn (closure не генерализуется под
+  for<'a> View-trait daemon-а).
+Проверка: 572 теста (+1: main_window_settings — exit_on_close_request=false и
+  размеры; tray-тесты обновлены под close/open), clippy -D warnings оба таргета
+  (linux-gnu, x86_64-pc-windows-msvc), fmt, GUI smoke (mock) OK. Живой чек
+  владельца: крестик закрывает окно, трей остаётся, «Показать» возвращает окно.

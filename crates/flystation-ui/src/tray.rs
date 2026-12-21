@@ -1,6 +1,8 @@
 //! System tray icon (owner request 2026-12-21): right-click menu
-//! «Показать FlyStation» / «Выход»; the window close button hides to the
-//! tray while the tray is active (exit only via the menu).
+//! «Показать FlyStation» / «Выход»; the window close button closes the window
+//! while the tray stays alive (exit only via the menu). The app runs as an
+//! iced daemon so it survives zero windows; Show recreates the window
+//! (hiding is impossible on Wayland — winit's set_visible is a no-op there).
 //!
 //! Backend: `tray-icon` with the **ksni** feature on Linux — a pure-Rust
 //! StatusNotifierItem over D-Bus (no GTK/libappindicator host libraries;
