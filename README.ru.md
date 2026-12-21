@@ -9,7 +9,7 @@
 
 **[English version](./README.md)**
 
-> ## ⚠️ Ранняя альфа — v0.2.0-alpha
+> ## ⚠️ Ранняя альфа — v0.3.0-alpha
 > Это **ранняя альфа-версия**. Ядро покрыто **400+ автоматическими тестами**
 > (unit, property-based, фаззинг, интеграционные на mock-IPC) и работает на реальном
 > железе, но на железе проверены только часть путей устройств (честная таблица
@@ -102,12 +102,12 @@
 
 ## Скачать и запустить (AppImage, ранняя альфа)
 
-`FlyStation-0.2.0-alpha-x86_64.AppImage` — в
+`FlyStation-0.3.0-alpha-x86_64.AppImage` — в
 [Releases](https://github.com/RockMonk/flystation/releases):
 
 ```bash
-chmod +x FlyStation-0.2.0-alpha-x86_64.AppImage
-./FlyStation-0.2.0-alpha-x86_64.AppImage
+chmod +x FlyStation-0.3.0-alpha-x86_64.AppImage
+./FlyStation-0.3.0-alpha-x86_64.AppImage
 ```
 
 AppImage содержит GUI, демон и CLI; GUI сам запускает демон. **Системная
