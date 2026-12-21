@@ -436,17 +436,30 @@ impl Profile {
         Ok(profile)
     }
 
-    /// Resolves `Layer.rumble` references to patterns from the global library:
-    /// missing definitions are injected into `rumble_patterns`, definitions built
-    /// into the profile override library ones by name. Called before `validate`
-    /// (the daemon on apply/save/slot load, the UI before validating
-    /// and serializing a draft). A reference found neither in the profile nor in
-    /// the library remains unresolved — `validate` will reject it.
+    /// Resolves `Layer.rumble` and zone `rumble:<name>` references to patterns
+    /// from the global library: missing definitions are injected into
+    /// `rumble_patterns`, definitions built into the profile override library
+    /// ones by name. Called before `validate` (the daemon on apply/save/slot
+    /// load, the UI before validating and serializing a draft). A reference
+    /// found neither in the profile nor in the library remains unresolved —
+    /// `validate` will reject it.
     pub fn resolve_rumble_library(&mut self, library: &[RumblePattern]) {
+        let zone_refs = [
+            &self.analog.left_stick.zones,
+            &self.analog.right_stick.zones,
+            &self.analog.left_trigger.zones,
+            &self.analog.right_trigger.zones,
+        ]
+        .into_iter()
+        .flat_map(|zones| zones.iter())
+        .flat_map(|z| z.mappings.iter())
+        .filter_map(|m| m.strip_prefix("rumble:"))
+        .map(|name| name.to_string());
         let needed: std::collections::BTreeSet<String> = self
             .layers
             .iter()
             .flat_map(|l| l.rumble.values().map(|b| b.pattern.clone()))
+            .chain(zone_refs)
             .filter(|name| !self.rumble_patterns.iter().any(|p| &p.name == name))
             .collect();
         for name in needed {
@@ -788,6 +801,14 @@ impl Profile {
                         {
                             return Err(format!(
                                 "зона {}: Radial на несуществующее меню: {menu}",
+                                zone.name
+                            ));
+                        }
+                        Some(ZoneAction::Rumble(pattern))
+                            if !self.rumble_patterns.iter().any(|p| p.name == pattern) =>
+                        {
+                            return Err(format!(
+                                "зона {}: вибро-паттерн не найден: {pattern}",
                                 zone.name
                             ));
                         }
@@ -1357,6 +1378,40 @@ mod tests {
         // Repeated resolution does not duplicate (the built-in one overrides).
         p.resolve_rumble_library(&lib);
         assert_eq!(p.rumble_patterns.len(), 1);
+    }
+
+    #[test]
+    fn zone_rumble_ref_resolves_and_validates() {
+        // Zone rumble (owner request 2026-12-21): a zone may reference a
+        // library pattern exactly like Layer.rumble does.
+        let toml = "name = \"t\"\ndevice = \"vader4pro\"\n[[layers]]\nname = \"base\"\n[[analog.left_trigger.zones]]\nname = \"rz\"\nmin = 0.5\nmax = 1.0\nmappings = [\"rumble:recoil\"]\n";
+        // Without resolution the load rejects the unknown pattern.
+        assert!(Profile::from_toml(toml).is_err());
+        let mut p = Profile::parse_toml(toml).unwrap();
+        assert!(p.rumble_patterns.is_empty());
+        let lib = vec![RumblePattern {
+            name: "recoil".into(),
+            steps: vec![crate::rumble::RumbleStep::Rumble {
+                left: 200,
+                right: 200,
+                left_trigger: 0,
+                right_trigger: 0,
+                duration_ms: 60,
+            }],
+            looped: true,
+            description: None,
+        }];
+        p.resolve_rumble_library(&lib);
+        assert_eq!(p.rumble_patterns.len(), 1);
+        p.validate().unwrap();
+        // Repeated resolution does not duplicate.
+        p.resolve_rumble_library(&lib);
+        assert_eq!(p.rumble_patterns.len(), 1);
+        // An unknown pattern is a validation error, not a silent no-op zone.
+        let bad = toml.replace("rumble:recoil", "rumble:missing");
+        let mut pb = Profile::parse_toml(&bad).unwrap();
+        pb.resolve_rumble_library(&lib);
+        assert!(pb.validate().is_err());
     }
 
     #[test]

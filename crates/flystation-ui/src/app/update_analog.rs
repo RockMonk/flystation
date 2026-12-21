@@ -254,6 +254,27 @@ pub(crate) fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<
                 );
                 return Task::none();
             }
+            // Zone rumble (owner request 2026-12-21): needs at least one
+            // pattern — profile-local or in the global library.
+            let has_patterns = state
+                .draft
+                .as_ref()
+                .map(|d| !d.current().rumble_patterns.is_empty())
+                .unwrap_or(false)
+                || !state.rumble_lib.is_empty();
+            if kind == analog::ZoneMappingKind::Rumble && !has_patterns {
+                push_toast(
+                    state,
+                    "нет вибро-паттернов — сначала создайте паттерн в разделе «Паттерны вибрации»"
+                        .into(),
+                );
+                return Task::none();
+            }
+            let lib_first_pattern = state
+                .rumble_lib
+                .first()
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
             let layer_name = layout_layer_name(state);
             let Some(draft) = &mut state.draft else {
                 return Task::none();
@@ -266,6 +287,11 @@ pub(crate) fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<
                     .first()
                     .map(|m| m.name.clone())
                     .unwrap_or_default();
+                let first_pattern = p
+                    .rumble_patterns
+                    .first()
+                    .map(|x| x.name.clone())
+                    .unwrap_or_else(|| lib_first_pattern.clone());
                 let shift_target = p
                     .layers
                     .iter()
@@ -335,6 +361,9 @@ pub(crate) fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<
                             }
                             analog::ZoneMappingKind::Radial => {
                                 analog::build_zone_mapping(kind, &first_menu)
+                            }
+                            analog::ZoneMappingKind::Rumble => {
+                                analog::build_zone_mapping(kind, &first_pattern)
                             }
                             analog::ZoneMappingKind::GyroToggle
                             | analog::ZoneMappingKind::GyroOn

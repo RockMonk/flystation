@@ -196,6 +196,10 @@ pub enum ZoneAction<'a> {
     Combo(&'a str),
     Shift(&'a str),
     Radial(&'a str),
+    /// Rumble pattern bound to the zone (owner request 2026-12-21): plays on
+    /// zone entry, stops on zone exit (a finite pattern may end earlier).
+    /// The pattern must exist in `Profile.rumble_patterns` (validated).
+    Rumble(&'a str),
     GyroToggle,
     GyroOn,
     GyroOff,
@@ -234,6 +238,9 @@ pub fn parse_zone_action(m: &str) -> Option<ZoneAction<'_>> {
     }
     if let Some(rest) = m.strip_prefix("radial:") {
         return Some(ZoneAction::Radial(rest));
+    }
+    if let Some(rest) = m.strip_prefix("rumble:") {
+        return Some(ZoneAction::Rumble(rest));
     }
     parse_zone_target(m).map(ZoneAction::Hold)
 }
@@ -331,7 +338,8 @@ impl AnalogZone {
                 }
                 Some(ZoneAction::Combo(name))
                 | Some(ZoneAction::Shift(name))
-                | Some(ZoneAction::Radial(name)) => !name.trim().is_empty(),
+                | Some(ZoneAction::Radial(name))
+                | Some(ZoneAction::Rumble(name)) => !name.trim().is_empty(),
                 Some(ZoneAction::GyroToggle | ZoneAction::GyroOn | ZoneAction::GyroOff) => true,
                 None => false,
             };
@@ -808,6 +816,7 @@ mod tests {
             "combo:reload",
             "shift:aim",
             "radial:menu1",
+            "rumble:recoil",
             "gyro_toggle",
             "gyro_on",
             "gyro_off",
@@ -834,6 +843,8 @@ mod tests {
             "combo:",
             "shift:  ",
             "radial:",
+            "rumble:",
+            "rumble:   ",
             "gyro_togle",
             "nope",
         ] {

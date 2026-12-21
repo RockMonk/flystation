@@ -78,7 +78,10 @@ pub const SWATCHES: [(&str, &str); 9] = [
 /// 50 (loop_time 50): below that it is visually equally slow. The scale
 /// is logarithmic — fast values are stretched (more steps near the top);
 /// 100 is the no-delay limit mode (loop_time 0). The device has no
-/// intermediate integer values between 99 and 100.
+/// intermediate integer values between 99 and 100. This is the V2
+/// (Vader 4 Pro) LED-blob scale; for V1 (Vader 2/2 Pro) the daemon remaps
+/// the composite speed onto a slower Basic-LED period range (28..5,
+/// owner feedback 2026-12-21: the old effective range 7..0 was too fast).
 pub fn speed_to_loop_time(v: f32) -> u8 {
     let v = v.clamp(0.0, 100.0);
     if v >= 100.0 {

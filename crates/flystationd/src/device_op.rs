@@ -801,16 +801,22 @@ fn basic_led_light(brightness_pct: u8) -> u8 {
     ((brightness_pct as u16 * 255) / 100) as u8
 }
 
-/// Streamlined speed (UI 0..100) → Basic LED period. The same
-/// logarithmic scale as `speed_to_loop_time` on the UI lighting
-/// page: 0 — slow (50), 100 — as fast as possible (0).
+/// Streamlined speed for V1 (Vader 2 / 2 Pro) → Basic LED period.
+/// The UI sends the composite scale `speed = 100 - lt`, where
+/// lt = 50^((100-slider)/100) ∈ [0,50] (`speed_to_loop_time` on the UI
+/// lighting page — it round-trips exactly for the V2 LED blob, whose
+/// loop_time = 100 - speed). Recover lt and map it onto a SLOWER V1 period
+/// range (owner feedback 2026-12-21): the old double-log composition gave
+/// slider 0 → period 7 (too fast) and slider 100 → 0 (no delay). Now
+/// lt=50 (slider 0) → 28 (≈4× slower than before) and lt=0 (slider 100) → 5
+/// (significantly slower than the old no-delay 0), logarithmic in between.
+/// The whole range stays inside the historical 0..50 byte span — no
+/// unverified firmware territory. V2 (Vader 4 Pro) is NOT affected: it uses
+/// `LedConfig::set_streamlined` with the unchanged loop_time scale.
 fn led_speed_to_period(speed: u8) -> u8 {
-    let v = speed as f32;
-    if v >= 100.0 {
-        return 0;
-    }
-    let lt = 50.0_f32.powf((100.0 - v) / 100.0);
-    lt.round().clamp(1.0, 50.0) as u8
+    let lt = (100u8.saturating_sub(speed)).min(50) as f32;
+    let period = 5.0_f32 * (28.0_f32 / 5.0).powf(lt / 50.0);
+    period.round().clamp(1.0, 50.0) as u8
 }
 
 pub fn led_summary(cfg: &flydigi_proto::config::LedConfig, bytes: usize) -> String {
@@ -1243,9 +1249,27 @@ mod tests {
 
     #[test]
     fn led_speed_to_period_matches_ui_scale() {
-        assert_eq!(led_speed_to_period(0), 50);
-        assert_eq!(led_speed_to_period(100), 0);
-        assert_eq!(led_speed_to_period(50), 7);
+        // UI composite speed = 100 - lt: slider 0 → speed 50 (lt 50),
+        // slider 100 → speed 100 (lt 0), slider 50 → speed ≈ 93 (lt ≈ 7).
+        // Owner feedback 2026-12-21: the whole V1 range is slower now —
+        // slowest 28 (≈4× the old effective 7), fastest 5 (was 0).
+        assert_eq!(led_speed_to_period(50), 28);
+        assert_eq!(led_speed_to_period(100), 5);
+        assert_eq!(led_speed_to_period(75), 12);
+        // Out-of-UI inputs clamp safely into the historical byte span.
+        assert_eq!(led_speed_to_period(0), 28);
+        assert!(led_speed_to_period(100) >= 1);
+        // Monotonic: higher speed → shorter period, never faster than 5.
+        let mut prev = 255u8;
+        for speed in 50..=100 {
+            let p = led_speed_to_period(speed);
+            assert!(p <= prev, "speed {speed}: period {p} > prev {prev}");
+            assert!(
+                (5..=28).contains(&p),
+                "speed {speed}: period {p} out of range"
+            );
+            prev = p;
+        }
         assert_eq!(basic_led_light(0), 0);
         assert_eq!(basic_led_light(50), 127);
         assert_eq!(basic_led_light(100), 255);
