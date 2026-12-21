@@ -89,6 +89,7 @@ mod service {
     }
 }
 mod theme;
+mod tray;
 mod widgets;
 
 fn main() -> iced::Result {
@@ -115,6 +116,11 @@ fn main() -> iced::Result {
     if std::env::var_os("ICED_PRESENT_MODE").is_none() {
         std::env::set_var("ICED_PRESENT_MODE", default_present_mode());
     }
+    // System tray (owner request 2026-12-21): created before the window so
+    // the boot state knows whether close-to-tray is active. Mock/smoke stays
+    // headless (init is gated inside). Failure = graceful fallback: the app
+    // works exactly as before, the close button exits.
+    let tray_active = tray::init();
     // Window per the redesign mockup: starts at 1440×900, minimum 1024×720.
     // Inter/JetBrains Mono fonts are embedded in the binary (assets/fonts, OFL).
     iced::application("FlyStation", app::update, app::view)
@@ -126,9 +132,16 @@ fn main() -> iced::Result {
         .window(iced::window::Settings {
             size: iced::Size::new(1440.0, 900.0),
             min_size: Some(iced::Size::new(1024.0, 720.0)),
+            // Close requests are handled by the app: hide to the tray when
+            // it is active, exit otherwise (Message::WindowCloseRequested).
+            exit_on_close_request: false,
             ..iced::window::Settings::default()
         })
-        .run()
+        .run_with(move || {
+            let mut state = app::FlyStation::default();
+            state.tray_active = tray_active;
+            (state, iced::Task::none())
+        })
 }
 
 /// Default iced present mode. `vsync` maps to wgpu AutoVsync, which picks a

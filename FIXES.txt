@@ -3265,3 +3265,42 @@ SHA256: AppImage bb09eacb2b93f5e05a2c1edc7a7d35cf4d2a559dc76ae78be2fe27208c77aa1
 Проверка: 566 тестов (+7: 4 gyro precision, 2 engine zone-rumble, 1 profile
   zone-rumble; UI-тест расширен), clippy -D warnings оба таргета (linux-gnu,
   x86_64-pc-windows-msvc), fmt, GUI smoke (mock) OK.
+
+2026-12-21 — Знаки gyro Vader 4 Pro исправлены; tray-иконка с выходом через ПКМ
+Файлы: crates/flydigi-proto/src/v1.rs, Cargo.toml, Cargo.lock,
+  crates/flystation-ui/Cargo.toml, crates/flystation-ui/src/tray.rs (новый),
+  crates/flystation-ui/src/app/update_tray.rs (новый),
+  crates/flystation-ui/src/main.rs, crates/flystation-ui/src/app.rs,
+  crates/flystation-ui/src/app/subscription.rs, crates/flystation-ui/src/app/update.rs,
+  crates/flystation-ui/src/app/tests.rs, docs/NEXT_STEPS.md, docs/NEXT_STEPS.en.md,
+  README.md, README.ru.md.
+Изменение 1 (знаки gyro V4P): владелец подтвердил инверсию X/Y на V4P (V1 DInput).
+  V1Model::gyro_scale() для Vader4Pro и Unknown теперь использует положительные
+  GYRO_SCALE_PITCH_YAW/ROLL — конвенцию, подтверждённую на Vader 2 (packed) и
+  Switch Pro: pitch вниз+, yaw вправо+, roll вправо+ (roll выровнен по Switch Pro,
+  вживую на V1 не проверялся). Vader3Pro сохраняет SDL-минусы до проверки на
+  железе; Apex4/Vader2 не тронуты. Тесты на знаки добавлены. ВАЖНО владельцу:
+  убрать ручные invert_x/invert_y из V4P-профилей (queens-domain/advanced/
+  Desktop/Elden-Ring/fps) — иначе двойная инверсия; затем живая перепроверка.
+Изменение 2 (трей, решение владельца «реализовать»): значок в трее, ПКМ-меню
+  «Показать FlyStation» / «Выход». Стек: tray-icon 0.28 с фичей ksni на Linux
+  (чистый Rust StatusNotifierItem по D-Bus — без GTK/libappindicator, CI-apt
+  не нужен), нативный Shell_NotifyIcon на Windows; image 0.25 (png) для
+  встроенной иконки packaging/flystation-128.png. Иконка живёт в отдельном
+  потоке (Win32 message loop на Windows; ksni-сервис на Linux), события меню/
+  кликов идут через глобальные receivers muda/tray-icon — подписка iced
+  опрашивает их на 10 Гц. Выход: service::stop() (graceful, как кнопка «Стоп»),
+  затем iced::exit() — даже при отсутствии/ошибке демона UI не зависает.
+  Левый клик по значку тоже показывает окно. Close-to-tray: крестик прячет окно
+  (window::close_requests + Mode::Hidden, exit_on_close_request=false); без
+  трея (нет SNI-шелла/headless/ошибка создания) — graceful fallback: крестик
+  закрывает как раньше. Mock/smoke трей не создаёт. Linux/Wayland: нужен
+  SNI-шелл (KDE, waybar; GNOME — AppIndicator-extension).
+Доки: NEXT_STEPS RU/EN §2.2/§2.3 переведены в «реализовано/исправлено», итог
+  живых проверок и порядок работ обновлены, 571 тест; README RU/EN: убран
+  known-quirk про инверсию V4P (заменён на «знаки исправлены, перепроверка
+  предстоит»), трей из «в плане» в «реализован».
+Проверка: 571 тест (+5: 3 tray-модуль — маппинг меню/декод иконки/mock-гейт,
+  2 app — close/show/exit), clippy -D warnings оба таргета (linux-gnu,
+  x86_64-pc-windows-msvc), fmt, GUI smoke (mock) OK. Живой чеклист трея
+  (X11/Wayland KDE/GNOME, Windows) и перепроверка осей V4P — за владельцем.

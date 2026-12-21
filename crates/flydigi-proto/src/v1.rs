@@ -182,11 +182,20 @@ impl V1Model {
     /// (there is no third axis in the packing). Signs are positive: yaw > 0
     /// moves the cursor right, pitch > 0 moves it down, like the pad's own
     /// mouse in gyro-mouse mode (verified by correlation with REL_X/REL_Y, 2026-12-13).
+    /// Vader 4 Pro / Unknown use the SAME verified convention (owner live
+    /// check 2026-12-21: the historical SDL-inverted signs gave inverted
+    /// X/Y; the Switch Pro path of the same pad defines pitch down +,
+    /// yaw right +, roll right + — roll aligned to it, not separately
+    /// live-checked on V1, `invert_z` remains the escape hatch).
+    /// Vader 3 Pro keeps the historical SDL signs until a tester confirms.
     pub fn gyro_scale(self) -> [f32; 3] {
         match self {
             Self::Apex4 => [12750.0 / 32768.0, 12750.0 / 32768.0, -3500.0 / 32768.0],
             Self::Vader2Pro | Self::Vader2 => [2.0, 2.0, 0.0],
-            _ => [
+            Self::Vader4Pro | Self::Unknown => {
+                [GYRO_SCALE_PITCH_YAW, GYRO_SCALE_PITCH_YAW, GYRO_SCALE_ROLL]
+            }
+            Self::Vader3Pro => [
                 -GYRO_SCALE_PITCH_YAW,
                 -GYRO_SCALE_PITCH_YAW,
                 -GYRO_SCALE_ROLL,
@@ -306,7 +315,8 @@ pub fn gyro_packed_raw(report: &[u8]) -> [i16; 2] {
 
 /// Gyro scales (°/s per LSB). SDL factory values, confirmed on hardware
 /// (Phase 0: yaw ~71231, pitch ~67000, roll ~1144 full-scale — within the error
-/// margin of manual turns). Signs inverted as in SDL.
+/// margin of manual turns). Magnitudes only — the signs are per-model in
+/// [`V1Model::gyro_scale`] (V4P: hardware-verified convention since 2026-12-21).
 pub const GYRO_SCALE_PITCH_YAW: f32 = 72000.0 / 32768.0;
 pub const GYRO_SCALE_ROLL: f32 = 1200.0 / 32768.0;
 /// Accel scale (g per LSB): ~256 LSB/g, confirmed on hardware (idle Z≈254≈1g).
@@ -317,7 +327,8 @@ pub const OFF_ACCEL_X: usize = 11;
 pub const OFF_ACCEL_Y: usize = 13;
 pub const OFF_ACCEL_Z: usize = 15;
 
-/// Gyro in °/s: [pitch, yaw, roll]. Signs as in SDL (inverted).
+/// Gyro in °/s: [pitch, yaw, roll]. Signs per model — see [`V1Model::gyro_scale`]
+/// (V4P: pitch down +, yaw right +, roll right +, verified convention).
 pub fn parse_gyro(report: &[u8]) -> [f32; 3] {
     parse_gyro_model(report, V1Model::Vader4Pro)
 }
@@ -586,7 +597,9 @@ mod tests {
         r[26] = 0xE8;
         r[27] = 0x03; // pitch raw = 1000
         let g = parse_gyro(&r);
-        assert!((g[0] + 1000.0 * GYRO_SCALE_PITCH_YAW).abs() < 0.01);
+        // V4P signs aligned with the verified convention (2026-12-21):
+        // pitch raw+ → pitch+ (down), not the historical SDL inversion.
+        assert!((g[0] - 1000.0 * GYRO_SCALE_PITCH_YAW).abs() < 0.01);
         assert_eq!(g[1], 0.0);
     }
 
@@ -791,9 +804,14 @@ mod tests {
         assert!((g[0] - 1000.0 * 12750.0 / 32768.0).abs() < 0.01);
         assert!((g[1] - 1000.0 * 12750.0 / 32768.0).abs() < 0.01);
         assert!((g[2] + 1000.0 * 3500.0 / 32768.0).abs() < 0.01);
-        // V4P keeps the previous signs.
+        // V4P uses the verified positive convention (owner live check
+        // 2026-12-21); Vader 3 Pro keeps the historical SDL signs until verified.
         let g = parse_gyro_model(&r, V1Model::Vader4Pro);
+        assert!(g[0] > 0.0 && g[1] > 0.0 && g[2] > 0.0);
+        let g = parse_gyro_model(&r, V1Model::Vader3Pro);
         assert!(g[0] < 0.0 && g[1] < 0.0 && g[2] < 0.0);
+        let g = parse_gyro_model(&r, V1Model::Unknown);
+        assert!(g[0] > 0.0 && g[1] > 0.0 && g[2] > 0.0);
 
         let mut a = [0u8; 32];
         a[OFF_ACCEL_Z] = 0x20;

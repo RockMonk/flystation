@@ -49,7 +49,19 @@ pub fn subscription(state: &FlyStation) -> Subscription<Message> {
     } else {
         iced::event::listen_with(hotkey_event)
     };
-    Subscription::batch([timers, keys, resize])
+    // Window close requests (exit_on_close_request = false): the app decides
+    // — hide to the tray when it is active, exit otherwise.
+    let close = iced::window::close_requests().map(Message::WindowCloseRequested);
+    // System tray commands (menu «Показать»/«Выход», left click → show).
+    let tray = if state.tray_active {
+        crate::tray::subscription().map(|cmd| match cmd {
+            crate::tray::TrayCommand::Show => Message::TrayShow,
+            crate::tray::TrayCommand::Exit => Message::TrayExit,
+        })
+    } else {
+        Subscription::none()
+    };
+    Subscription::batch([timers, keys, resize, close, tray])
 }
 
 /// Hotkeys are disabled during gamepad button capture and macro recording.
