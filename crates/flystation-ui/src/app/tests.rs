@@ -2144,6 +2144,7 @@ fn gyro_stick_controls_apply_to_motion_and_draft() {
         MotionMessage::GyroStickFilter(0.7),
         MotionMessage::GyroStickDeadzone(0.12),
         MotionMessage::GyroStickCurve(0.6),
+        MotionMessage::GyroStickPrecision(0.8),
     ] {
         let _ = update(&mut state, Message::Motion(msg));
     }
@@ -2153,18 +2154,25 @@ fn gyro_stick_controls_apply_to_motion_and_draft() {
     assert_eq!(m.gyro.stick_filter, 0.7);
     assert_eq!(m.gyro.stick_deadzone, 0.12);
     assert_eq!(m.gyro.stick_curve, 0.6);
+    assert_eq!(m.gyro.stick_precision, 0.8);
     let g = &state.draft.as_ref().unwrap().current().gyro;
     assert_eq!(g.stick_side, StickSide::Left);
     assert_eq!(g.stick_merge, GyroStickMerge::Add);
     assert_eq!(g.stick_filter, 0.7);
     assert_eq!(g.stick_deadzone, 0.12);
     assert_eq!(g.stick_curve, 0.6);
+    assert_eq!(g.stick_precision, 0.8);
     // Out-of-range slider values are clamped to the engine limits.
     let _ = update(
         &mut state,
         Message::Motion(MotionMessage::GyroStickCurve(9.0)),
     );
     assert_eq!(state.motion.as_ref().unwrap().gyro.stick_curve, 3.0);
+    let _ = update(
+        &mut state,
+        Message::Motion(MotionMessage::GyroStickPrecision(2.0)),
+    );
+    assert_eq!(state.motion.as_ref().unwrap().gyro.stick_precision, 1.0);
 }
 
 #[test]

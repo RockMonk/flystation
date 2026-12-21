@@ -480,6 +480,12 @@ pub(crate) fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
                 MotionMessage::GyroStickCurve(value.clamp(0.3, 3.0) as f32),
             );
         }
+        NumberTarget::GyroStickPrecision => {
+            return update_motion(
+                state,
+                MotionMessage::GyroStickPrecision(value.clamp(0.0, 1.0) as f32),
+            );
+        }
         NumberTarget::GyroGameDeadzone => {
             return update_motion(
                 state,

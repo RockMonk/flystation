@@ -63,6 +63,7 @@ pub(crate) fn update_motion(state: &mut FlyStation, msg: MotionMessage) -> Task<
                     | MotionMessage::GyroStickFilter(_)
                     | MotionMessage::GyroStickDeadzone(_)
                     | MotionMessage::GyroStickCurve(_)
+                    | MotionMessage::GyroStickPrecision(_)
                     | MotionMessage::GyroGameDeadzone(_)
                     | MotionMessage::GyroGameCurve(_)
                     | MotionMessage::MouseStickSensitivity(_)
@@ -114,6 +115,7 @@ pub(crate) fn apply_motion_to_settings(m: &mut MotionSettings, msg: MotionMessag
         MotionMessage::GyroStickFilter(v) => m.gyro.stick_filter = v.clamp(-1.0, 1.0),
         MotionMessage::GyroStickDeadzone(v) => m.gyro.stick_deadzone = v.clamp(0.0, 0.3),
         MotionMessage::GyroStickCurve(v) => m.gyro.stick_curve = v.clamp(0.3, 3.0),
+        MotionMessage::GyroStickPrecision(v) => m.gyro.stick_precision = v.clamp(0.0, 1.0),
         MotionMessage::GyroGameDeadzone(v) => m.gyro.game_deadzone = v.clamp(0.0, 0.5),
         MotionMessage::GyroGameCurve(v) => m.gyro.game_curve = v.clamp(1.0, 3.0),
         MotionMessage::GyroGamePreset(dz, p) => {
@@ -167,6 +169,7 @@ pub(crate) fn apply_motion_message(
         MotionMessage::GyroStickFilter(v) => m.gyro.stick_filter = v.clamp(-1.0, 1.0),
         MotionMessage::GyroStickDeadzone(v) => m.gyro.stick_deadzone = v.clamp(0.0, 0.3),
         MotionMessage::GyroStickCurve(v) => m.gyro.stick_curve = v.clamp(0.3, 3.0),
+        MotionMessage::GyroStickPrecision(v) => m.gyro.stick_precision = v.clamp(0.0, 1.0),
         MotionMessage::GyroGameDeadzone(v) => m.gyro.game_deadzone = v.clamp(0.0, 0.5),
         MotionMessage::GyroGameCurve(v) => m.gyro.game_curve = v.clamp(1.0, 3.0),
         MotionMessage::GyroGamePreset(dz, p) => {
