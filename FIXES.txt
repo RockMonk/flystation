@@ -3187,3 +3187,21 @@ TROUBLESHOOTING RU/EN: таблица «что видит игра / ремап 
   GyroStickPrecision применяется в motion+черновик и клампится (расширен
   существующий тест gyro_stick_controls).
 Проверка: 559 тестов, clippy -D warnings оба таргета, fmt, GUI smoke (mock) OK.
+
+2026-12-21 — Релиз v0.3.0-alpha (Linux + Windows, один комбинированный релиз)
+Файлы: Cargo.toml (version 0.2.0-alpha → 0.3.0-alpha), packaging/windows/flystation.iss
+  (fallback + пример), README.md, README.ru.md, packaging/RELEASE_NOTES_v0.3.0-alpha.md.
+Решение владельца: сделать релиз совместно для Linux и Windows, новая версия на
+  главной releases (новые AppImage и exe/zip), описание изменений, версию поднять,
+  статус остаётся alpha (prerelease).
+Изменение: версия 0.3.0-alpha во всех версия-зависимых местах (Cargo.toml workspace,
+  iss fallback/пример, README RU/EN). Комбинированные release notes RU/EN
+  (RELEASE_NOTES_v0.3.0-alpha.md): мульти-геймпад переключатель, независимые
+  Сохранить/Применить/Сбросить, переработка логики профилей, точность gyro→стик
+  (side/merge/filter/deadzone/curve + game-компенсация + dt-smoothing +
+  stick_precision), правда о режиме вывода.
+Сборка: Linux AppImage — packaging/build-appimage.sh (локально); Windows zip +
+  installer — CI windows-package (windows-latest, ViGEmClient.dll pinned b66d02d,
+  Inno Setup, SHA256-проверка драйверов). Релиз создаётся gh release create
+  v0.3.0-alpha --prerelease --latest с ассетами AppImage + zip + Setup.exe.
+Проверка: 559 тестов, clippy оба таргета, fmt, GUI smoke OK; CI зелёный.
