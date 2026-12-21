@@ -217,6 +217,18 @@ pub struct GyroSettings {
     /// curve composes back to linear. 1 — linear game (no compensation).
     #[serde(default = "default_game_curve", skip_serializing_if = "is_one_f32")]
     pub game_curve: f32,
+    /// Small-movement precision for gyro→stick (user request 2026-12-21),
+    /// 0.0..=1.0. The sensor quantizes pitch/yaw to ~2.2 °/s per LSB and the
+    /// hard input deadzone (`deadzone_dps`, default 3 °/s) sits ABOVE that step,
+    /// so the finest real motion is zeroed before `stick_curve` can boost it.
+    /// precision > 0 lowers the effective input deadzone (by up to 50%) and
+    /// replaces the hard subtractive gate with a smooth soft-knee ramp, so small
+    /// rates fade in continuously instead of all-or-nothing; the front EMA then
+    /// averages the zero-mean rest noise. 0 — historical hard deadzone (exact).
+    /// Stick target only; the mouse path is unaffected. Lower `deadzone_dps`
+    /// alongside this for the finest control (trade-off: more rest noise).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub stick_precision: f32,
     #[serde(default)]
     pub flick: FlickStickSettings,
     #[serde(default)]
@@ -285,6 +297,7 @@ impl Default for GyroSettings {
             stick_curve: default_stick_curve(),
             game_deadzone: 0.0,
             game_curve: default_game_curve(),
+            stick_precision: 0.0,
             flick: FlickStickSettings::default(),
             virtual_gyro: VirtualGyroSettings::default(),
         }
@@ -303,6 +316,7 @@ impl GyroSettings {
             && (0.3..=3.0).contains(&self.stick_curve)
             && (0.0..=0.5).contains(&self.game_deadzone)
             && (1.0..=3.0).contains(&self.game_curve)
+            && (0.0..=1.0).contains(&self.stick_precision)
             && self.flick.is_valid()
             && self.virtual_gyro.is_valid()
             && match &self.activation_button {
@@ -330,6 +344,34 @@ fn apply_deadzone(value: f32, deadzone: f32) -> f32 {
         0.0
     } else {
         value.signum() * (a - deadzone)
+    }
+}
+
+/// Soft-knee deadzone for the gyro→stick precision stage (user request
+/// 2026-12-21). Unlike the hard subtractive gate, the transition is a smooth
+/// quadratic ramp over a knee of width `knee` centered on `deadzone`: below
+/// `deadzone - knee/2` the output is 0, above `deadzone + knee/2` it equals the
+/// historical `value - deadzone`, and in between it fades in continuously
+/// (value and slope match at both edges). This lets small rates just under the
+/// threshold contribute a little instead of being zeroed all-or-nothing.
+/// `knee <= 0` reproduces the hard deadzone exactly. Non-finite input → 0.
+fn soft_deadzone(value: f32, deadzone: f32, knee: f32) -> f32 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+    if knee <= 0.0 {
+        return apply_deadzone(value, deadzone);
+    }
+    let a = value.abs();
+    let lo = (deadzone - knee * 0.5).max(0.0);
+    let hi = deadzone + knee * 0.5;
+    if a <= lo {
+        0.0
+    } else if a >= hi {
+        value.signum() * (a - deadzone)
+    } else {
+        let t = a - lo;
+        value.signum() * (t * t) / (2.0 * knee)
     }
 }
 
@@ -432,8 +474,23 @@ impl GyroProcessor {
         if !self.remainder_y.is_finite() {
             self.remainder_y = 0.0;
         }
-        let pitch = apply_deadzone(sanitize_axis(gyro[0]), settings.deadzone_dps);
-        let yaw = apply_deadzone(sanitize_axis(gyro[1]), settings.deadzone_dps);
+        let precision = settings.stick_precision.clamp(0.0, 1.0);
+        // Small-movement precision (user request 2026-12-21, stick target only):
+        // lower the effective input deadzone (by up to 50%) and soften its knee
+        // so the finest sensor steps (~2.2 °/s) fade in continuously instead of
+        // being hard-gated by `deadzone_dps` (default 3 °/s, above one LSB). The
+        // front EMA below then averages the zero-mean rest noise. precision=0 or
+        // the mouse target → knee=0 → the historical hard deadzone, exactly.
+        let (dz, knee) = if settings.target == GyroTarget::Stick && precision > 0.0 {
+            (
+                settings.deadzone_dps * (1.0 - 0.5 * precision),
+                settings.deadzone_dps * 0.5 * precision,
+            )
+        } else {
+            (settings.deadzone_dps, 0.0)
+        };
+        let pitch = soft_deadzone(sanitize_axis(gyro[0]), dz, knee);
+        let yaw = soft_deadzone(sanitize_axis(gyro[1]), dz, knee);
         // dt-based front smoothing (variant 2, user request 2026-12-20): the
         // old per-frame EMA `smoothed += (raw-smoothed)*(1-smoothing)` felt
         // different at every report rate (100/200/1000 Hz). It is now a
@@ -945,5 +1002,111 @@ mod tests {
         let (x, _) = out.stick.unwrap();
         assert!((x - 8192).abs() <= 2, "x={x}");
         assert!(x < 16384, "smoothing must lag the first frame: x={x}");
+    }
+
+    // --- Small-movement precision: soft-knee input deadzone (2026-12-21) ---
+
+    #[test]
+    fn precision_zero_is_historical_hard_deadzone() {
+        let mut s = stick_settings();
+        s.deadzone_dps = 3.0;
+        s.stick_precision = 0.0;
+        let mut p = GyroProcessor::new();
+        // One sensor LSB (~2.2 °/s) is below the 3 °/s hard gate → nothing,
+        // exactly as before the feature existed.
+        let out = p.process(&s, [0.0, 2.2, 0.0], 16.0, 0, true);
+        assert_eq!(out.stick, Some((0, 0)));
+    }
+
+    #[test]
+    fn precision_recovers_finest_sensor_step() {
+        let mut s = stick_settings();
+        s.deadzone_dps = 3.0;
+        s.stick_precision = 1.0;
+        let mut p = GyroProcessor::new();
+        // dz=1.5, knee=1.5 → knee region [0.75, 2.25]; 2.2 °/s fades in:
+        // (2.2-0.75)^2/(2*1.5)=0.7008 °/s → 0.7008/600*2*32767 ≈ 77 counts.
+        let out = p.process(&s, [0.0, 2.2, 0.0], 16.0, 0, true);
+        let (x, _) = out.stick.unwrap();
+        assert!((x - 77).abs() <= 2, "x={x}");
+        assert!(x > 0, "precision must un-gate the finest step: x={x}");
+    }
+
+    #[test]
+    fn precision_more_gives_more_small_signal() {
+        let base = {
+            let mut s = stick_settings();
+            s.deadzone_dps = 3.0;
+            s
+        };
+        let mut prev = 0i16;
+        for precision in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let mut s = base.clone();
+            s.stick_precision = precision;
+            let mut p = GyroProcessor::new();
+            let (x, _) = p.process(&s, [0.0, 2.2, 0.0], 16.0, 0, true).stick.unwrap();
+            assert!(x >= prev, "precision {precision}: x={x} < prev={prev}");
+            prev = x;
+        }
+        assert!(prev > 0);
+    }
+
+    #[test]
+    fn precision_rest_noise_below_knee_still_gated() {
+        let mut s = stick_settings();
+        s.deadzone_dps = 3.0;
+        s.stick_precision = 1.0;
+        let mut p = GyroProcessor::new();
+        // lo = 1.5 - 0.75 = 0.75; a tiny rest jitter (0.5 °/s) stays gated.
+        let out = p.process(&s, [0.0, 0.5, 0.0], 16.0, 0, true);
+        assert_eq!(out.stick, Some((0, 0)));
+    }
+
+    #[test]
+    fn precision_does_not_affect_mouse_target() {
+        let mut s = mouse_settings();
+        s.deadzone_dps = 3.0;
+        s.stick_precision = 1.0; // mouse target: precision is ignored
+        let mut p = GyroProcessor::new();
+        // Hard gate still applies → sub-threshold rotation yields no counts.
+        let out = p.process(&s, [0.0, 2.2, 0.0], 16.0, 0, true);
+        assert_eq!(out.mouse_dx, 0);
+        assert_eq!(out.mouse_dy, 0);
+    }
+
+    #[test]
+    fn soft_deadzone_knee_is_continuous_and_matches_hard_edges() {
+        // dz=1.5, knee=1.5 → lo=0.75, hi=2.25.
+        assert_eq!(soft_deadzone(0.75, 1.5, 1.5), 0.0);
+        assert_eq!(soft_deadzone(-0.75, 1.5, 1.5), 0.0);
+        // At hi the quadratic equals the historical subtractive value (0.75).
+        assert!((soft_deadzone(2.25, 1.5, 1.5) - 0.75).abs() < 1e-6);
+        assert!((soft_deadzone(-2.25, 1.5, 1.5) + 0.75).abs() < 1e-6);
+        // Above hi it is exactly the hard deadzone.
+        assert!((soft_deadzone(4.0, 1.5, 1.5) - 2.5).abs() < 1e-6);
+        // Mid-knee is a smooth partial value, monotonic in |value|.
+        let mid = soft_deadzone(1.5, 1.5, 1.5);
+        assert!(mid > 0.0 && mid < 0.75, "mid={mid}");
+        assert!(soft_deadzone(1.8, 1.5, 1.5) > mid);
+        // knee<=0 reproduces the hard deadzone exactly.
+        assert_eq!(soft_deadzone(2.2, 3.0, 0.0), 0.0);
+        assert!((soft_deadzone(4.0, 3.0, 0.0) - 1.0).abs() < 1e-6);
+        // Non-finite degrades to 0.
+        assert_eq!(soft_deadzone(f32::NAN, 1.5, 1.5), 0.0);
+    }
+
+    #[test]
+    fn precision_validation_and_old_toml_compat() {
+        let mut bad = stick_settings();
+        bad.stick_precision = 1.5;
+        assert!(!bad.is_valid());
+        bad.stick_precision = -0.1;
+        assert!(!bad.is_valid());
+        bad.stick_precision = 1.0;
+        assert!(bad.is_valid());
+        // Old TOML without the field keeps the historical hard deadzone.
+        let old: GyroSettings = toml::from_str("enabled = true\ntarget = \"stick\"\n").unwrap();
+        assert_eq!(old.stick_precision, 0.0);
+        assert!(old.is_valid());
     }
 }

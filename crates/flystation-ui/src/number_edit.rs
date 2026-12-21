@@ -43,6 +43,8 @@ pub enum NumberTarget {
     GyroStickFilter,
     GyroStickDeadzone,
     GyroStickCurve,
+    /// Small-movement precision of gyro→stick (user request 2026-12-21).
+    GyroStickPrecision,
     /// Game-channel compensation of gyro→stick (user request 2026-12-20).
     GyroGameDeadzone,
     GyroGameCurve,
@@ -107,6 +109,7 @@ pub fn input_id(target: &NumberTarget) -> text_input::Id {
         NumberTarget::GyroStickFilter => "num-gyro-stick-filter".to_string(),
         NumberTarget::GyroStickDeadzone => "num-gyro-stick-deadzone".to_string(),
         NumberTarget::GyroStickCurve => "num-gyro-stick-curve".to_string(),
+        NumberTarget::GyroStickPrecision => "num-gyro-stick-precision".to_string(),
         NumberTarget::GyroGameDeadzone => "num-gyro-game-deadzone".to_string(),
         NumberTarget::GyroGameCurve => "num-gyro-game-curve".to_string(),
         NumberTarget::StickMouseSensX(c) => format!("num-stick-mouse-sens-x-{c:?}"),

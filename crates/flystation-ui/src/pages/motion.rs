@@ -33,6 +33,8 @@ pub enum MotionMessage {
     GyroStickDeadzone(f32),
     /// Response-curve exponent of gyro→stick (<1 boosts small moves).
     GyroStickCurve(f32),
+    /// Small-movement precision: soft-knee input deadzone (0..1, 2026-12-21).
+    GyroStickPrecision(f32),
     /// Game-channel compensation: the game's stick deadzone (additive offset).
     GyroGameDeadzone(f32),
     /// Game-channel compensation: the game's stick response-curve exponent.
@@ -194,6 +196,26 @@ pub fn view<'a>(
             ]
             .spacing(8),
             row![
+                text(format!(
+                    "Точность мелких движений: {:.2}",
+                    m.gyro.stick_precision
+                )),
+                iced::widget::slider(
+                    0.0..=1.0,
+                    m.gyro.stick_precision,
+                    MotionMessage::GyroStickPrecision
+                )
+                .style(theme::slider_style)
+                .step(0.05_f32)
+                .on_release(MotionMessage::SliderReleased),
+                nf(
+                    NumberTarget::GyroStickPrecision,
+                    format!("{:.2}", m.gyro.stick_precision),
+                    number_edit,
+                ),
+            ]
+            .spacing(8),
+            row![
                 text(format!("Мёртвая зона игры: {:.2}", m.gyro.game_deadzone)),
                 iced::widget::slider(
                     0.0..=0.5,
@@ -246,6 +268,9 @@ pub fn view<'a>(
                 ),
             ]
             .spacing(8),
+            text("«Точность мелких движений» (0–1) смягчает входную мёртвую зону гироскопа: сенсор квантует ~2.2 °/с, а зона по умолчанию 3 °/с съедает самый мелкий шаг. Выше 0 — зона ниже и плавный вход, мелкие движения не теряются; ценой большего шума покоя (сглаживание усредняет). Для самого тонкого прицела снижайте «Мёртвую зону gyro» вместе с этим.")
+                .size(12)
+                .style(theme::muted_style),
             text("Компенсация гасит мёртвую зону и кривую стика В ИГРЕ, чтобы мелкое движение гироскопа не терялось. «консольная» ≈ зона 0.15 / кривая 2, «линейная» ≈ зона 0.05 / кривая 1. Зону отклонения стика выше держите 0, иначе они конфликтуют. Сглаживание 0 — raw/минимальная задержка.")
                 .size(12)
                 .style(theme::muted_style),
