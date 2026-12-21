@@ -58,6 +58,32 @@ Includes everything from v0.2.0-alpha.
   banners and an apply toast; the CLI gained gyro-stick flags and a "best
   output" report.
 
+## Device & protocol support
+
+The daemon reads **four input protocols**:
+
+- **Flydigi V1 (DInput)** — Vader 4 Pro (2.4G dongle `04b4:2412` / USB), Apex 4,
+  Vader 3 Pro / Vader 2 family. Full remapping, gyro, Shift layers, combos,
+  zones, radial menu, rumble; LED & config writes on hardware-verified models
+  (other V1 models are read-only until verified).
+- **XInput** — Vader 4 Pro in XInput mode (`045e:028e`) and generic XInput pads
+  (Linux evdev/xpad; Windows `XInputGetStateEx`). Buttons/sticks/triggers, Xbox
+  layout, profile separation, rumble. An XInput pad cannot be hidden by HidHide
+  (it is not HID), so in xinput→xinput mode the game sees both pads.
+- **Switch Pro** — Vader 4 Pro in Switch mode (incl. Bluetooth `057e:2009`) and
+  the Nintendo Switch Pro Controller (USB / Bluetooth). Buttons, D-pad, sticks,
+  HD rumble and IMU gyro→mouse/stick.
+- **Sony** — DualShock 4 / DualSense / DualSense Edge via the kernel
+  `hid-playstation` driver (Linux evdev + motion sensors); Edge paddles → M1–M4.
+
+**Output** is independent of the input protocol: a virtual Xbox 360 pad (uinput /
+ViGEmBus), a Switch Pro Controller (uhid), or mouse/keyboard. On **Windows** the
+Flydigi V1 family, XInput pads and Switch Pro controllers are read; Sony input
+sessions are Linux-only. Hardware-verified: Vader 4 Pro in DInput / XInput /
+Switch Pro modes on Linux and Windows 11; Switch Pro USB and Sony are implemented
+but not yet live-tested. Config/LED writes stay disabled on models that are not
+hardware-verified.
+
 ## Downloads
 
 - **Linux** — `FlyStation-0.3.0-alpha-x86_64.AppImage` (GUI + daemon + CLI).
@@ -156,6 +182,32 @@ SmartScreen). Используйте на свой риск.
   наличие виртуального пада и ошибку создания; UI показывает баннеры нативной
   семантики и тост применения; CLI получил флаги gyro-stick и отчёт «лучший
   вывод».
+
+## Поддержка устройств и протоколов
+
+Демон читает **четыре входных протокола**:
+
+- **Flydigi V1 (DInput)** — Vader 4 Pro (донгл 2.4G `04b4:2412` / USB), Apex 4,
+  семейство Vader 3 Pro / Vader 2. Полный ремап, gyro, Shift-слои, комбо, зоны,
+  радиальное меню, вибрация; запись LED и конфига на проверенных на железе
+  моделях (остальные V1 — только чтение до проверки).
+- **XInput** — Vader 4 Pro в режиме XInput (`045e:028e`) и обычные XInput-пады
+  (Linux evdev/xpad; Windows `XInputGetStateEx`). Кнопки/стики/триггеры,
+  раскладка Xbox, разделение профилей, вибрация. XInput-пад нельзя скрыть через
+  HidHide (это не HID), поэтому в режиме xinput→xinput игра видит оба пада.
+- **Switch Pro** — Vader 4 Pro в режиме Switch (включая Bluetooth `057e:2009`) и
+  Nintendo Switch Pro Controller (USB / Bluetooth). Кнопки, D-pad, стики,
+  HD-вибрация и IMU gyro→мышь/стик.
+- **Sony** — DualShock 4 / DualSense / DualSense Edge через ядерный драйвер
+  `hid-playstation` (Linux evdev + датчики движения); лопатки Edge → M1–M4.
+
+**Вывод** не зависит от входного протокола: виртуальный пад Xbox 360 (uinput /
+ViGEmBus), Switch Pro Controller (uhid) или мышь/клавиатура. На **Windows**
+читаются семейство Flydigi V1, XInput-пады и Switch Pro Controller; Sony-сессии
+ввода — только Linux. Проверено на железе: Vader 4 Pro в режимах DInput / XInput /
+Switch Pro на Linux и Windows 11; Switch Pro по USB и Sony реализованы, но ещё не
+проверены вживую. Запись конфига/LED остаётся отключённой на моделях, не
+проверенных на железе.
 
 ## Загрузка
 
