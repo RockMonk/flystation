@@ -1292,7 +1292,7 @@ fn daemon_get_blob(
                  для нестандартного config_id остановите демона и используйте --force-direct"
             );
         }
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let mut first = true;
         loop {
             let req = Request::GetDeviceBlob { led, force: first };

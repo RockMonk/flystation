@@ -23,18 +23,26 @@ pub const READ_TIMEOUT: Duration = Duration::from_millis(1200);
 /// How long to wait for an ACK for one write packet (a lost ACK is a normal situation).
 pub const ACK_TIMEOUT: Duration = Duration::from_millis(800);
 /// Pause before re-requesting a read.
-pub const SETTLE: Duration = Duration::from_millis(300);
+pub const SETTLE: Duration = Duration::from_millis(150);
 /// Draining the hidraw queue before a request / after a lost ACK.
 pub const DRAIN: Duration = Duration::from_millis(30);
 /// Consecutive read attempts WITHOUT progress (not a single new packet)
-/// before giving up. A real Vader 2 loses ~15% of transfer packets on
-/// every attempt, and individual packets arrive rarely (in a live merge
-/// the blob only assembled on the 11th transfer) — so failures is reset
-/// on any progress rather than counted cumulatively.
-const MAX_READ_ATTEMPTS: u8 = 3;
+/// before giving up. A real Vader 2 on the 2.4G dongle loses ~15–20% of the
+/// transfer-235 packets on EVERY attempt, concentrated in the tail (indices
+/// ~36..49); the head (0..35) and the footer (50..52) arrive reliably. The
+/// device actually sends 53 packets (0..52); we need 0..51 (520 bytes) and
+/// ignore the extra footer packet. The accumulator tops up across attempts,
+/// but the LAST missing tail packet can take many transfers to arrive: a live
+/// capture needed 7 rounds, with 2–3 consecutive no-progress rounds right
+/// before the final packet landed. The old limit of 3 gave up exactly there
+/// ("read-back не совпал" → rollback → the LED write appeared to fail).
+/// Failures is reset on any progress; 12 no-progress rounds make a premature
+/// give-up vanishingly rare while a successful read still returns the instant
+/// the blob completes (the budget only bounds the failure path).
+const MAX_READ_ATTEMPTS: u8 = 12;
 /// Overall ceiling on read attempts for one blob: a safeguard against
 /// endlessly getting "one new packet per attempt".
-const MAX_TOTAL_READ_ATTEMPTS: u8 = 20;
+const MAX_TOTAL_READ_ATTEMPTS: u8 = 40;
 
 /// Write transport: implemented by HidRaw, mocked in tests.
 pub trait ConfigIo {
@@ -458,12 +466,16 @@ impl DeviceOpRunner {
                             if let Some(b) = brightness {
                                 cfg.led.light = basic_led_light(*b);
                             }
-                            // Force Steady mode (owner report 2026-12-22): leaving the
-                            // stored mode untouched kept a Breathing/Streamlined pad
-                            // pulsing in the new colour. LedMode enum (flydigictl
-                            // config/beans.go): 0 Off, 1 Streamlined, 2 Breathing,
-                            // 3 Gradient, 4 Feedback, 5 Steady.
-                            cfg.led.mode = 5; // LedModeSteady
+                            // Force Static mode. VERIFIED on a live Vader 2
+                            // (fw 6155, 2.4G dongle) 2026-12-22: the V1 Basic LED
+                            // mode enum is NOT the V4P NewLedConfig enum. Here
+                            // mode 0 = static/steady, mode 1 = streamlined, and
+                            // mode 5 is a pulsing mode (period>0 pulses, period=0
+                            // turns the LED off). The earlier guess mode=5 left
+                            // the pad pulsing / dark. period is meaningless for a
+                            // static light; zero it so no blink period survives.
+                            cfg.led.mode = 0; // V1 Basic LED static
+                            cfg.led.period = 0;
                             return Ok(serialize_config_v1(&cfg));
                         }
                         DeviceConfigOp::SetLedV1Streamlined { speed, brightness } => {
@@ -1161,6 +1173,41 @@ mod tests {
     }
 
     #[test]
+    fn read_completes_when_last_packet_lands_after_many_empty_rounds() {
+        // Regression (owner report 2026-12-22): on a 2.4G Vader 2 the last
+        // missing tail packet can take several no-progress transfers to arrive
+        // (a live capture needed 7 rounds, with 2–3 empty rounds right before
+        // the final packet landed). The old 3-round no-progress limit gave up
+        // exactly there → "read-back не совпал" → rollback → the LED write
+        // appeared to fail. The budget must outlast that stall.
+        let now = Instant::now();
+        let mut r = DeviceOpRunner::new(DeviceConfigOp::ReadDevice, now);
+        let mut io = MockIo::default();
+        let mut t = now;
+        let mut raw = vec![0u8; CONFIG_BLOB_LEN];
+        raw[0] = 1;
+        let blob = serialize_config(&parse_config(&raw).unwrap());
+        let packets = read_packets(&blob, false);
+        let last = packets.len() - 1;
+        advance(&mut io, &mut r, &mut t);
+        // Everything except the last packet arrives on the first transfer.
+        for p in packets.iter().take(last) {
+            r.feed(p);
+        }
+        // Five no-progress rounds: the old limit (3) would have failed here.
+        for _ in 0..5 {
+            t += READ_TIMEOUT + Duration::from_millis(1);
+            assert!(r.tick(&mut io, t).is_none(), "ещё не отказ");
+            t += SETTLE;
+            advance(&mut io, &mut r, &mut t);
+        }
+        // The last packet finally lands.
+        r.feed(&packets[last]);
+        let res = r.tick(&mut io, t).unwrap().unwrap();
+        assert!(res.contains("Основной конфиг устройства"), "{res}");
+    }
+
+    #[test]
     fn device_summary_any_dispatches_v1_blob() {
         // Live Vader 2: version 0.1, LED in the main blob (no command 229).
         let mut blob = vec![0xFFu8; CONFIG_BLOB_LEN];
@@ -1221,9 +1268,11 @@ mod tests {
         expected_cfg.led.color0 = [255, 0, 0];
         expected_cfg.led.color1 = [255, 0, 0];
         expected_cfg.led.light = 255; // brightness 100% → byte 255
-                                      // Steady forces mode 5 (owner report 2026-12-22): a breathing pad must
-                                      // stop pulsing, not just recolor. Backup mode here is 0.
-        expected_cfg.led.mode = 5;
+                                      // Static forces mode 0 and zeroes the period (verified on a live Vader 2
+                                      // 2026-12-22): the V1 Basic LED enum is NOT the V4P one — mode 0 is
+                                      // static, mode 5 pulses / goes dark. Backup period here is 30 → must be 0.
+        expected_cfg.led.mode = 0;
+        expected_cfg.led.period = 0;
         let expected_blob = serialize_config_v1(&expected_cfg);
         let mut r = DeviceOpRunner::new(
             DeviceConfigOp::SetLedV1Steady {
@@ -1255,15 +1304,17 @@ mod tests {
     }
 
     #[test]
-    fn set_led_v1_steady_stops_a_breathing_pad() {
-        // Regression (owner report 2026-12-22): a V2 stored in Breathing mode
-        // kept pulsing after «steady» because the mode was left untouched.
-        // Steady must force mode 5 regardless of the stored mode.
-        let dir = tmp_dir("v1led_breathing");
+    fn set_led_v1_steady_stops_a_pulsing_pad() {
+        // Regression (owner report 2026-12-22): a V2 stored in a pulsing mode
+        // kept pulsing after «steady». Verified on the live pad: V1 Basic LED
+        // mode 5 pulses (period>0) / goes dark (period=0); static is mode 0.
+        // Steady must force mode 0 + period 0 regardless of the stored mode.
+        let dir = tmp_dir("v1led_pulsing");
         let now = Instant::now();
-        let mut breathing_cfg = parse_config_v1(&v1_blob()).unwrap();
-        breathing_cfg.led.mode = 2; // LedModeBreathing
-        let backup_blob = serialize_config_v1(&breathing_cfg);
+        let mut pulsing_cfg = parse_config_v1(&v1_blob()).unwrap();
+        pulsing_cfg.led.mode = 5; // pulsing mode on V1 (NOT steady)
+        pulsing_cfg.led.period = 6;
+        let backup_blob = serialize_config_v1(&pulsing_cfg);
         let mut r = DeviceOpRunner::new(
             DeviceConfigOp::SetLedV1Steady {
                 rgb: [0, 255, 0],
@@ -1279,8 +1330,10 @@ mod tests {
             r.feed(&p);
         }
         r.tick(&mut io, t);
-        // The prepared blob (Basic LED mode byte at offset 15) is Steady now.
-        assert_eq!(r.new_blob[15], 5, "steady обязан переключить режим на 5");
+        // The prepared blob: Basic LED mode byte (offset 15) is static 0 and the
+        // period byte (offset 16) is zeroed.
+        assert_eq!(r.new_blob[15], 0, "steady обязан переключить режим на 0");
+        assert_eq!(r.new_blob[16], 0, "steady обязан обнулить период");
         assert_eq!(r.new_blob[14], 32, "header LED не трогаем");
         drive_write_for(&mut io, &mut r, &mut t, false);
         assert_eq!(r.phase, Phase::ReadBack);
