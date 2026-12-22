@@ -124,18 +124,33 @@ historical 0..50 byte span — no unverified firmware territory). The owner
 checks the feel: 0 ≈ 4× slower than the old 0, 100 significantly slower than
 the old 100. If needed, tune the constants (one function + tests).
 
-### 2.5. LED feedback 2026-12-22: two fixes + persistence (research)
-**Fix 1 (V2 steady stays pulsing) — DONE.** `SetLedV1Steady` patched only the
-Basic LED colour/brightness and left the stored mode; on a pad in
-Breathing/Streamlined mode the colour changed but the pulsing remained. Steady
-now forces mode 5 (LedModeSteady; flydigictl enum: 0 Off, 1 Streamlined, 2
-Breathing, 3 Gradient, 4 Feedback, 5 Steady). Tests: mode 0→5 and a mode 2
-(Breathing)→5 regression. Owner live check pending.
+### 2.5. LED feedback 2026-12-22/23: V2 fixes + persistence (research)
+**Fix 1 (V2 steady stays pulsing) — DONE + OWNER-CONFIRMED.** The first attempt
+(commit 47cdc55) set mode 5 per the flydigictl enum — that turned out WRONG for
+V1. A live check on a Vader 2 (fw 6155, 2.4G dongle) showed the **V1 Basic LED
+mode enum is different from the V4P NewLedConfig one**: mode 0 = static, mode 1 =
+streamlined, mode 5 = a pulsing mode (period>0 pulses, period=0 turns the LED
+off). `SetLedV1Steady` now sets **mode=0 and period=0**. Owner confirmed a steady
+colour via the UI. Tests: mode 0 + period 0 from a backup, and a "pulsing mode 5
+→ static 0" regression. **Lesson: do not carry the V4P NewLedConfig enum over to
+the V1 Basic LED.**
+**Fix A (V2 "failed to write config, read-back mismatch") — DONE.** Root cause:
+the 2.4G link drops ~15–20% of the read-235 packets, mostly the tail (indices
+~36..49); the head 0..35 and footer 50..52 arrive reliably. The pad sends **53
+packets (0..52)**; we need 0..51 (520 bytes) and ignore the extra footer. The
+reader tops up across attempts, but the old "3 no-progress attempts" limit gave
+up right before the last packet landed → rollback → the write appeared to fail.
+Now `MAX_READ_ATTEMPTS` 3→12, `MAX_TOTAL_READ_ATTEMPTS` 20→40, `SETTLE`
+300→150ms. A successful read returns the instant the blob completes (the budget
+only bounds the failure path), so this does not slow success down. A read can
+take ~10–20s — the CLI poll deadline was raised 15→60s (the UI already waits up
+to 60s). Regression test: the last packet landing after 5 empty rounds. LED
+writes now go through (confirmed).
 **Fix 2 (V4P streamlined 100 unrealistically fast) — DONE.** `set_streamlined`
 gave speed 100 → loop_time 0 — the firmware's no-delay turbo mode. Now
 loop_time = max(1, 100−speed): the top of the slider is the fastest normal
-period (like 99). Test across the whole 0..100 range (never 0). Owner live
-check pending.
+period (like 99). Test across the whole 0..100 range (never 0). Owner confirmed
+the V4P lighting works correctly.
 **Issue 3 (LED not preserved across pad power-off/on) — root cause found, needs
 hardware verification.** A config/LED write only reaches the working copy
 (RAM); the official app follows it with a `SaveFlashConfig` commit to flash —
@@ -146,12 +161,11 @@ versionHi]). BUT those are different protocol generations; our V4P is DInput V1
 (235/234/229/231, flydigictl reference), and flydigictl has NO save-to-flash
 command. The exact DInput commit command is not documented in the available
 references — guessing and sending it to the pad is not allowed (safety model).
-Plan: (1) owner powers the pad on; (2) reproduce: write LED → power off/on →
-read (confirm the revert); (3) determine the DInput V1 commit command (capture
-the official app's traffic, or probe candidates by ACK); (4) implement the
-commit under the safety model (backup → write → read-back → rollback), verified
-models only. Until then LED writes are "until the pad powers off" (document
-honestly).
+Plan: (1) reproduce the revert on a powered-on pad; (2) determine the DInput V1
+commit command (capture the official app's traffic, or probe candidates by ACK);
+(3) implement the commit under the safety model (backup → write → read-back →
+rollback), verified models only. Until then LED writes are "until the pad powers
+off" (document honestly).
 
 ## 3. Remaining backlog (from the previous plan, refreshed)
 
