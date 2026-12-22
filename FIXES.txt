@@ -3329,3 +3329,39 @@ SHA256: AppImage bb09eacb2b93f5e05a2c1edc7a7d35cf4d2a559dc76ae78be2fe27208c77aa1
   размеры; tray-тесты обновлены под close/open), clippy -D warnings оба таргета
   (linux-gnu, x86_64-pc-windows-msvc), fmt, GUI smoke (mock) OK. Живой чек
   владельца: крестик закрывает окно, трей остаётся, «Показать» возвращает окно.
+
+2026-12-22 — LED: V2 steady больше не пульсирует; V4P streamlined 100 без турбо; корень неперсистентности найден
+Файлы: crates/flystationd/src/device_op.rs, crates/flydigi-proto/src/config.rs,
+  docs/NEXT_STEPS.md, docs/NEXT_STEPS.en.md.
+Обратная связь владельца (живой чек трея OK, gyro V4P после снятия инверсий OK):
+  (1) V2 «статичный цвет» меняет цвет, но остаётся пульсирующим (после переключения
+  с V4P); (2) V4P streamlined на 100 нереально быстрый, на 99 уже нормально;
+  (3) после записи LED выключение/включение пада сбрасывает подсветку.
+Фикс 1 (V2 steady): SetLedV1Steady патчил только color0/color1/light Basic LED и
+  оставлял сохранённый режим — на паде в Breathing/Streamlined пульсация
+  оставалась. Теперь принудительно mode=5 (LedModeSteady; enum flydigictl
+  config/beans.go: 0 Off, 1 Streamlined, 2 Breathing, 3 Gradient, 4 Feedback,
+  5 Steady). Тесты: существующий v1-steady обновлён (mode 0→5) + новый регресс
+  set_led_v1_steady_stops_a_breathing_pad (mode 2→5, header не трогается).
+Фикс 2 (V4P streamlined): set_streamlined давал speed 100 → loop_time 0 —
+  прошивочный режим без задержки (турбо). Теперь loop_time=max(1,100−speed):
+  верх шкалы = самый быстрый нормальный период (как 99); промежуточных целых
+  между 99 и 100 у устройства нет. Новый тест
+  streamlined_speed_100_clamps_loop_time_to_1 (весь диапазон 0..100, никогда 0).
+Проблема 3 (неперсистентность) — корень найден, фикс требует проверки на железе:
+  запись конфига/LED доходит только до working-копии (RAM); официальное
+  приложение после записи делает коммит SaveFlashConfig во flash, без него цвет
+  исчезает при выключении. Подтверждено двумя независимыми портами официального
+  сервиса: openflydigi3 (Apex 4, XInput: subcmd 80/3 + счётчик версии,
+  hardware.py _persist_config) и openflydigi (Apex 5, NewXInput: команда 166
+  [versionLo,versionHi], drivers/legacy_profiles.py save_config). Это ДРУГИЕ
+  поколения протокола; наш V4P — DInput V1 (235/234/229/231, референс flydigictl),
+  а flydigictl команды save-to-flash не имеет. Точная DInput-команда коммита в
+  доступных референсах не документирована — слать угаданную команду в пад нельзя
+  (safety-модель). План: воспроизвести откат на железе → определить команду
+  (захват трафика офиц. приложения / проверка кандидатов по ACK) → реализовать
+  коммит по safety-модели. NEXT_STEPS §2.5. Референсы склонированы в target/refs
+  (flydigictl, openflydigi3, openflydigi; gitignored).
+Проверка: 574 теста (+2), clippy -D warnings оба таргета (linux-gnu,
+  x86_64-pc-windows-msvc), fmt OK. Живая проверка фиксов 1/2 и воспроизведение
+  проблемы 3 — за владельцем (пад сейчас выключен).

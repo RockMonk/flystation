@@ -124,6 +124,35 @@ historical 0..50 byte span — no unverified firmware territory). The owner
 checks the feel: 0 ≈ 4× slower than the old 0, 100 significantly slower than
 the old 100. If needed, tune the constants (one function + tests).
 
+### 2.5. LED feedback 2026-12-22: two fixes + persistence (research)
+**Fix 1 (V2 steady stays pulsing) — DONE.** `SetLedV1Steady` patched only the
+Basic LED colour/brightness and left the stored mode; on a pad in
+Breathing/Streamlined mode the colour changed but the pulsing remained. Steady
+now forces mode 5 (LedModeSteady; flydigictl enum: 0 Off, 1 Streamlined, 2
+Breathing, 3 Gradient, 4 Feedback, 5 Steady). Tests: mode 0→5 and a mode 2
+(Breathing)→5 regression. Owner live check pending.
+**Fix 2 (V4P streamlined 100 unrealistically fast) — DONE.** `set_streamlined`
+gave speed 100 → loop_time 0 — the firmware's no-delay turbo mode. Now
+loop_time = max(1, 100−speed): the top of the slider is the fastest normal
+period (like 99). Test across the whole 0..100 range (never 0). Owner live
+check pending.
+**Issue 3 (LED not preserved across pad power-off/on) — root cause found, needs
+hardware verification.** A config/LED write only reaches the working copy
+(RAM); the official app follows it with a `SaveFlashConfig` commit to flash —
+without it the colour vanishes on power-off. Confirmed by two independent ports
+of the official service: openflydigi3 (Apex 4, XInput: subcmd 80/3 + a version
+counter) and openflydigi (Apex 5, NewXInput: command 166 [versionLo,
+versionHi]). BUT those are different protocol generations; our V4P is DInput V1
+(235/234/229/231, flydigictl reference), and flydigictl has NO save-to-flash
+command. The exact DInput commit command is not documented in the available
+references — guessing and sending it to the pad is not allowed (safety model).
+Plan: (1) owner powers the pad on; (2) reproduce: write LED → power off/on →
+read (confirm the revert); (3) determine the DInput V1 commit command (capture
+the official app's traffic, or probe candidates by ACK); (4) implement the
+commit under the safety model (backup → write → read-back → rollback), verified
+models only. Until then LED writes are "until the pad powers off" (document
+honestly).
+
 ## 3. Remaining backlog (from the previous plan, refreshed)
 
 ### Windows (owner tests — later)

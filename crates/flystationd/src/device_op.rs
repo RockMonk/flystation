@@ -458,8 +458,12 @@ impl DeviceOpRunner {
                             if let Some(b) = brightness {
                                 cfg.led.light = basic_led_light(*b);
                             }
-                            // Leave mode untouched: the firmware renders the color
-                            // even with the stored mode (real V2: mode=0, period=30).
+                            // Force Steady mode (owner report 2026-12-22): leaving the
+                            // stored mode untouched kept a Breathing/Streamlined pad
+                            // pulsing in the new colour. LedMode enum (flydigictl
+                            // config/beans.go): 0 Off, 1 Streamlined, 2 Breathing,
+                            // 3 Gradient, 4 Feedback, 5 Steady.
+                            cfg.led.mode = 5; // LedModeSteady
                             return Ok(serialize_config_v1(&cfg));
                         }
                         DeviceConfigOp::SetLedV1Streamlined { speed, brightness } => {
@@ -1217,6 +1221,9 @@ mod tests {
         expected_cfg.led.color0 = [255, 0, 0];
         expected_cfg.led.color1 = [255, 0, 0];
         expected_cfg.led.light = 255; // brightness 100% → byte 255
+                                      // Steady forces mode 5 (owner report 2026-12-22): a breathing pad must
+                                      // stop pulsing, not just recolor. Backup mode here is 0.
+        expected_cfg.led.mode = 5;
         let expected_blob = serialize_config_v1(&expected_cfg);
         let mut r = DeviceOpRunner::new(
             DeviceConfigOp::SetLedV1Steady {
@@ -1244,6 +1251,45 @@ mod tests {
         let res = r.tick(&mut io, t).unwrap().unwrap();
         assert!(res.contains("поколение V1"), "{res}");
         assert!(!dir.join(JOURNAL_FILE_NAME).exists(), "журнал очищен");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn set_led_v1_steady_stops_a_breathing_pad() {
+        // Regression (owner report 2026-12-22): a V2 stored in Breathing mode
+        // kept pulsing after «steady» because the mode was left untouched.
+        // Steady must force mode 5 regardless of the stored mode.
+        let dir = tmp_dir("v1led_breathing");
+        let now = Instant::now();
+        let mut breathing_cfg = parse_config_v1(&v1_blob()).unwrap();
+        breathing_cfg.led.mode = 2; // LedModeBreathing
+        let backup_blob = serialize_config_v1(&breathing_cfg);
+        let mut r = DeviceOpRunner::new(
+            DeviceConfigOp::SetLedV1Steady {
+                rgb: [0, 255, 0],
+                brightness: Some(80),
+            },
+            now,
+        )
+        .with_backup_dir(dir.clone());
+        let mut io = MockIo::default();
+        let mut t = now;
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&backup_blob, false) {
+            r.feed(&p);
+        }
+        r.tick(&mut io, t);
+        // The prepared blob (Basic LED mode byte at offset 15) is Steady now.
+        assert_eq!(r.new_blob[15], 5, "steady обязан переключить режим на 5");
+        assert_eq!(r.new_blob[14], 32, "header LED не трогаем");
+        drive_write_for(&mut io, &mut r, &mut t, false);
+        assert_eq!(r.phase, Phase::ReadBack);
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&r.new_blob.clone(), false) {
+            r.feed(&p);
+        }
+        let res = r.tick(&mut io, t).unwrap().unwrap();
+        assert!(res.contains("поколение V1"), "{res}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
