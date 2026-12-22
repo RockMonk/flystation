@@ -886,7 +886,12 @@ impl LedConfig {
         self.config_type = 0;
         self.loop_start = 0;
         self.loop_end = 5;
-        self.loop_time = 100u8.saturating_sub(speed.min(100));
+        // loop_time = 100 − speed, but never 0: the firmware treats 0 as a
+        // no-delay turbo mode that is unrealistically fast (owner report
+        // 2026-12-22: speed 100 frantic, 99 already fine). Clamp to 1 so the
+        // top of the slider is the fastest *normal* frame period; there is no
+        // integer between 99 and 100 on the device anyway.
+        self.loop_time = (100u8.saturating_sub(speed.min(100))).max(1);
         self.rgb_num = 5;
         self.light_scale = brightness;
         const FRAMES: [[[u8; 3]; LED_UNITS_PER_GROUP]; 5] = [
@@ -1277,6 +1282,29 @@ mod tests {
                 .all(|u| *u == [0, 0, 0]),
             "группы за пределами палитры обязаны остаться чёрными"
         );
+    }
+
+    #[test]
+    fn streamlined_speed_100_clamps_loop_time_to_1() {
+        // Owner report 2026-12-22: speed 100 → loop_time 0 is a no-delay turbo
+        // mode (unrealistically fast); 99 (loop_time 1) is already fine. The
+        // top of the slider must not hit 0 — clamp to the fastest normal period.
+        let mut d = vec![0u8; LED_BLOB_LEN];
+        d[1] = 1;
+        let mut cfg = parse_led_config(&d).unwrap();
+        cfg.set_streamlined(100, 70);
+        assert_eq!(cfg.loop_time, 1, "speed 100 не должен давать loop_time 0");
+        cfg.set_streamlined(99, 70);
+        assert_eq!(cfg.loop_time, 1);
+        cfg.set_streamlined(0, 70);
+        assert_eq!(cfg.loop_time, 100);
+        cfg.set_streamlined(50, 70);
+        assert_eq!(cfg.loop_time, 50);
+        // Every speed in the range yields a non-zero period.
+        for speed in 0..=100u8 {
+            cfg.set_streamlined(speed, 70);
+            assert!(cfg.loop_time >= 1, "speed {speed}: loop_time не 0");
+        }
     }
 
     #[test]
