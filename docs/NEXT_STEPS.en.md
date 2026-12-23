@@ -114,9 +114,9 @@ Owner report: X/Y inverted (Z not checked). Root cause was in code:
 positive signs of the same convention (pitch down+, yaw right+, roll right+ —
 roll aligned with Switch Pro, not live-verified on V1). Vader 3 Pro keeps the
 SDL minuses until hardware verification; Apex 4 / Vader 2 untouched. Parsing
-tests added. **Owner action:** remove the manual `invert_x`/`invert_y` from
-the V4P profiles (queens-domain/advanced/Desktop/Elden-Ring/fps) — otherwise
-double inversion; then live re-check all axes.
+tests added. **OWNER-CONFIRMED (2026-12-22):** the manual `invert_x`/`invert_y`
+were removed from the V4P profiles — "the gyro on the Vader 4 Pro works
+correctly". Roll was not separately live-checked on V1.
 
 ### 2.4. Live check of the new LED streamlined range (Vader 2)
 The period range moved from the effective 7..0 to 28..5 (entirely inside the

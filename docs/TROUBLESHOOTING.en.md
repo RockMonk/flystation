@@ -64,6 +64,24 @@ In XInput, evdev FF_RUMBLE carries only the two main motors. So LT is mapped to 
 
 The overall rumble level is set by the profile field `rumble_level` and the slider in "Rumble feedback". The test applies the draft level immediately; game rumble changes after "Apply".
 
+## Lighting (LED): writes take time / do not survive a pad power-off
+
+**An LED write over 2.4G can take ~10–20 s — that is normal.** The dongle drops
+~15–20% of the config-read packets, so the daemon tops them up with repeated
+requests until the whole blob assembles (backup → write → read-back). The old
+"read-back mismatch" error meant the daemon gave up too early; the retry budget
+is now higher and the write goes through. On a mismatch the daemon rolls the
+config back to the backup (safety model), so a write cannot corrupt settings.
+
+**A static colour on the Vader 2 is mode 0** (not 5 as on the V4P): the V1
+generation's Basic LED enum is different. If the colour "pulses", update the
+daemon (fix 2026-12-23) and pick the static mode.
+
+**For now the LED lasts until the pad powers off.** A config/LED write reaches
+the working copy (RAM); the flash commit (`SaveFlashConfig`, DInput command 80/3)
+has been found but is not wired in yet — persistence is in progress (NEXT_STEPS
+§2.5). After a power off/on the lighting returns to what is stored in flash.
+
 ## Service and logs
 
 Service management is in the UI under "Settings": install/remove the service and start/stop the service. The unit file lives at `contrib/systemd/flystationd.service`.
