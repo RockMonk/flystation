@@ -3399,3 +3399,19 @@ SHA256: AppImage bb09eacb2b93f5e05a2c1edc7a7d35cf4d2a559dc76ae78be2fe27208c77aa1
   x86_64-pc-windows-msvc), fmt OK. Демон перезапущен; владелец подтвердил ровный
   статический цвет через UI. Осталось: проблема 3 (персистентность, SaveFlashConfig
   для DInput V1 — команда не документирована) и CLI led-команды для V1 (бэклог).
+
+2026-12-23 — Персистентность LED: DInput-команда коммита SaveFlashConfig найдена (80/3)
+Файлы: docs/NEXT_STEPS.md, docs/NEXT_STEPS.en.md (исследование; код пока не менялся).
+Проблема 3 (LED не переживает выключение пада): запись идёт в working-RAM, нужен
+  коммит во flash. DInput-команда найдена в JochemKuipers/flydigi-spacestation-linux
+  (dinput_proto.py, DongleCommand.GetFlashSaveConfigCmd) и подтверждена декомпиляцией
+  Space Station 3.4.4.3 (PureRGB docs/rgb-protocols/flydigi.md, SubFunc_SaveFlashConfig):
+  пакет 15 байт [05, 80, 3, tag0, tag1, checksum], checksum=сумма байтов 0..4, НЕ
+  паддить до 32 (fw игнорирует). ACK коммита: репорт [3]==80,[4]==3 (часто молчит).
+  Это DInput-вариант subcmd 80/3 (openflydigi3 Apex4 XInput). Нюансы: слать сразу
+  после записи (промежуточное чтение сбрасывает stage, V4P fw6.9.x); JochemKuipers на
+  V4P fw6.9.x tags(0,0) НЕ коммитит (persist не решён) — возможно нужен счётчик версии
+  (Apex4 читает subcmd 80/2, шлёт counter+1); в DInput два старта LED: обычный 05 E7
+  (231, наш) и flash 05 E6 (230, со startIdx) — офиц. приложение шлёт flash-путь.
+  Стендовый тест target/test_save.py (write LED + save 80/3) готов; пад отключился до
+  запуска. Нужно: подключить пад → write+save → выкл/вкл → проверить персистентность.

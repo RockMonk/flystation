@@ -151,21 +151,29 @@ gave speed 100 → loop_time 0 — the firmware's no-delay turbo mode. Now
 loop_time = max(1, 100−speed): the top of the slider is the fastest normal
 period (like 99). Test across the whole 0..100 range (never 0). Owner confirmed
 the V4P lighting works correctly.
-**Issue 3 (LED not preserved across pad power-off/on) — root cause found, needs
-hardware verification.** A config/LED write only reaches the working copy
-(RAM); the official app follows it with a `SaveFlashConfig` commit to flash —
-without it the colour vanishes on power-off. Confirmed by two independent ports
-of the official service: openflydigi3 (Apex 4, XInput: subcmd 80/3 + a version
-counter) and openflydigi (Apex 5, NewXInput: command 166 [versionLo,
-versionHi]). BUT those are different protocol generations; our V4P is DInput V1
-(235/234/229/231, flydigictl reference), and flydigictl has NO save-to-flash
-command. The exact DInput commit command is not documented in the available
-references — guessing and sending it to the pad is not allowed (safety model).
-Plan: (1) reproduce the revert on a powered-on pad; (2) determine the DInput V1
-commit command (capture the official app's traffic, or probe candidates by ACK);
-(3) implement the commit under the safety model (backup → write → read-back →
-rollback), verified models only. Until then LED writes are "until the pad powers
-off" (document honestly).
+**Issue 3 (LED not preserved across pad power-off/on) — the commit command is
+FOUND, needs hardware verification.** A config/LED write only reaches the working
+copy (RAM); a `SaveFlashConfig` commit to flash is required. **The DInput commit
+command was found** in `JochemKuipers/flydigi-spacestation-linux`
+(`dinput_proto.py`, `DongleCommand.GetFlashSaveConfigCmd`) and confirmed by the
+Space Station 3.4.4.3 decompilation (PureRGB `docs/rgb-protocols/flydigi.md`,
+`SubFunc_SaveFlashConfig`): a **15-byte packet `[05, 80, 3, tag0, tag1,
+checksum]`**, checksum = sum of bytes 0..4; do NOT pad to 32 bytes (the firmware
+ignores padded OUTs). The commit ACK is a report with `[3]==80, [4]==3` (the
+reply is often silent). This is the DInput variant of the same subcmd 80/3 that
+openflydigi3 uses for Apex 4 XInput. Caveats from the references: (a) send it
+IMMEDIATELY after the write — an intervening config read drops the stage (V4P fw
+6.9.x); (b) JochemKuipers found that on V4P fw 6.9.x tags(0,0) did NOT commit
+("reverts after idle", persist unsolved) — a version counter may be required
+(Apex 4 reads it via subcmd 80/2 and sends counter+1); (c) DInput has TWO LED
+write starts: "normal" `05 E7`(231, ours) and "flash" `05 E6`(230, with startIdx)
+— the official app uses the flash path, so 230 may write persistently; (d) short
+12–15-byte OUTs are intentional. A bench test `target/test_save.py` (write LED +
+save 80/3) is ready, but the pad disconnected before it ran. Plan: (1) owner
+reconnects the pad; (2) write LED + save 80/3 → power off/on → read (check
+persistence); (3) if tags(0,0) does not commit, try the version counter / flash
+LED 230; (4) implement the commit under the safety model, verified models only.
+Until then LED writes are "until the pad powers off" (document honestly).
 
 ## 3. Remaining backlog (from the previous plan, refreshed)
 
