@@ -9,7 +9,7 @@ Written in **Rust**, GUI on **iced**, running on **Linux and Windows**.
 
 **[Русская версия / Russian version](./README.ru.md)**
 
-> ## ⚠️ Early alpha — v0.3.0-alpha
+> ## ⚠️ Early alpha — v0.3.1-alpha
 > This is an **early alpha** release. The core is covered by **560+ automated tests**
 > (unit, property-based, fuzzing, mock-IPC integration) and runs on real hardware,
 > but only some device paths have been hardware-verified (see the honest status
@@ -80,7 +80,7 @@ talk to the daemon over a Unix-socket JSON IPC.
 
 | Device / mode | What was tested |
 |---|---|
-| **Flydigi Vader 4 Pro** (2.4G dongle, DInput, V1 protocol `04b4:2412`) | All buttons incl. M1–M4/C/Z, sticks, triggers, gyro, D-pad; remapping, profiles, Shift layers, combos, zones, radial menu, gyro→mouse; gyro→stick incl. small-movement precision (live-checked 2026-12-21); rumble patterns live; active-pad switcher with a second pad (Vader 2); LED & stick-curve writes, config backup/restore (LED applies until pad power-off — flash persistence in progress); macro recording. Gyro axis signs in V1 DInput fixed to the V2/Switch Pro convention (2026-12-21; owner-confirmed 2026-12-22). |
+| **Flydigi Vader 4 Pro** (2.4G dongle, DInput, V1 protocol `04b4:2412`) | All buttons incl. M1–M4/C/Z, sticks, triggers, gyro, D-pad; remapping, profiles, Shift layers, combos, zones, radial menu, gyro→mouse; gyro→stick incl. small-movement precision (live-checked 2026-12-21); rumble patterns live; active-pad switcher with a second pad (Vader 2); LED & stick-curve writes, config backup/restore (LED persists across pad power-off — full 840 B config 84/84 → 500 ms → full 500 B LED 50/50; owner-confirmed on hardware including daemon write + power-cycle 2026-12-24; macro recording. Gyro axis signs in V1 DInput fixed to the V2/Switch Pro convention (2026-12-21; owner-confirmed 2026-12-22). |
 | **Vader 4 Pro in XInput mode** (dongle `045e:028e`, evdev/xpad) | Connection, buttons/sticks, Xbox layout, profile separation, rumble |
 | **Vader 4 Pro in Switch Pro mode over Bluetooth** (`057e:2009`) | Buttons, D-pad, sticks, HD rumble, IMU gyro→mouse (axis mapping confirmed), no double input |
 | **Flydigi Vader 2 / Vader 2 Pro** (`04b4:2412`, DeviceType 20/21/22/23) | Model detection via `0xEC` info response, packed 12-bit gyro parsing (gyro live-verified 2026-12-21), **LED writes** (steady = mode 0, owner-confirmed 2026-12-23; streamlined live-verified 2026-12-21, speed range remapped slower; the reader tops up lost 2.4G packets so a write can take ~10–20 s; LED applies until pad power-off — flash persistence in progress); full config writes enabled (the write path is hardware-verified by the LED patch); **rumble** — strength + duration adjustable and sustained, overall level adjustable (hardware-verified 2026-12-15/21: V1 motors auto-stop, so the daemon refreshes the `0x0F` command every 50 ms while active); rumble patterns live; active-pad switcher with a second pad (V4P) |
@@ -108,12 +108,12 @@ talk to the daemon over a Unix-socket JSON IPC.
 
 ## Download & run (AppImage, early alpha)
 
-Grab `FlyStation-0.3.0-alpha-x86_64.AppImage` from
+Grab `FlyStation-0.3.1-alpha-x86_64.AppImage` from
 [Releases](https://github.com/RockMonk/flystation/releases):
 
 ```bash
-chmod +x FlyStation-0.3.0-alpha-x86_64.AppImage
-./FlyStation-0.3.0-alpha-x86_64.AppImage
+chmod +x FlyStation-0.3.1-alpha-x86_64.AppImage
+./FlyStation-0.3.1-alpha-x86_64.AppImage
 ```
 
 The AppImage bundles the GUI, the daemon and the CLI; the GUI auto-starts the

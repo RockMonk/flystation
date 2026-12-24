@@ -395,32 +395,90 @@ pub async fn stop_rumble_preview() -> Result<(), String> {
     }
 }
 
-/// Device LED config: the daemon queues the read in the session,
-/// so the first call may return a "being read" error —
-/// the calling code retries the request after a second.
-pub async fn load_led_config(force: bool) -> Result<String, String> {
-    match req(Request::GetLedConfig { force }, Duration::from_secs(2)).await {
-        Ok(resp) if resp.ok => resp
-            .led_summary
-            .ok_or_else(|| "сервис не вернул LED-конфиг".to_string()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
-        Err(e) => Err(e),
-    }
+/// The daemon queues config reads in the session and answers
+/// "… читается из устройства, повторите через секунду" until the result
+/// is cached. Poll until the summary or a real error arrives: returning
+/// that answer as an error left the Device page showing "читается"
+/// indefinitely, because the tick does not auto-retry after an error
+/// (owner report 2026-12-24: config reading appeared to hang >5 min).
+const CONFIG_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// 720 polls × 250 ms = 180 s, covering a read queued behind another
+/// config operation and a slow packet-by-packet read on a lossy link.
+const CONFIG_READ_POLLS: usize = 720;
+
+fn is_being_read_error(error: &str) -> bool {
+    error.contains("читается")
 }
 
-/// Main device config (read-only, summary from the daemon).
-pub async fn load_device_config(force: bool) -> Result<String, String> {
-    match req(Request::GetDeviceConfig { force }, Duration::from_secs(2)).await {
-        Ok(resp) if resp.ok => resp
-            .device_summary
-            .ok_or_else(|| "сервис не вернул конфиг устройства".to_string()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
-        Err(e) => Err(e),
+async fn poll_config_summary<F, Fut>(
+    force: bool,
+    max_polls: usize,
+    interval: Duration,
+    mut fetch: F,
+) -> Result<String, String>
+where
+    F: FnMut(bool) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    // `force` applies to the first request only: repeating it would clear
+    // the cached summary/error and queue the read again on every poll.
+    let mut force = force;
+    for poll in 0..max_polls {
+        match fetch(force).await {
+            Ok(summary) => return Ok(summary),
+            Err(e) if is_being_read_error(&e) => {
+                if poll + 1 >= max_polls {
+                    break;
+                }
+                force = false;
+                tokio::time::sleep(interval).await;
+            }
+            Err(e) => return Err(e),
+        }
     }
+    Err("превышено время ожидания чтения конфига из устройства (180 с)".into())
+}
+
+/// Device LED config summary, waiting for the daemon's queued read.
+pub async fn load_led_config(force: bool) -> Result<String, String> {
+    poll_config_summary(
+        force,
+        CONFIG_READ_POLLS,
+        CONFIG_POLL_INTERVAL,
+        |force| async move {
+            match req(Request::GetLedConfig { force }, Duration::from_secs(2)).await {
+                Ok(resp) if resp.ok => resp
+                    .led_summary
+                    .ok_or_else(|| "сервис не вернул LED-конфиг".to_string()),
+                Ok(resp) => Err(resp
+                    .error
+                    .unwrap_or_else(|| "сервис ответил ошибкой".into())),
+                Err(e) => Err(e),
+            }
+        },
+    )
+    .await
+}
+
+/// Main device config summary, waiting for the daemon's queued read.
+pub async fn load_device_config(force: bool) -> Result<String, String> {
+    poll_config_summary(
+        force,
+        CONFIG_READ_POLLS,
+        CONFIG_POLL_INTERVAL,
+        |force| async move {
+            match req(Request::GetDeviceConfig { force }, Duration::from_secs(2)).await {
+                Ok(resp) if resp.ok => resp
+                    .device_summary
+                    .ok_or_else(|| "сервис не вернул конфиг устройства".to_string()),
+                Ok(resp) => Err(resp
+                    .error
+                    .unwrap_or_else(|| "сервис ответил ошибкой".into())),
+                Err(e) => Err(e),
+            }
+        },
+    )
+    .await
 }
 
 /// Wait for the LED write to actually complete in the daemon.
@@ -432,9 +490,9 @@ pub async fn load_device_config(force: bool) -> Result<String, String> {
 /// The sleep is async: the runtime thread is not blocked (audit P2).
 async fn wait_led_write_done() -> Result<(), String> {
     // Consecutive transport errors abort the wait (audit stage 4):
-    // the daemon dying mid-write previously meant a full 60 s wait.
+    // the daemon dying mid-write previously meant a full-length wait.
     let mut transport_errors = 0u32;
-    for _ in 0..120 {
+    for _ in 0..360 {
         tokio::time::sleep(Duration::from_millis(500)).await;
         match req(
             Request::GetLedConfig { force: false },
@@ -448,7 +506,7 @@ async fn wait_led_write_done() -> Result<(), String> {
                 let e = resp
                     .error
                     .unwrap_or_else(|| "сервис ответил ошибкой".into());
-                if e.contains("читается") {
+                if is_being_read_error(&e) {
                     continue;
                 }
                 return Err(e);
@@ -463,7 +521,7 @@ async fn wait_led_write_done() -> Result<(), String> {
             }
         }
     }
-    Err("превышено время ожидания записи LED (60 с)".into())
+    Err("превышено время ожидания записи LED (180 с)".into())
 }
 
 /// Writing LED steady via the daemon (safety model: backup → write →
@@ -574,5 +632,47 @@ mod tests {
             .await
             .expect_err("несуществующий каталог — ошибка");
         assert!(err.contains("не удалось записать"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn poll_config_summary_waits_for_being_read_then_succeeds() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let forces = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls2 = calls.clone();
+        let forces2 = forces.clone();
+        let result = poll_config_summary(true, 10, Duration::from_millis(1), move |force| {
+            let calls = calls2.clone();
+            let forces = forces2.clone();
+            async move {
+                forces.lock().unwrap().push(force);
+                if calls.fetch_add(1, Ordering::SeqCst) < 3 {
+                    Err("LED читается из устройства, повторите через секунду".to_string())
+                } else {
+                    Ok("summary".to_string())
+                }
+            }
+        })
+        .await;
+        assert_eq!(result.unwrap(), "summary");
+        // `force` is passed on the first poll only.
+        assert_eq!(*forces.lock().unwrap(), vec![true, false, false, false]);
+    }
+
+    #[tokio::test]
+    async fn poll_config_summary_returns_real_error_and_times_out() {
+        let err = poll_config_summary(false, 10, Duration::from_millis(1), |_| async {
+            Err::<String, _>("устройство не отвечает".to_string())
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err, "устройство не отвечает");
+        let err = poll_config_summary(false, 3, Duration::from_millis(1), |_| async {
+            Err::<String, _>("конфиг читается из устройства, повторите через секунду".to_string())
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("превышено время ожидания"), "{err}");
     }
 }

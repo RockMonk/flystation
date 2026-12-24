@@ -77,10 +77,13 @@ config back to the backup (safety model), so a write cannot corrupt settings.
 generation's Basic LED enum is different. If the colour "pulses", update the
 daemon (fix 2026-12-23) and pick the static mode.
 
-**For now the LED lasts until the pad powers off.** A config/LED write reaches
-the working copy (RAM); the flash commit (`SaveFlashConfig`, DInput command 80/3)
-has been found but is not wired in yet — persistence is in progress (NEXT_STEPS
-§2.5). After a power off/on the lighting returns to what is stored in flash.
+**LED persists across pad power-off/on (Vader 4 Pro, fw 6.9.3.3).**
+The write sequence follows the official DInput `BuildDataAndWrite`: first the
+full 840-byte main config is read and re-sent unchanged (84/84 parcels, command
+234), then a 500 ms pause, then the full 500-byte LED blob (50/50 parcels,
+command 231), followed by a read-back check. The omit-last + `SaveFlashConfig`
+80/3 scheme and the 49-parcel LED write did not survive a power-cycle.
+Owner-confirmed on hardware 2026-12-24 through the daemon: the written colour survived a power-cycle.
 
 ## Service and logs
 

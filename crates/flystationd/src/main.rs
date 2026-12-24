@@ -599,7 +599,9 @@ fn run_session_inner(
                             "обнаружена незавершённая запись конфига (журнал намерения), откат к бэкапу"
                         );
                         let is_led = op.is_led();
-                        device_op = Some(device_op::DeviceOpRunner::new(op, Instant::now()));
+                        let mut runner = device_op::DeviceOpRunner::new(op, Instant::now());
+                        runner.set_device_model(v1_model.name());
+                        device_op = Some(runner);
                         if let Ok(mut s) = shared_state.lock() {
                             s.device_op_busy = true;
                             s.busy_device_op_is_led = is_led;

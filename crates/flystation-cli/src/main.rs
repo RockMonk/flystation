@@ -1292,7 +1292,7 @@ fn daemon_get_blob(
                  для нестандартного config_id остановите демона и используйте --force-direct"
             );
         }
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(180);
         let mut first = true;
         loop {
             let req = Request::GetDeviceBlob { led, force: first };
@@ -1356,7 +1356,7 @@ fn daemon_write_blob(led: bool, blob: &[u8], config_id: u8) -> anyhow::Result<St
         }
         Err(e) => anyhow::bail!("демон недоступен ({e}); запустите flystationd"),
     }
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(180);
     loop {
         let req = if led {
             Request::GetLedConfig { force: false }
