@@ -1284,7 +1284,7 @@ checksum = "8bf7cc16383c4b8d58b9905a8509f02926ce3058053c056376248d958c9df1e8"
 
 [[package]]
 name = "flydigi-proto"
-version = "0.3.0-alpha"
+version = "0.3.1-alpha"
 dependencies = [
  "bitflags 2.13.2",
  "encoding_rs",
@@ -1296,7 +1296,7 @@ dependencies = [
 
 [[package]]
 name = "flystation-cli"
-version = "0.3.0-alpha"
+version = "0.3.1-alpha"
 dependencies = [
  "anyhow",
  "clap",
@@ -1313,7 +1313,7 @@ dependencies = [
 
 [[package]]
 name = "flystation-ipc"
-version = "0.3.0-alpha"
+version = "0.3.1-alpha"
 dependencies = [
  "dirs 6.0.0",
  "input-engine",
@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "flystation-ui"
-version = "0.3.0-alpha"
+version = "0.3.1-alpha"
 dependencies = [
  "dirs 6.0.0",
  "flystation-ipc",
@@ -1340,7 +1340,7 @@ dependencies = [
 
 [[package]]
 name = "flystationd"
-version = "0.3.0-alpha"
+version = "0.3.1-alpha"
 dependencies = [
  "anyhow",
  "ctrlc",
@@ -1975,7 +1975,7 @@ dependencies = [
 
 [[package]]
 name = "input-engine"
-version = "0.3.0-alpha"
+version = "0.3.1-alpha"
 dependencies = [
  "flydigi-proto",
  "proptest",
@@ -3092,7 +3092,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platform"
-version = "0.3.0-alpha"
+version = "0.3.1-alpha"
 dependencies = [
  "evdev",
  "flydigi-proto",
@@ -4421,7 +4421,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vdev"
-version = "0.3.0-alpha"
+version = "0.3.1-alpha"
 
 [[package]]
 name = "version_check"

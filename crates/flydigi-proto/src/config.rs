@@ -1,18 +1,23 @@
 //! V1 device config blobs (Phase 5); format per flydigictl
 //! (`pkg/flydigi/config` + `pkg/flydigi/protocol/dinput`).
 //!
-//! Transport: reading — command 235 (main config, 52 packets) or 229
-//! (LED, 49 packets); each reply report carries the packet index in byte 3,
-//! 10 data bytes in bytes 5..15, and the command echo in byte 15. Writing — commands
-//! 234/231, 14-byte packets; the ACK is a report with the same echo and the packet number
+//! Transport: reading — command 235 (main config: 52 packets on legacy/V1,
+//! 84 packets on V4P config v1.3) or 229 (LED, 50 packets on V4P fw 6.9.3.3);
+//! each reply report carries the packet index in byte 3, 10 data bytes in
+//! bytes 5..15, and the command echo in byte 15. Writing — commands 234/231,
+//! 14-byte packets; the ACK is a report with the same echo and the packet number
 //! in byte 3. Pure logic with no I/O: the transport lives in the CLI/daemon.
 
 use crate::v1::{CMD_READ_CONFIG, CMD_READ_LED_CONFIG, CMD_WRITE_CONFIG, CMD_WRITE_LED_CONFIG};
 
 pub const PARCEL_LEN: usize = 10;
 pub const PACKET_LEN: usize = 14;
+/// Legacy/Vader 2 config packet count. V4P config v1.3 carries its parcel
+/// count in byte 2 (84 on live fw 6.9.3.3) and `ConfigReader` grows to it.
 pub const CONFIG_PACKETS: usize = 52;
-pub const LED_PACKETS: usize = 49;
+/// V4P fw 6.9.3.3 returns 50 LED packets (0..49), 500 bytes:
+/// 20-byte header + 16 groups × 10 units × 3 bytes.
+pub const LED_PACKETS: usize = 50;
 pub const CONFIG_BLOB_LEN: usize = CONFIG_PACKETS * PARCEL_LEN;
 pub const LED_BLOB_LEN: usize = LED_PACKETS * PARCEL_LEN;
 const INNER_CONFIG: u8 = 34;
@@ -78,6 +83,7 @@ pub enum FeedOutcome {
 /// between attempts.
 #[derive(Debug, Clone)]
 pub struct ConfigReader {
+    base_total: usize,
     total: usize,
     received: usize,
     got: Vec<bool>,
@@ -88,6 +94,7 @@ impl ConfigReader {
     pub fn new(led: bool) -> Self {
         let total = if led { LED_PACKETS } else { CONFIG_PACKETS };
         Self {
+            base_total: total,
             total,
             received: 0,
             got: vec![false; total],
@@ -95,9 +102,22 @@ impl ConfigReader {
         }
     }
     pub fn reset(&mut self) {
+        self.total = self.base_total;
         self.received = 0;
+        self.got.resize(self.total, false);
         self.got.iter_mut().for_each(|g| *g = false);
+        self.buf.resize(self.total * PARCEL_LEN, 0);
         self.buf.iter_mut().for_each(|b| *b = 0);
+    }
+    /// Grow the accumulator for a larger config transfer (V4P config v1.3
+    /// has 84 parcels, legacy V1/V2 52). Existing packets are preserved.
+    fn grow(&mut self, total: usize) {
+        if total <= self.total {
+            return;
+        }
+        self.got.resize(total, false);
+        self.buf.resize(total * PARCEL_LEN, 0);
+        self.total = total;
     }
     /// Feed a report; the outcome is [`FeedOutcome`]. A packet with a new index
     /// is accepted regardless of order; a repeat yields `Duplicate`.
@@ -106,6 +126,11 @@ impl ConfigReader {
             return FeedOutcome::Invalid;
         }
         let idx = report[3] as usize;
+        // Config v1.3+: parcel 0 carries the parcel count in byte 2
+        // (`01 03 54 ...` on live Vader 4 Pro = 84 parcels × 10 = 840 B).
+        if !led && idx == 0 && report.len() >= 8 && report[5] == 1 && report[6] >= 3 {
+            self.grow(report[7] as usize);
+        }
         if idx >= self.total || self.got[idx] {
             return if idx < self.total {
                 FeedOutcome::Duplicate
@@ -778,8 +803,9 @@ pub fn serialize_config_v1(cfg: &DeviceConfigV1) -> Vec<u8> {
     out
 }
 
-/// LED config (`NewLedConfigBean`): 20-byte header + RGB groups.
-/// flydigictl reads 15 groups of 10 units — there is not enough data for 16 groups.
+/// LED config (`NewLedConfigBean`): 20-byte header + 16 groups × 10 RGB units.
+/// Live V4P fw 6.9.3.3 returns all 50 packets (500 bytes); the 16th group
+/// starts at byte 470 (earlier code stopped at 49 packets and truncated it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedConfig {
     pub version: [u8; 2],
@@ -795,7 +821,7 @@ pub struct LedConfig {
     pub units: Vec<[u8; 3]>,
 }
 
-pub const LED_GROUPS_READ: usize = 15;
+pub const LED_GROUPS_READ: usize = 16;
 pub const LED_UNITS_PER_GROUP: usize = 10;
 
 pub fn parse_led_config(data: &[u8]) -> Result<LedConfig, String> {
@@ -846,15 +872,13 @@ pub fn serialize_led_config(cfg: &LedConfig) -> Vec<u8> {
     out
 }
 
-/// Blob for LED writing: the device stores exactly LED_BLOB_LEN bytes
-/// (49 packets) and does not acknowledge the 50th data packet, as shown by a live
-/// write test of a 500-byte steady blob (16 groups). So the write serialization
-/// is truncated/zero-padded to 490 bytes: for steady the extra
-/// 16th group is entirely zero; for other modes the missing tail is
-/// zeros, which the device returns on read anyway.
+/// Blob for LED writing: the full 500-byte DInput LED blob (16 groups,
+/// 50 data parcels). Writing all 50 parcels (instead of truncating to 49)
+/// is what the official DInput path does and is required for persistence.
 pub fn serialize_led_write_blob(cfg: &LedConfig) -> Vec<u8> {
     let mut out = serialize_led_config(cfg);
     out.resize(LED_BLOB_LEN, 0);
+    out.truncate(LED_BLOB_LEN);
     out
 }
 
@@ -1318,6 +1342,90 @@ mod tests {
         assert_eq!(write_ack(&r, false), Some(7));
         r[1] = 0xFE;
         assert_eq!(write_ack(&r, false), None);
+    }
+
+    #[test]
+    fn config_reader_grows_for_v4p_840_byte_config() {
+        // V4P config v1.3: packet 0 carries version 1.3 and the parcel count
+        // in byte 2 (84 → 840 bytes). Legacy 52-packet configs stay 520.
+        let mut blob = vec![0u8; 84 * PARCEL_LEN];
+        blob[0] = 1;
+        blob[1] = 3;
+        blob[2] = 84;
+        let mut reader = ConfigReader::new(false);
+        for i in 0..84 {
+            let mut r = [0u8; 32];
+            r[0] = 0x04;
+            r[3] = i as u8;
+            r[5..15].copy_from_slice(&blob[i * 10..i * 10 + 10]);
+            r[15] = CMD_READ_CONFIG;
+            assert_eq!(reader.feed(&r, false), FeedOutcome::Accepted, "packet {i}");
+        }
+        assert!(reader.is_finished());
+        assert_eq!(reader.data().unwrap(), &blob[..]);
+        // Reset returns to the legacy size: a later 52-packet read is not
+        // stuck waiting for packets 52..83.
+        reader.reset();
+        for i in 0..CONFIG_PACKETS {
+            let mut r = [0u8; 32];
+            r[0] = 0x04;
+            r[3] = i as u8;
+            r[5..15].copy_from_slice(&sample_blob()[i * 10..i * 10 + 10]);
+            r[15] = CMD_READ_CONFIG;
+            assert_eq!(reader.feed(&r, false), FeedOutcome::Accepted, "legacy {i}");
+        }
+        assert!(reader.is_finished());
+    }
+
+    #[test]
+    fn config_reader_grows_when_packet_zero_arrives_late() {
+        // Packet 0 carries the parcel count; if it is lost and arrives only
+        // on a later retry, the packets already accepted (1..51) must survive
+        // the grow, and the V4P tail 52..83 must then complete the blob.
+        let mut blob = vec![0u8; 84 * PARCEL_LEN];
+        blob[0] = 1;
+        blob[1] = 3;
+        blob[2] = 84;
+        for (i, b) in blob.iter_mut().enumerate().skip(10) {
+            *b = i as u8;
+        }
+        let packet = |i: usize| {
+            let mut r = [0u8; 32];
+            r[0] = 0x04;
+            r[3] = i as u8;
+            r[5..15].copy_from_slice(&blob[i * 10..i * 10 + 10]);
+            r[15] = CMD_READ_CONFIG;
+            r
+        };
+        let mut reader = ConfigReader::new(false);
+        // Before packet 0 the reader is still at the legacy 52-packet size:
+        // the V4P tail is rejected without panicking.
+        assert_eq!(reader.feed(&packet(52), false), FeedOutcome::Invalid);
+        for i in 1..84 {
+            let want = if i < CONFIG_PACKETS {
+                FeedOutcome::Accepted
+            } else {
+                FeedOutcome::Invalid
+            };
+            assert_eq!(reader.feed(&packet(i), false), want, "packet {i}");
+        }
+        assert_eq!(reader.feed(&packet(0), false), FeedOutcome::Accepted);
+        assert_eq!(reader.received(), CONFIG_PACKETS);
+        for i in CONFIG_PACKETS..84 {
+            assert_eq!(reader.feed(&packet(i), false), FeedOutcome::Accepted);
+        }
+        assert!(reader.is_finished());
+        assert_eq!(reader.data().unwrap(), &blob[..]);
+    }
+
+    #[test]
+    fn led_write_uses_full_500_byte_blob() {
+        let blob = serialize_led_write_blob(&parse_led_config(&vec![0u8; LED_BLOB_LEN]).unwrap());
+        assert_eq!(blob.len(), 500);
+        let s = ConfigWriteSession::try_new(&blob, 0, true).unwrap();
+        // Header + 50 data parcels.
+        assert_eq!(s.parcel_count(), 51);
+        assert_eq!(&s.next_packet().unwrap()[..4], &[5, 231, 0, 50]);
     }
 
     #[test]

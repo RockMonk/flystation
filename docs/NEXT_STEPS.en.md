@@ -151,29 +151,19 @@ gave speed 100 → loop_time 0 — the firmware's no-delay turbo mode. Now
 loop_time = max(1, 100−speed): the top of the slider is the fastest normal
 period (like 99). Test across the whole 0..100 range (never 0). Owner confirmed
 the V4P lighting works correctly.
-**Issue 3 (LED not preserved across pad power-off/on) — the commit command is
-FOUND, needs hardware verification.** A config/LED write only reaches the working
-copy (RAM); a `SaveFlashConfig` commit to flash is required. **The DInput commit
-command was found** in `JochemKuipers/flydigi-spacestation-linux`
-(`dinput_proto.py`, `DongleCommand.GetFlashSaveConfigCmd`) and confirmed by the
-Space Station 3.4.4.3 decompilation (PureRGB `docs/rgb-protocols/flydigi.md`,
-`SubFunc_SaveFlashConfig`): a **15-byte packet `[05, 80, 3, tag0, tag1,
-checksum]`**, checksum = sum of bytes 0..4; do NOT pad to 32 bytes (the firmware
-ignores padded OUTs). The commit ACK is a report with `[3]==80, [4]==3` (the
-reply is often silent). This is the DInput variant of the same subcmd 80/3 that
-openflydigi3 uses for Apex 4 XInput. Caveats from the references: (a) send it
-IMMEDIATELY after the write — an intervening config read drops the stage (V4P fw
-6.9.x); (b) JochemKuipers found that on V4P fw 6.9.x tags(0,0) did NOT commit
-("reverts after idle", persist unsolved) — a version counter may be required
-(Apex 4 reads it via subcmd 80/2 and sends counter+1); (c) DInput has TWO LED
-write starts: "normal" `05 E7`(231, ours) and "flash" `05 E6`(230, with startIdx)
-— the official app uses the flash path, so 230 may write persistently; (d) short
-12–15-byte OUTs are intentional. A bench test `target/test_save.py` (write LED +
-save 80/3) is ready, but the pad disconnected before it ran. Plan: (1) owner
-reconnects the pad; (2) write LED + save 80/3 → power off/on → read (check
-persistence); (3) if tags(0,0) does not commit, try the version counter / flash
-LED 230; (4) implement the commit under the safety model, verified models only.
-Until then LED writes are "until the pad powers off" (document honestly).
+**Issue 3 (LED not preserved across pad power-off/on) — SOLVED and VERIFIED on
+hardware through the daemon (2026-12-24, Vader 4 Pro fw 6.9.3.3).** Tested and disproved: a bare
+full LED blob write (500 B, 50/50) and the omit-last (48/49) + `SaveFlashConfig`
+80/3 scheme — the colour did not survive a power-cycle. The working sequence
+confirmed by the owner on hardware: full main config 840 B unchanged (84/84
+parcels, command 234) → 500 ms pause → full LED blob 500 B (50/50 parcels,
+command 231). This matches the official DInput `BuildDataAndWrite`.
+Implemented in `DeviceOpRunner`: for Vader 4 Pro the current main config is
+read and sent through the config transport before the LED blob, then a 500 ms
+pause and the full LED write; rollback repeats the same sequence. LED
+constants are now 500 B (16 groups), and the config reader grows to 840 B from
+the v1.3 header. V1 Basic LED (Vader 2/2Pro) and unverified models do not get
+the prelude.
 
 ## 3. Remaining backlog (from the previous plan, refreshed)
 

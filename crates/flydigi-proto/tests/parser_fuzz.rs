@@ -96,11 +96,11 @@ proptest! {
     fn parse_led_config_never_panics(data in prop::collection::vec(any::<u8>(), 0..=600)) {
         match parse_led_config(&data) {
             Ok(cfg) => {
-                assert_eq!(cfg.units.len(), 150);
-                assert_eq!(serialize_led_config(&cfg).len(), 470);
+                assert_eq!(cfg.units.len(), 160);
+                assert_eq!(serialize_led_config(&cfg).len(), 500);
             }
             Err(_) => {
-                assert!(data.len() < 470);
+                assert!(data.len() < 500);
             }
         }
     }

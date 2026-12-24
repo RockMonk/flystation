@@ -22,10 +22,25 @@ use std::time::{Duration, Instant};
 pub const READ_TIMEOUT: Duration = Duration::from_millis(1200);
 /// How long to wait for an ACK for one write packet (a lost ACK is a normal situation).
 pub const ACK_TIMEOUT: Duration = Duration::from_millis(800);
+/// Consecutive packets that exhaust their ACK retries before the write
+/// stops waiting for ACKs. Live log 2026-12-24: every LED data ACK timed
+/// out, so each packet cost 3 sends × 800 ms and the write plus rollback
+/// ran for minutes, with config reads queued behind it. After this many
+/// unacked packets in a row the remaining packets are sent once each,
+/// spaced by UNACKED_PACKET_SPACING, and read-back decides the result;
+/// a mismatch still triggers the verified rollback.
+const MAX_CONSECUTIVE_UNACKED: u8 = 3;
+/// Spacing between packets once the ACK channel appears dead.
+const UNACKED_PACKET_SPACING: Duration = Duration::from_millis(20);
 /// Pause before re-requesting a read.
 pub const SETTLE: Duration = Duration::from_millis(150);
 /// Draining the hidraw queue before a request / after a lost ACK.
 pub const DRAIN: Duration = Duration::from_millis(30);
+/// Pause between the full main-config write and the full LED write on V4P.
+/// The official DInput `BuildDataAndWrite` sends the main config first, waits
+/// 500 ms, then sends the LED blob; a live power-cycle test confirmed that
+/// this sequence persists the LED across power-off (2026-12-24).
+pub const LED_PRELUDE_PAUSE: Duration = Duration::from_millis(500);
 /// Consecutive read attempts WITHOUT progress (not a single new packet)
 /// before giving up. A real Vader 2 on the 2.4G dongle loses ~15–20% of the
 /// transfer-235 packets on EVERY attempt, concentrated in the tail (indices
@@ -62,6 +77,10 @@ enum Phase {
     ReadInfo,
     /// SetLed*: read the current blob (backup).
     ReadBackup,
+    /// V4P LED write: read the full main config (840 B) that is re-sent
+    /// unchanged before the LED blob (official DInput BuildDataAndWrite order).
+    /// `rollback` selects the write phase to enter afterwards.
+    ReadAuxConfig { rollback: bool },
     /// SetLed*: write the new blob.
     WriteNew,
     /// SetLed*: read back what was written.
@@ -109,6 +128,11 @@ pub struct DeviceOpRunner {
     reader: ConfigReader,
     session: Option<ConfigWriteSession>,
     acked: bool,
+    /// Packets in a row that exhausted ACK retries in the current session.
+    consecutive_unacked: u8,
+    /// The ACK channel appears dead: send the remaining packets once,
+    /// spaced, and let read-back verify the outcome.
+    unacked_fast_mode: bool,
     backup: Vec<u8>,
     new_blob: Vec<u8>,
     write_blob: Vec<u8>,
@@ -124,6 +148,16 @@ pub struct DeviceOpRunner {
     device_model: Option<String>,
     /// Last blob read (cache for GetDeviceBlob).
     last_blob: Vec<u8>,
+    /// Full main config read for the V4P LED prelude (re-sent unchanged
+    /// before the LED blob). Kept for rollback after a failed read-back.
+    config_for_led: Vec<u8>,
+    /// The main-config prelude write of the current V4P LED write has
+    /// completed (the next write step is the LED blob itself).
+    prelude_write_done: bool,
+    /// Transport of the active read/write session: LED blob (229/231) or
+    /// main config (235/234). Differs from `blob_led` during the V4P
+    /// main-config prelude/read.
+    active_led: bool,
 }
 
 impl DeviceOpRunner {
@@ -167,6 +201,9 @@ impl DeviceOpRunner {
             backup_path_str: None,
             device_model: None,
             last_blob: Vec::new(),
+            config_for_led: Vec::new(),
+            prelude_write_done: false,
+            active_led: blob_led,
             stage: Stage::Drain,
             deadline: now + DRAIN,
             failures: 0,
@@ -175,12 +212,22 @@ impl DeviceOpRunner {
             progress_mark: 0,
             session: None,
             acked: false,
+            consecutive_unacked: 0,
+            unacked_fast_mode: false,
             backup_dir: default_backup_dir(),
             result: None,
         }
     }
 
-    /// The device model the blob is written for (intent journal).
+    /// Only the Vader 4 Pro has a confirmed LED persistence sequence:
+    /// full main config (840 B) → 500 ms → full LED blob (500 B).
+    /// Unverified models keep the plain LED path / remain read-only.
+    fn needs_led_prelude(&self) -> bool {
+        self.blob_led && self.device_model.as_deref() == Some("Vader 4 Pro")
+    }
+
+    /// The device model the blob is written for (intent journal and V4P
+    /// LED prelude selection).
     pub fn set_device_model(&mut self, model: &str) {
         self.device_model = Some(model.to_string());
     }
@@ -211,13 +258,15 @@ impl DeviceOpRunner {
     pub fn feed(&mut self, report: &[u8]) {
         match self.stage {
             Stage::Read => {
-                self.reader.feed(report, self.blob_led);
+                self.reader.feed(report, self.active_led);
             }
             Stage::Write => {
-                if let Some(ack) = write_ack(report, self.blob_led) {
+                if let Some(ack) = write_ack(report, self.active_led) {
                     if let Some(session) = self.session.as_mut() {
                         if session.on_ack(ack) {
                             self.acked = true;
+                            self.consecutive_unacked = 0;
+                            self.unacked_fast_mode = false;
                         }
                     }
                 }
@@ -255,7 +304,21 @@ impl DeviceOpRunner {
                     return None;
                 }
                 if self.phase.is_write() {
-                    self.begin_or_resume_write(io, now);
+                    // Recovery rollback of a V4P LED write starts without the
+                    // main-config backup: read the current main config first,
+                    // then re-send it unchanged before the LED backup.
+                    if self.needs_led_prelude()
+                        && !self.prelude_write_done
+                        && self.config_for_led.is_empty()
+                    {
+                        let rollback = self.phase == Phase::RollbackWrite;
+                        self.phase = Phase::ReadAuxConfig { rollback };
+                        self.session = None;
+                        self.reset_read_state();
+                        self.begin_read(io, now);
+                    } else {
+                        self.begin_or_resume_write(io, now);
+                    }
                 } else {
                     self.begin_read(io, now);
                 }
@@ -296,6 +359,7 @@ impl DeviceOpRunner {
                                 );
                                 self.write_blob = self.backup.clone();
                                 self.phase = Phase::RollbackWrite;
+                                self.prelude_write_done = false;
                                 self.session = None;
                                 self.reset_read_state();
                                 self.stage = Stage::Drain;
@@ -333,32 +397,62 @@ impl DeviceOpRunner {
                     self.acked = false;
                     self.send_current_packet(io, now);
                 } else if now >= self.deadline {
-                    let Some(session) = self.session.as_mut() else {
-                        self.fail("сессия записи конфига потеряна".to_string());
-                        return self.result.take();
-                    };
-                    // The device normally does not acknowledge the last packet —
-                    // read-back makes the decision.
-                    if session.index() + 1 >= session.parcel_count() {
-                        tracing::info!(
-                            "последний пакет не подтверждён (штатно), проверяю read-back"
-                        );
-                        self.on_write_done(now);
-                        return self.result.take();
+                    enum TimeoutAction {
+                        LastPacket,
+                        SendNext,
+                        Skip { packet: usize, total: usize },
                     }
-                    if session.on_timeout() {
-                        self.send_current_packet(io, now);
-                    } else {
-                        // ACK lost after retries: skip the packet and
-                        // continue writing; read-back will verify the match.
-                        tracing::warn!(
-                            packet = session.index() + 1,
-                            total = session.parcel_count(),
-                            "ACK не пришёл после повторов — пропускаю пакет, проверю read-back"
-                        );
-                        session.skip_unacked();
-                        self.stage = Stage::Drain;
-                        self.deadline = now + DRAIN;
+                    let action = {
+                        let Some(session) = self.session.as_mut() else {
+                            self.fail("сессия записи конфига потеряна".to_string());
+                            return self.result.take();
+                        };
+                        // The device normally does not acknowledge the last
+                        // packet — read-back makes the decision.
+                        if session.index() + 1 >= session.parcel_count() {
+                            TimeoutAction::LastPacket
+                        } else if self.unacked_fast_mode {
+                            // The packet was already sent once; move on
+                            // without an ACK wait or a retry.
+                            session.skip_unacked();
+                            TimeoutAction::SendNext
+                        } else if session.on_timeout() {
+                            TimeoutAction::SendNext
+                        } else {
+                            let packet = session.index() + 1;
+                            let total = session.parcel_count();
+                            session.skip_unacked();
+                            TimeoutAction::Skip { packet, total }
+                        }
+                    };
+                    match action {
+                        TimeoutAction::LastPacket => {
+                            tracing::info!(
+                                "последний пакет не подтверждён (штатно), проверяю read-back"
+                            );
+                            self.on_write_done(now);
+                            return self.result.take();
+                        }
+                        TimeoutAction::SendNext => self.send_current_packet(io, now),
+                        TimeoutAction::Skip { packet, total } => {
+                            // ACK lost after retries: skip the packet and
+                            // continue writing; read-back will verify.
+                            tracing::warn!(
+                                packet,
+                                total,
+                                "ACK не пришёл после повторов — пропускаю пакет, проверю read-back"
+                            );
+                            self.consecutive_unacked = self.consecutive_unacked.saturating_add(1);
+                            if self.consecutive_unacked >= MAX_CONSECUTIVE_UNACKED {
+                                self.unacked_fast_mode = true;
+                                tracing::warn!(
+                                    consecutive = self.consecutive_unacked,
+                                    "ACK не приходят подряд — отправляю оставшиеся пакеты без ожидания ACK, результат проверит read-back"
+                                );
+                            }
+                            self.stage = Stage::Drain;
+                            self.deadline = now + DRAIN;
+                        }
                     }
                 }
             }
@@ -375,7 +469,9 @@ impl DeviceOpRunner {
     }
 
     fn begin_read(&mut self, io: &mut impl ConfigIo, now: Instant) {
-        if let Err(e) = io.write(&read_config_request(self.blob_led, 0)) {
+        let led = self.blob_led && !matches!(self.phase, Phase::ReadAuxConfig { .. });
+        self.active_led = led;
+        if let Err(e) = io.write(&read_config_request(led, 0)) {
             self.fail(format!("не удалось отправить запрос чтения конфига: {e}"));
             return;
         }
@@ -383,7 +479,7 @@ impl DeviceOpRunner {
         // transfers keep assembling one blob (a real Vader 2 loses packets
         // on every transfer). Reset only at the start of a new read.
         if !self.primed {
-            self.reader.reset();
+            self.reader = ConfigReader::new(led);
             self.primed = true;
         }
         self.total_attempts += 1;
@@ -394,9 +490,22 @@ impl DeviceOpRunner {
 
     fn begin_or_resume_write(&mut self, io: &mut impl ConfigIo, now: Instant) {
         if self.session.is_none() {
-            match ConfigWriteSession::try_new(&self.write_blob, 0, self.blob_led) {
+            let prelude = self.needs_led_prelude() && !self.prelude_write_done;
+            let (led, data) = if prelude {
+                if self.config_for_led.is_empty() {
+                    self.fail("не прочитан основной конфиг для записи LED".to_string());
+                    return;
+                }
+                (false, self.config_for_led.clone())
+            } else {
+                (self.blob_led, self.write_blob.clone())
+            };
+            self.active_led = led;
+            match ConfigWriteSession::try_new(&data, 0, led) {
                 Ok(session) => {
                     self.session = Some(session);
+                    self.consecutive_unacked = 0;
+                    self.unacked_fast_mode = false;
                 }
                 Err(e) => {
                     self.fail(format!("конфиг не помещается в протокол записи: {e}"));
@@ -418,7 +527,19 @@ impl DeviceOpRunner {
             tracing::warn!(error = %e, "запись пакета конфига не удалась, проверяю read-back");
             // Same as with lost ACKs: read-back decides the actual state;
             // on a mismatch there will be a rollback.
+            let prelude_failed = self.needs_led_prelude() && !self.prelude_write_done;
             match self.phase {
+                Phase::WriteNew if prelude_failed => {
+                    // The unchanged main-config prelude could not be sent:
+                    // restore the LED backup through the same verified cycle.
+                    self.write_blob = self.backup.clone();
+                    self.phase = Phase::RollbackWrite;
+                    self.prelude_write_done = false;
+                    self.reset_read_state();
+                    self.session = None;
+                    self.stage = Stage::Drain;
+                    self.deadline = now + DRAIN;
+                }
                 Phase::WriteNew => {
                     self.phase = Phase::ReadBack;
                     self.reset_read_state();
@@ -437,7 +558,12 @@ impl DeviceOpRunner {
             return;
         }
         self.stage = Stage::Write;
-        self.deadline = now + ACK_TIMEOUT;
+        self.deadline = now
+            + if self.unacked_fast_mode {
+                UNACKED_PACKET_SPACING
+            } else {
+                ACK_TIMEOUT
+            };
     }
 
     fn on_read_done(&mut self, blob: Vec<u8>, now: Instant) {
@@ -528,7 +654,15 @@ impl DeviceOpRunner {
                         self.backup_path_str = Some(path.display().to_string());
                         self.new_blob = new_blob.clone();
                         self.write_blob = new_blob;
-                        self.phase = Phase::WriteNew;
+                        self.config_for_led.clear();
+                        self.prelude_write_done = false;
+                        if self.needs_led_prelude() {
+                            // V4P: read the full main config (840 B) and re-send
+                            // it unchanged before the LED blob.
+                            self.phase = Phase::ReadAuxConfig { rollback: false };
+                        } else {
+                            self.phase = Phase::WriteNew;
+                        }
                         self.session = None;
                         self.reset_read_state();
                         self.stage = Stage::Drain;
@@ -536,6 +670,24 @@ impl DeviceOpRunner {
                     }
                     Err(e) => self.fail(format!("разбор конфига для записи не удался: {e}")),
                 }
+            }
+            Phase::ReadAuxConfig { rollback } => {
+                self.config_for_led = blob;
+                tracing::info!(
+                    bytes = self.config_for_led.len(),
+                    rollback,
+                    "основной конфиг для V4P LED-записи прочитан"
+                );
+                self.phase = if rollback {
+                    Phase::RollbackWrite
+                } else {
+                    Phase::WriteNew
+                };
+                self.prelude_write_done = false;
+                self.session = None;
+                self.reset_read_state();
+                self.stage = Stage::Drain;
+                self.deadline = now + DRAIN;
             }
             Phase::ReadBack => {
                 if config_blobs_match(&self.new_blob, &blob) {
@@ -552,6 +704,7 @@ impl DeviceOpRunner {
                     tracing::warn!("read-back не совпал с записанным, откат к бэкапу");
                     self.write_blob = self.backup.clone();
                     self.phase = Phase::RollbackWrite;
+                    self.prelude_write_done = false;
                     self.session = None;
                     self.reset_read_state();
                     self.stage = Stage::Drain;
@@ -581,21 +734,34 @@ impl DeviceOpRunner {
 
     fn on_write_done(&mut self, now: Instant) {
         match self.phase {
-            Phase::WriteNew => {
-                self.phase = Phase::ReadBack;
-            }
-            Phase::RollbackWrite => {
-                self.phase = Phase::RollbackRead;
+            Phase::WriteNew | Phase::RollbackWrite => {
+                if self.needs_led_prelude() && !self.prelude_write_done {
+                    // Main config (840 B) sent unchanged; wait 500 ms and then
+                    // send the full 500-byte LED blob (official DInput order).
+                    self.prelude_write_done = true;
+                    self.session = None;
+                    self.stage = Stage::Drain;
+                    self.deadline = now + LED_PRELUDE_PAUSE;
+                    tracing::info!(
+                        pause_ms = LED_PRELUDE_PAUSE.as_millis(),
+                        "основной конфиг записан, пауза перед записью LED"
+                    );
+                } else {
+                    self.phase = if self.phase == Phase::WriteNew {
+                        Phase::ReadBack
+                    } else {
+                        Phase::RollbackRead
+                    };
+                    self.session = None;
+                    self.reset_read_state();
+                    self.stage = Stage::Drain;
+                    self.deadline = now + DRAIN;
+                }
             }
             _ => {
                 self.fail("внутренняя ошибка: неожиданная фаза записи".into());
-                return;
             }
         }
-        self.session = None;
-        self.reset_read_state();
-        self.stage = Stage::Drain;
-        self.deadline = now + DRAIN;
     }
 
     fn fail(&mut self, msg: String) {
@@ -937,7 +1103,7 @@ mod tests {
     use flydigi_proto::config::{
         parse_config, parse_config_v1, serialize_config, serialize_config_v1,
         serialize_led_write_blob, BasicLed, DeviceConfigV1, MotionConfigV1, CONFIG_BLOB_LEN,
-        LED_BLOB_LEN,
+        LED_BLOB_LEN, PARCEL_LEN,
     };
 
     #[derive(Default)]
@@ -1374,9 +1540,14 @@ mod tests {
         assert_eq!(basic_led_light(100), 255);
     }
 
-    /// Drive the blob write with an ACK for every packet.
-    fn drive_write(io: &mut MockIo, r: &mut DeviceOpRunner, t: &mut Instant) {
-        drive_write_for(io, r, t, true)
+    /// Synthetic V4P main config (version 1.3, 84 parcels = 840 bytes).
+    fn v4p_config_blob() -> Vec<u8> {
+        let mut raw = vec![0u8; 84 * PARCEL_LEN];
+        raw[0] = 1;
+        raw[1] = 3;
+        raw[2] = 84;
+        raw[226] = 0xA5; // distinctive tail byte: must be re-sent unchanged
+        raw
     }
 
     fn drive_write_for(io: &mut MockIo, r: &mut DeviceOpRunner, t: &mut Instant, led: bool) {
@@ -1388,12 +1559,33 @@ mod tests {
             if r.tick(io, *t).is_some() {
                 panic!("запись не должна завершиться ошибкой");
             }
-            // If the session finished, tick moved to the read-back Drain.
+            // If the session finished, tick moved to the next Drain.
             if r.stage != Stage::Write {
                 break;
             }
             idx = r.session.as_ref().unwrap().index() as u8;
         }
+    }
+
+    /// Read the aux main config for a V4P LED write (already in ReadAuxConfig).
+    fn read_aux_config(io: &mut MockIo, r: &mut DeviceOpRunner, t: &mut Instant, cfg: &[u8]) {
+        advance(io, r, t);
+        assert_eq!(io.written.last().unwrap()[1], 235, "чтение aux-конфига");
+        for p in read_packets(cfg, false) {
+            r.feed(&p);
+        }
+        assert!(r.tick(io, *t).is_none());
+    }
+
+    /// Drive the V4P LED write sequence from the write Drain:
+    /// full main config (234) → 500 ms pause → full LED (231).
+    fn drive_v4p_led_write(io: &mut MockIo, r: &mut DeviceOpRunner, t: &mut Instant) {
+        assert!(matches!(r.phase, Phase::WriteNew | Phase::RollbackWrite));
+        assert_eq!(r.stage, Stage::Drain);
+        drive_write_for(io, r, t, false);
+        assert_eq!(r.stage, Stage::Drain, "пауза 500 мс перед LED");
+        *t += LED_PRELUDE_PAUSE + Duration::from_millis(1);
+        drive_write_for(io, r, t, true);
     }
 
     #[test]
@@ -1408,28 +1600,59 @@ mod tests {
             now,
         )
         .with_backup_dir(dir.clone());
+        r.set_device_model("Vader 4 Pro");
         let mut io = MockIo::default();
         let mut t = now;
-        // Reading the backup.
+        // Reading the LED backup.
         advance(&mut io, &mut r, &mut t);
+        assert_eq!(io.written[0][1], 229);
         let backup_blob = steady_blob([0, 0, 255]);
         for p in read_packets(&backup_blob, true) {
             r.feed(&p);
         }
         assert!(r.tick(&mut io, t).is_none());
-        assert_eq!(r.phase, Phase::WriteNew);
+        assert_eq!(r.phase, Phase::ReadAuxConfig { rollback: false });
         assert!(std::fs::read_dir(&dir).unwrap().count() >= 1);
-        // Writing the new blob.
-        drive_write(&mut io, &mut r, &mut t);
+        // V4P prelude: read the full 840-byte main config, re-send unchanged.
+        let cfg_blob = v4p_config_blob();
+        read_aux_config(&mut io, &mut r, &mut t, &cfg_blob);
+        assert_eq!(r.phase, Phase::WriteNew);
+        assert_eq!(r.config_for_led, cfg_blob);
+        drive_v4p_led_write(&mut io, &mut r, &mut t);
         assert_eq!(r.phase, Phase::ReadBack);
+        // Verify the actual packet order and payloads: config 84/84 → LED 50/50.
+        let cfg_header = io
+            .written
+            .iter()
+            .position(|p| p.len() >= 2 && p[1] == 234)
+            .expect("config write header");
+        let led_header = io
+            .written
+            .iter()
+            .position(|p| p.len() >= 2 && p[1] == 231)
+            .expect("LED write header");
+        assert!(led_header > cfg_header + 84);
+        assert_eq!(io.written[cfg_header][2], 84);
+        assert_eq!(io.written[led_header][3], 50);
+        let sent_cfg: Vec<u8> = io.written[cfg_header + 1..cfg_header + 1 + 84]
+            .iter()
+            .flat_map(|p| p[2..12].iter().copied())
+            .collect();
+        assert_eq!(sent_cfg, cfg_blob, "основной конфиг уходит без изменений");
+        let expected = steady_blob([255, 0, 0]);
+        let sent_led: Vec<u8> = io.written[led_header + 1..led_header + 1 + 50]
+            .iter()
+            .flat_map(|p| p[2..12].iter().copied())
+            .collect();
+        assert_eq!(sent_led, expected, "LED уходит полностью 500 байт (50/50)");
         // Read-back matches.
         advance(&mut io, &mut r, &mut t);
-        let expected = steady_blob([255, 0, 0]);
         for p in read_packets(&expected, true) {
             r.feed(&p);
         }
         let res = r.tick(&mut io, t).unwrap().unwrap();
         assert!(res.contains("FF0000"));
+        assert!(!dir.join(JOURNAL_FILE_NAME).exists(), "журнал очищен");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1445,6 +1668,7 @@ mod tests {
             now,
         )
         .with_backup_dir(dir.clone());
+        r.set_device_model("Vader 4 Pro");
         let mut io = MockIo::default();
         let mut t = now;
         advance(&mut io, &mut r, &mut t);
@@ -1453,7 +1677,10 @@ mod tests {
             r.feed(&p);
         }
         r.tick(&mut io, t);
-        drive_write(&mut io, &mut r, &mut t);
+        let cfg_blob = v4p_config_blob();
+        read_aux_config(&mut io, &mut r, &mut t, &cfg_blob);
+        drive_v4p_led_write(&mut io, &mut r, &mut t);
+        assert_eq!(r.phase, Phase::ReadBack);
         // Read-back did NOT match (the device did not apply everything).
         advance(&mut io, &mut r, &mut t);
         for p in read_packets(&steady_blob([0, 255, 0]), true) {
@@ -1461,8 +1688,8 @@ mod tests {
         }
         assert!(r.tick(&mut io, t).is_none());
         assert_eq!(r.phase, Phase::RollbackWrite);
-        // Rollback by writing the backup.
-        drive_write(&mut io, &mut r, &mut t);
+        // Rollback repeats the same V4P sequence with the LED backup.
+        drive_v4p_led_write(&mut io, &mut r, &mut t);
         assert_eq!(r.phase, Phase::RollbackRead);
         advance(&mut io, &mut r, &mut t);
         for p in read_packets(&backup_blob, true) {
@@ -1485,6 +1712,7 @@ mod tests {
             now,
         )
         .with_backup_dir(dir.clone());
+        r.set_device_model("Vader 4 Pro");
         let mut io = MockIo::default();
         let mut t = now;
         advance(&mut io, &mut r, &mut t);
@@ -1492,25 +1720,94 @@ mod tests {
             r.feed(&p);
         }
         r.tick(&mut io, t);
-        // Header + first packets with ACK.
-        advance(&mut io, &mut r, &mut t);
+        let cfg_blob = v4p_config_blob();
+        read_aux_config(&mut io, &mut r, &mut t, &cfg_blob);
+        // Drive the config prelude, then start the LED write.
+        drive_write_for(&mut io, &mut r, &mut t, false);
+        t += LED_PRELUDE_PAUSE + Duration::from_millis(1);
+        advance(&mut io, &mut r, &mut t); // LED header
         r.feed(&ack_packet(255));
         t += Duration::from_millis(1);
         r.tick(&mut io, t);
-        // One packet gets no ACK: 3 timeouts → skip → continue.
+        // One LED packet gets no ACK: 3 timeouts → skip → continue.
         for _ in 0..3 {
             t += ACK_TIMEOUT + Duration::from_millis(1);
             assert!(r.tick(&mut io, t).is_none());
         }
         assert_eq!(r.stage, Stage::Drain);
-        // Acknowledge the remaining packets.
-        drive_write(&mut io, &mut r, &mut t);
+        // Acknowledge the remaining LED packets.
+        drive_write_for(&mut io, &mut r, &mut t, true);
         assert_eq!(r.phase, Phase::ReadBack);
         advance(&mut io, &mut r, &mut t);
         for p in read_packets(&steady_blob([255, 0, 0]), true) {
             r.feed(&p);
         }
         // Read-back matched — a lost ACK is not treated as a failure.
+        assert!(r.tick(&mut io, t).unwrap().is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn dead_ack_channel_sends_rest_fast_and_readback_decides() {
+        // Regression (2026-12-24): every LED data ACK timed out; at
+        // 3 sends × 800 ms per packet the write plus rollback took
+        // minutes and config reads queued behind it appeared to hang.
+        // After 3 consecutive unacked packets the rest are sent once,
+        // spaced, and read-back verifies the result.
+        let dir = tmp_dir("deadack");
+        let now = Instant::now();
+        let mut r = DeviceOpRunner::new(
+            DeviceConfigOp::SetLedSteady {
+                rgb: [255, 0, 0],
+                brightness: Some(100),
+            },
+            now,
+        )
+        .with_backup_dir(dir.clone());
+        r.set_device_model("Vader 4 Pro");
+        let mut io = MockIo::default();
+        let mut t = now;
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&steady_blob([0, 0, 255]), true) {
+            r.feed(&p);
+        }
+        r.tick(&mut io, t);
+        let cfg_blob = v4p_config_blob();
+        read_aux_config(&mut io, &mut r, &mut t, &cfg_blob);
+        drive_write_for(&mut io, &mut r, &mut t, false);
+        t += LED_PRELUDE_PAUSE + Duration::from_millis(1);
+        advance(&mut io, &mut r, &mut t); // LED header
+        r.feed(&ack_packet(255));
+        t += Duration::from_millis(1);
+        r.tick(&mut io, t); // first LED data packet
+        let led_write_start = t;
+        // No data ACK ever arrives: drive every deadline until the
+        // write finishes and read-back begins.
+        let mut guard = 0;
+        while r.phase == Phase::WriteNew {
+            guard += 1;
+            assert!(guard < 300, "запись без ACK не завершилась");
+            t = r.deadline + Duration::from_millis(1);
+            assert!(r.tick(&mut io, t).is_none());
+        }
+        assert_eq!(r.phase, Phase::ReadBack);
+        assert!(
+            t.duration_since(led_write_start) < Duration::from_secs(12),
+            "запись без ACK заняла {:?}",
+            t.duration_since(led_write_start)
+        );
+        // First 3 data packets are sent 3 times each, the remaining
+        // 47 once each (LED data packets carry inner byte 51).
+        let led_data_sends = io
+            .written
+            .iter()
+            .filter(|p| p.len() == 14 && p[1] == 51)
+            .count();
+        assert_eq!(led_data_sends, 3 * 3 + 47);
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&steady_blob([255, 0, 0]), true) {
+            r.feed(&p);
+        }
         assert!(r.tick(&mut io, t).unwrap().is_ok());
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1529,6 +1826,7 @@ mod tests {
             now,
         )
         .with_backup_dir(dir.clone());
+        r.set_device_model("Vader 4 Pro");
         let mut io = MockIo::default();
         let mut t = now;
         advance(&mut io, &mut r, &mut t);
@@ -1537,7 +1835,9 @@ mod tests {
             r.feed(&p);
         }
         r.tick(&mut io, t);
-        drive_write(&mut io, &mut r, &mut t);
+        let cfg_blob = v4p_config_blob();
+        read_aux_config(&mut io, &mut r, &mut t, &cfg_blob);
+        drive_v4p_led_write(&mut io, &mut r, &mut t);
         assert_eq!(r.phase, Phase::ReadBack);
         // Read-back never arrives: MAX_READ_ATTEMPTS attempts with timeouts.
         advance(&mut io, &mut r, &mut t);
@@ -1553,8 +1853,8 @@ mod tests {
             }
         }
         assert_eq!(r.phase, Phase::RollbackWrite);
-        // Rollback by writing the backup + verification.
-        drive_write(&mut io, &mut r, &mut t);
+        // Rollback by writing the backup through the same V4P sequence.
+        drive_v4p_led_write(&mut io, &mut r, &mut t);
         assert_eq!(r.phase, Phase::RollbackRead);
         advance(&mut io, &mut r, &mut t);
         for p in read_packets(&backup_blob, true) {
@@ -1581,6 +1881,7 @@ mod tests {
                 now,
             )
             .with_backup_dir(dir.clone());
+            r.set_device_model("Vader 4 Pro");
             let mut io = MockIo::default();
             let mut t = now;
             advance(&mut io, &mut r, &mut t);
@@ -1588,10 +1889,13 @@ mod tests {
                 r.feed(&p);
             }
             assert!(r.tick(&mut io, t).is_none());
-            assert_eq!(r.phase, Phase::WriteNew);
+            // V4P still has to read the aux main config, but the journal is
+            // already on disk before any write to the device.
+            assert_eq!(r.phase, Phase::ReadAuxConfig { rollback: false });
             let journal = std::fs::read_to_string(dir.join(JOURNAL_FILE_NAME)).unwrap();
             assert!(journal.contains("kind=led"), "{journal}");
             assert!(journal.contains("backup_path="), "{journal}");
+            assert!(journal.contains("model=Vader 4 Pro"), "{journal}");
             // The "crash" — we simply drop the runner here.
         }
         let op = recovery_op_from_journal(&dir).expect("операция отката из журнала");
@@ -1602,16 +1906,68 @@ mod tests {
         // Recovery performs the rollback and clears the journal once confirmed.
         let mut r = DeviceOpRunner::new(DeviceConfigOp::RollbackLed { backup }, Instant::now())
             .with_backup_dir(dir.clone());
+        r.set_device_model("Vader 4 Pro");
         let mut io = MockIo::default();
         let mut t = Instant::now();
-        drive_write(&mut io, &mut r, &mut t);
+        // V4P recovery first reads the current main config.
+        advance(&mut io, &mut r, &mut t);
+        assert_eq!(io.written[0][1], 235);
+        let cfg_blob = v4p_config_blob();
+        for p in read_packets(&cfg_blob, false) {
+            r.feed(&p);
+        }
+        assert!(r.tick(&mut io, t).is_none());
+        // Recovery is a verified write of the backup (same path as the
+        // original rollback test): read-back matches → summary, journal cleared.
+        assert_eq!(r.phase, Phase::WriteNew);
+        drive_v4p_led_write(&mut io, &mut r, &mut t);
+        assert_eq!(r.phase, Phase::ReadBack);
         advance(&mut io, &mut r, &mut t);
         for p in read_packets(&backup_blob, true) {
             r.feed(&p);
         }
         let res = r.tick(&mut io, t).unwrap().unwrap();
-        assert!(res.contains("LED-конфиг"));
+        assert!(res.contains("LED-конфиг"), "{res}");
         assert!(!dir.join(JOURNAL_FILE_NAME).exists(), "журнал очищен");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn v4p_config_read_and_write_840_bytes() {
+        // V4P config v1.3: 84 packets = 840 bytes, not the legacy 52/520.
+        let dir = tmp_dir("v4pcfg");
+        let now = Instant::now();
+        let mut raw = v4p_config_blob();
+        let base_cfg = parse_config(&raw).unwrap();
+        assert_eq!(base_cfg.package_length, 83);
+        let backup_blob = serialize_config(&base_cfg);
+        raw[226] = 0x5A;
+        let mut new_cfg = parse_config(&raw).unwrap();
+        new_cfg.left_curve.curve_type = 2;
+        let new_blob = serialize_config(&new_cfg);
+        let mut r = DeviceOpRunner::new(
+            DeviceConfigOp::SetDeviceConfig {
+                blob: new_blob.clone(),
+            },
+            now,
+        )
+        .with_backup_dir(dir.clone());
+        let mut io = MockIo::default();
+        let mut t = now;
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&backup_blob, false) {
+            r.feed(&p);
+        }
+        assert!(r.tick(&mut io, t).is_none());
+        assert_eq!(r.phase, Phase::WriteNew);
+        drive_write_for(&mut io, &mut r, &mut t, false);
+        assert_eq!(r.phase, Phase::ReadBack);
+        advance(&mut io, &mut r, &mut t);
+        for p in read_packets(&new_blob, false) {
+            r.feed(&p);
+        }
+        let res = r.tick(&mut io, t).unwrap().unwrap();
+        assert!(res.contains("Основной конфиг"), "{res}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
