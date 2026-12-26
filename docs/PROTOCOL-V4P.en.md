@@ -145,6 +145,28 @@ Write `[0x05, cmd, …]` to iface 2; the response arrives in the 0x04 stream (co
   a short pulse at any strength/duration; the command must be refreshed every ~50 ms
   while rumble is active (daemon: `rumble_refresh_due`, modeled on Switch). Verified
   on hardware 2026-12-15: refreshing gives continuous adjustable rumble (both the 6- and 12-byte packets).
+- `0xF2` (242) hardware function status / auto-sleep timer — ✅ **confirmed on
+  hardware 2026-12-26** (Vader 4 Pro fw 6.9.3.3):
+  - status read: `[05 F2 03 00…]` (15 bytes); the 32-byte reply is
+    `04 ff f0 f2 03 <minutes> 00…`, filter `raw[0]==0x04`, `raw[1]!=0xFE`,
+    `raw[3]==0xF2`, `raw[4]==3`; the timeout in minutes is **`raw[5]`** (the live
+    reply changes exactly this byte; `raw[18]` is a varying nonce/checksum and is
+    ignored; the SDK `data[7]` decode did not match this reply);
+  - write: `[05 F2 02 <minutes> 00…]` (15 bytes; no checksum in `[4]`, the pad
+    sends no ACK), allowed values 0 (never), 1, 5, 15, 60, 180; confirmation is
+    only the status read-back;
+  - the pad answers a status read at most ~once per second — retries are spaced
+    ≥1 s;
+  - live-verified: all 6 values read/write with read-back; at 1 min the pad
+    sleeps after ~1–2 min idle (disconnects from USB, the daemon session ends)
+    and wakes on a button press; the value survives sleep/wake and a daemon
+    restart;
+  - this is the f4/V4P DInput timer command; legacy `ReadAutoSleepPeriod`
+    (f3/f3p/k2, different field) and the XInput commands
+    (`UpdateSleepTimeCommandNewXInput` 5a a5, `SleepControllerCommandDInput`
+    0xE4) are separate commands.
+  - implementation: `crates/flydigi-proto/src/sleep.rs`,
+    `crates/flystationd/src/sleep_op.rs`; CLI `device-config sleep-get/sleep-set`.
 - `0x11` dongle version — ⚠️ pending.
 - config blobs 235/234/231/229/51 — ⚠️ (Phase 5).
 

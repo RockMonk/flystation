@@ -17,6 +17,8 @@ mod hid_visibility;
 mod ipc;
 mod logging;
 mod session_common;
+#[cfg(target_os = "linux")]
+mod sleep_op;
 #[cfg(target_os = "windows")]
 mod windows_session;
 
@@ -244,6 +246,9 @@ fn run_session_inner(
         s.device_connected = true;
         s.device_path = Some(path.to_string());
         s.device_kind = "flydigi-v1".to_string();
+        s.sleep_timeout_minutes = None;
+        s.sleep_error = None;
+        s.busy_device_op_kind = ipc::DeviceOpKind::Led;
     }
     // Phase 2: exit this session if the user selects a different pad.
     let mut selection_seq = shared_state
@@ -319,6 +324,7 @@ fn run_session_inner(
     // Device-config operation is a step-by-step state machine:
     // input keeps flowing between config packets (audit P3).
     let mut device_op: Option<device_op::DeviceOpRunner> = None;
+    let mut sleep_op: Option<sleep_op::SleepOpRunner> = None;
     // Audit 2026-12-10 (stage 2): an unfinished write from the previous session
     // (intent journal) — emergency rollback to the backup first, then the queue.
     // Audit 2026-12-13 (P3-2): the rollback waits for the model confirmed by the
@@ -378,7 +384,7 @@ fn run_session_inner(
         }
         // Take the queued config operation from IPC: the session is the single
         // hidraw owner; no second process writes to the device.
-        if device_op.is_none() && recovery_op.is_none() {
+        if device_op.is_none() && sleep_op.is_none() && recovery_op.is_none() {
             let queued = shared_state.lock().ok().and_then(|mut s| {
                 // TTL: do not run an operation that went stale in the queue (stage 2).
                 ipc::expire_pending_device_op(&mut s, Instant::now());
@@ -388,18 +394,22 @@ fn run_session_inner(
                 let op = s.pending_device_op.take()?;
                 s.pending_device_op_queued_at = None;
                 s.device_op_busy = true;
-                s.busy_device_op_is_led = op.is_led();
-                if op.is_led() {
-                    s.led_op_error = None;
-                } else {
-                    s.device_cfg_error = None;
-                }
+                let kind = op.kind();
+                s.busy_device_op_kind = kind;
+                ipc::clear_device_op_error(&mut s, kind);
                 Some(op)
             });
             if let Some(op) = queued {
-                let mut runner = device_op::DeviceOpRunner::new(op, Instant::now());
-                runner.set_device_model(v1_model.name());
-                device_op = Some(runner);
+                let now = Instant::now();
+                if op.is_sleep() {
+                    let mut runner = sleep_op::SleepOpRunner::new(op, now);
+                    runner.set_device_model(v1_model.name());
+                    sleep_op = Some(runner);
+                } else {
+                    let mut runner = device_op::DeviceOpRunner::new(op, now);
+                    runner.set_device_model(v1_model.name());
+                    device_op = Some(runner);
+                }
             }
         }
         // Host polling pacing: re-read the target rate from SharedState
@@ -451,6 +461,9 @@ fn run_session_inner(
             got_any = true;
             last_input = Instant::now();
             if let Some(runner) = device_op.as_mut() {
+                runner.feed(&buf[..n]);
+            }
+            if let Some(runner) = sleep_op.as_mut() {
                 runner.feed(&buf[..n]);
             }
             if let Some(parsed) = flydigi_proto::v1::parse_input_model(&buf[..n], v1_model) {
@@ -598,13 +611,20 @@ fn run_session_inner(
                         tracing::warn!(
                             "обнаружена незавершённая запись конфига (журнал намерения), откат к бэкапу"
                         );
-                        let is_led = op.is_led();
-                        let mut runner = device_op::DeviceOpRunner::new(op, Instant::now());
-                        runner.set_device_model(v1_model.name());
-                        device_op = Some(runner);
+                        let kind = op.kind();
+                        let now = Instant::now();
+                        if op.is_sleep() {
+                            let mut runner = sleep_op::SleepOpRunner::new(op, now);
+                            runner.set_device_model(v1_model.name());
+                            sleep_op = Some(runner);
+                        } else {
+                            let mut runner = device_op::DeviceOpRunner::new(op, now);
+                            runner.set_device_model(v1_model.name());
+                            device_op = Some(runner);
+                        }
                         if let Ok(mut s) = shared_state.lock() {
                             s.device_op_busy = true;
-                            s.busy_device_op_is_led = is_led;
+                            s.busy_device_op_kind = kind;
                         }
                     }
                 }
@@ -620,7 +640,7 @@ fn run_session_inner(
                 device_op = None;
                 if let Ok(mut s) = shared_state.lock() {
                     s.device_op_busy = false;
-                    s.busy_device_op_is_led = true;
+                    s.busy_device_op_kind = ipc::DeviceOpKind::Led;
                     match result {
                         Ok(summary) => {
                             if is_led {
@@ -649,6 +669,32 @@ fn run_session_inner(
                 }
                 // Backup retention after the operation finishes (P2-4):
                 // on success the journal is cleared, on failure its backup is protected.
+                device_op::prune_default_backups();
+            }
+        }
+        // Sleep-timeout operation step (command 242): same loop, own runner.
+        if let Some(runner) = sleep_op.as_mut() {
+            if let Some(result) = runner.tick(&mut hid, Instant::now()) {
+                sleep_op = None;
+                if let Ok(mut s) = shared_state.lock() {
+                    s.device_op_busy = false;
+                    s.busy_device_op_kind = ipc::DeviceOpKind::Led;
+                    match result {
+                        Ok(outcome) => {
+                            let minutes = match outcome {
+                                sleep_op::SleepOutcome::Read(v) => v,
+                                sleep_op::SleepOutcome::Written { minutes, .. } => minutes,
+                            };
+                            s.sleep_timeout_minutes = Some(minutes);
+                            s.sleep_error = None;
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "операция с таймером сна не удалась");
+                            s.sleep_error = Some(e);
+                            s.sleep_timeout_minutes = None;
+                        }
+                    }
+                }
                 device_op::prune_default_backups();
             }
         }
@@ -903,6 +949,9 @@ fn run_switch_session_inner(
         s.device_info = None;
         s.led_summary = None;
         s.device_summary = None;
+        s.sleep_timeout_minutes = None;
+        s.sleep_error = None;
+        s.busy_device_op_kind = ipc::DeviceOpKind::Led;
         s.led_blob = None;
         s.device_blob = None;
         s.led_op_error = None;
@@ -1157,6 +1206,9 @@ fn run_evdev_session_inner<P: platform::linux::EvdevGamepad>(
         s.device_info = None;
         s.led_summary = None;
         s.device_summary = None;
+        s.sleep_timeout_minutes = None;
+        s.sleep_error = None;
+        s.busy_device_op_kind = ipc::DeviceOpKind::Led;
         s.led_blob = None;
         s.device_blob = None;
         s.led_op_error = None;

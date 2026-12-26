@@ -481,6 +481,57 @@ pub async fn load_device_config(force: bool) -> Result<String, String> {
     .await
 }
 
+/// Wait for the daemon's queued sleep-timeout read/operation and return the
+/// confirmed minutes value. `force` applies to the first request only.
+async fn poll_sleep_timeout(force: bool) -> Result<u8, String> {
+    let mut force = force;
+    for poll in 0..CONFIG_READ_POLLS {
+        let resp = req(Request::GetSleepTimeout { force }, Duration::from_secs(2)).await;
+        match resp {
+            Ok(resp) if resp.ok => {
+                return resp
+                    .sleep_timeout_minutes
+                    .ok_or_else(|| "сервис не вернул значение таймера сна".to_string());
+            }
+            Ok(resp) => {
+                let e = resp
+                    .error
+                    .unwrap_or_else(|| "сервис ответил ошибкой".into());
+                if is_being_read_error(&e) {
+                    if poll + 1 >= CONFIG_READ_POLLS {
+                        break;
+                    }
+                    force = false;
+                    tokio::time::sleep(CONFIG_POLL_INTERVAL).await;
+                } else {
+                    return Err(e);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err("превышено время ожидания чтения таймера сна из устройства (180 с)".into())
+}
+
+/// DInput auto-sleep timeout (minutes; 0 = never) of the controller,
+/// waiting for the daemon's queued hardware status read.
+pub async fn load_sleep_timeout(force: bool) -> Result<u8, String> {
+    poll_sleep_timeout(force).await
+}
+
+/// Set the auto-sleep timeout through the daemon (safety model: backup of the
+/// old value → journal → write → read-back → rollback). Returns the value
+/// confirmed by read-back.
+pub async fn set_sleep_timeout(minutes: u8) -> Result<u8, String> {
+    match req(Request::SetSleepTimeout { minutes }, Duration::from_secs(2)).await {
+        Ok(resp) if resp.ok => poll_sleep_timeout(false).await,
+        Ok(resp) => Err(resp
+            .error
+            .unwrap_or_else(|| "сервис отклонил запись таймера сна".into())),
+        Err(e) => Err(e),
+    }
+}
+
 /// Wait for the LED write to actually complete in the daemon.
 /// SetLed* in IPC responds immediately once the operation is queued,
 /// while the write itself (backup, 50 packets, read-back) takes seconds

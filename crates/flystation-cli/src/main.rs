@@ -376,6 +376,14 @@ enum DeviceConfigCommand {
         #[arg(long)]
         path: Option<String>,
     },
+    /// Read the controller auto-sleep timeout (Vader 4 Pro, DInput)
+    SleepGet,
+    /// Set the controller auto-sleep timeout (Vader 4 Pro, DInput):
+    /// 0 = never, 1, 5, 15, 60 or 180 minutes
+    SleepSet {
+        /// Timeout in minutes: 0 (never), 1, 5, 15, 60, 180
+        minutes: u8,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -1065,6 +1073,25 @@ fn main() -> anyhow::Result<()> {
                         .map_err(|e| anyhow::anyhow!("разбор не удался: {e}"))?;
                     println!("{cfg:#?}");
                 }
+                DeviceConfigCommand::SleepGet => {
+                    let minutes = daemon_get_sleep_timeout()?;
+                    println!(
+                        "таймер сна: {} ({minutes} мин)",
+                        sleep_timeout_label(minutes)
+                    );
+                }
+                DeviceConfigCommand::SleepSet { minutes } => {
+                    if !flydigi_proto::sleep::sleep_timeout_valid(minutes) {
+                        anyhow::bail!(
+                            "недопустимое значение таймера сна: {minutes}; допустимо 0, 1, 5, 15, 60, 180 минут"
+                        );
+                    }
+                    let confirmed = daemon_set_sleep_timeout(minutes)?;
+                    println!(
+                        "таймер сна установлен и подтверждён read-back: {} ({confirmed} мин)",
+                        sleep_timeout_label(confirmed)
+                    );
+                }
             }
         }
         Command::Led { action } => match action {
@@ -1381,6 +1408,96 @@ fn daemon_write_blob(led: bool, blob: &[u8], config_id: u8) -> anyhow::Result<St
                 {
                     if Instant::now() >= deadline {
                         anyhow::bail!("таймаут ожидания записи конфига: {e}");
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+                anyhow::bail!("{e}");
+            }
+            Err(e) => anyhow::bail!("демон недоступен ({e}); запустите flystationd"),
+        }
+    }
+}
+
+fn sleep_timeout_label(minutes: u8) -> &'static str {
+    match minutes {
+        0 => "никогда",
+        1 => "через 1 минуту",
+        5 => "через 5 минут",
+        15 => "через 15 минут",
+        60 => "через 1 час",
+        180 => "через 3 часа",
+        _ => "нестандартное значение",
+    }
+}
+
+/// Read the auto-sleep timeout via the daemon (GetSleepTimeout), polling while
+/// the daemon's session performs the hardware status read.
+fn daemon_get_sleep_timeout() -> anyhow::Result<u8> {
+    if !daemon_running() {
+        anyhow::bail!("запустите flystationd: чтение таймера сна идёт только через демона");
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut force = true;
+    loop {
+        match flystation_ipc::request(&Request::GetSleepTimeout { force }, Duration::from_secs(2)) {
+            Ok(resp) if resp.ok => {
+                return resp
+                    .sleep_timeout_minutes
+                    .ok_or_else(|| anyhow::anyhow!("демон не вернул значение таймера сна"));
+            }
+            Ok(resp) => {
+                let e = resp.error.unwrap_or_default();
+                if e.contains("читается из устройства") {
+                    if Instant::now() >= deadline {
+                        anyhow::bail!("таймаут чтения таймера сна через демона: {e}");
+                    }
+                    force = false;
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+                anyhow::bail!("{e}");
+            }
+            Err(e) => anyhow::bail!("демон недоступен ({e}); запустите flystationd"),
+        }
+    }
+}
+
+/// Write the auto-sleep timeout through the daemon (SetSleepTimeout + poll
+/// GetSleepTimeout until the operation's read-back confirms the value or the
+/// daemon reports a rollback/error).
+fn daemon_set_sleep_timeout(minutes: u8) -> anyhow::Result<u8> {
+    if !daemon_running() {
+        anyhow::bail!("запустите flystationd: запись таймера сна идёт только через демона");
+    }
+    match flystation_ipc::request(
+        &Request::SetSleepTimeout { minutes },
+        Duration::from_secs(2),
+    ) {
+        Ok(resp) if resp.ok => {}
+        Ok(resp) => anyhow::bail!(
+            "демон отклонил запись таймера сна: {}",
+            resp.error.unwrap_or_default()
+        ),
+        Err(e) => anyhow::bail!("демон недоступен ({e}); запустите flystationd"),
+    }
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        match flystation_ipc::request(
+            &Request::GetSleepTimeout { force: false },
+            Duration::from_secs(2),
+        ) {
+            Ok(resp) if resp.ok => {
+                let confirmed = resp
+                    .sleep_timeout_minutes
+                    .ok_or_else(|| anyhow::anyhow!("демон не вернул значение таймера сна"))?;
+                return Ok(confirmed);
+            }
+            Ok(resp) => {
+                let e = resp.error.unwrap_or_default();
+                if e.contains("читается из устройства") {
+                    if Instant::now() >= deadline {
+                        anyhow::bail!("таймаут ожидания записи таймера сна: {e}");
                     }
                     std::thread::sleep(Duration::from_millis(250));
                     continue;

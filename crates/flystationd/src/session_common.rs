@@ -6,7 +6,7 @@
 //! exactly the same code as before, the Windows session reuses it instead of
 //! duplicating the pipeline.
 
-use crate::ipc::SharedState;
+use crate::ipc::{record_device_op_error, DeviceOpKind, SharedState};
 use input_engine::engine::Engine;
 use input_engine::profile::Profile;
 use platform::{VirtualKeyboard, VirtualMouse};
@@ -55,24 +55,26 @@ pub fn clear_session_state(shared_state: &Arc<Mutex<SharedState>>) {
         s.pending_rumble = None;
         s.rumble_preview = None;
         if s.pending_device_op.is_some() || s.device_op_busy {
-            let is_led = s
+            let kind = s
                 .pending_device_op
                 .as_ref()
-                .map(|o| o.is_led())
-                .unwrap_or(s.busy_device_op_is_led);
-            let msg = "устройство отключено во время операции с конфигом".to_string();
-            if is_led {
-                s.led_op_error = Some(msg);
+                .map(|o| o.kind())
+                .unwrap_or(s.busy_device_op_kind);
+            let msg = if kind == DeviceOpKind::Sleep {
+                "устройство отключено во время операции с таймером сна".to_string()
             } else {
-                s.device_cfg_error = Some(msg);
-            }
+                "устройство отключено во время операции с конфигом".to_string()
+            };
+            record_device_op_error(&mut s, kind, msg);
         }
         s.pending_device_op = None;
         s.pending_device_op_queued_at = None;
         s.device_op_busy = false;
-        s.busy_device_op_is_led = true;
+        s.busy_device_op_kind = DeviceOpKind::Led;
         s.led_summary = None;
         s.device_summary = None;
+        s.sleep_timeout_minutes = None;
+        s.sleep_error = None;
         s.led_blob = None;
         s.device_blob = None;
         // Without a device there is no applied profile either: the UI must not show
@@ -140,12 +142,13 @@ pub fn reject_pending_device_op(shared_state: &Arc<Mutex<SharedState>>, mode: &s
         if let Some(op) = s.pending_device_op.take() {
             s.pending_device_op_queued_at = None;
             s.device_op_busy = false;
-            let msg = format!("операции с конфигом и LED недоступны для {mode}");
-            if op.is_led() {
-                s.led_op_error = Some(msg);
+            let kind = op.kind();
+            let msg = if kind == DeviceOpKind::Sleep {
+                format!("настройка таймера сна недоступна для {mode}")
             } else {
-                s.device_cfg_error = Some(msg);
-            }
+                format!("операции с конфигом и LED недоступны для {mode}")
+            };
+            record_device_op_error(&mut s, kind, msg);
         }
     }
 }

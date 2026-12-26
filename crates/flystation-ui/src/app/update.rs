@@ -57,6 +57,12 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 if state.device_summary.is_none() && state.device_error.is_none() {
                     tasks.push(device_config_task(state, false, false));
                 }
+                if caps.has_sleep_timer
+                    && state.sleep_minutes.is_none()
+                    && state.sleep_error.is_none()
+                {
+                    tasks.push(sleep_task(state, false, false));
+                }
             }
             Task::batch(tasks)
         }
@@ -99,6 +105,12 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                         }
                         if state.device_error.is_none() {
                             tasks.push(device_config_task(state, false, false));
+                        }
+                        if caps.has_sleep_timer
+                            && state.sleep_minutes.is_none()
+                            && state.sleep_error.is_none()
+                        {
+                            tasks.push(sleep_task(state, false, false));
                         }
                     }
                 }
@@ -213,6 +225,10 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 state.live_error = snap.live_error;
             } else if state.live_state.is_none() {
                 state.live_error = snap.live_error;
+            }
+            if new_kind != prev_kind {
+                state.sleep_minutes = None;
+                state.sleep_error = None;
             }
             // Auto-switch (user request 2026-12-20): when the connected device
             // type changes, the daemon auto-selects the matching profile; reload
@@ -887,6 +903,45 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     state.device_error = None;
                 }
                 Err(e) => state.device_error = Some(e),
+            }
+            Task::none()
+        }
+        Message::SleepLoaded(seq, result) => {
+            if seq != state.sleep_seq {
+                return Task::none();
+            }
+            state.sleep_in_flight = false;
+            match result {
+                Ok(minutes) => {
+                    state.sleep_minutes = Some(minutes);
+                    state.sleep_error = None;
+                }
+                Err(e) => {
+                    state.sleep_error = Some(e);
+                    state.sleep_minutes = None;
+                }
+            }
+            Task::none()
+        }
+        Message::SleepWriteDone(result) => {
+            state.device_busy = false;
+            match result {
+                Ok(minutes) => {
+                    state.sleep_minutes = Some(minutes);
+                    state.sleep_error = None;
+                    push_toast(
+                        state,
+                        format!(
+                            "таймер сна установлен и подтверждён: {}",
+                            device::sleep_label(minutes)
+                        ),
+                    );
+                }
+                Err(e) => {
+                    state.sleep_minutes = None;
+                    state.sleep_error = Some(e.clone());
+                    push_toast(state, format!("запись таймера сна не удалась: {e}"));
+                }
             }
             Task::none()
         }

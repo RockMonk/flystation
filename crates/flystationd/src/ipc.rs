@@ -149,11 +149,27 @@ pub struct PendingProfile {
 /// the result appears in led_summary/device_summary/device_op_error.
 /// On Windows the whole config path is gated off until hardware
 /// verification, so the payload fields are legitimately unread there.
+/// Which device setting an operation belongs to: determines the result/error
+/// slot in SharedState and the cleanup message on disconnect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DeviceOpKind {
+    #[default]
+    Led,
+    Config,
+    Sleep,
+}
+
 #[derive(Debug, Clone)]
 #[cfg_attr(target_os = "windows", allow(dead_code))]
 pub enum DeviceConfigOp {
     ReadLed,
     ReadDevice,
+    /// Read the DInput hardware-function status (sleep timeout, command 242/3).
+    ReadSleep,
+    /// Set the DInput auto-sleep timeout (command 242/2) with safety model.
+    SetSleep {
+        minutes: u8,
+    },
     SetLedSteady {
         rgb: [u8; 3],
         brightness: Option<u8>,
@@ -192,18 +208,37 @@ pub enum DeviceConfigOp {
     RollbackDeviceConfig {
         backup: Vec<u8>,
     },
+    /// Recovery of an interrupted sleep-timeout write from the journal:
+    /// restore the old minutes value and verify it with a status read.
+    RollbackSleep {
+        backup: u8,
+    },
 }
 
 impl DeviceConfigOp {
-    /// LED operation (true) or main config (false): determines
-    /// which result/error slot the outcome is written to.
-    pub fn is_led(&self) -> bool {
-        !matches!(
-            self,
+    /// Operation kind: selects the result/error slot (LED / main config / sleep).
+    pub fn kind(&self) -> DeviceOpKind {
+        match self {
             DeviceConfigOp::ReadDevice
-                | DeviceConfigOp::SetDeviceConfig { .. }
-                | DeviceConfigOp::RollbackDeviceConfig { .. }
-        )
+            | DeviceConfigOp::SetDeviceConfig { .. }
+            | DeviceConfigOp::RollbackDeviceConfig { .. } => DeviceOpKind::Config,
+            DeviceConfigOp::ReadSleep
+            | DeviceConfigOp::SetSleep { .. }
+            | DeviceConfigOp::RollbackSleep { .. } => DeviceOpKind::Sleep,
+            _ => DeviceOpKind::Led,
+        }
+    }
+
+    /// LED operation (true) or main config/sleep (false). Kept for the blob
+    /// runner and legacy tests; new routing uses [`DeviceConfigOp::kind`].
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    pub fn is_led(&self) -> bool {
+        self.kind() == DeviceOpKind::Led
+    }
+
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    pub fn is_sleep(&self) -> bool {
+        self.kind() == DeviceOpKind::Sleep
     }
 }
 
@@ -250,14 +285,17 @@ pub struct SharedState {
     pub pending_device_op_queued_at: Option<Instant>,
     pub led_summary: Option<String>,
     pub device_summary: Option<String>,
+    /// Last read DInput auto-sleep timeout in minutes (0 = never).
+    pub sleep_timeout_minutes: Option<u8>,
     /// Operation errors kept separately by type (audit 2026-12-10): a shared
     /// slot was "consumed" by the first client to poll someone else's operation.
     pub led_op_error: Option<String>,
     pub device_cfg_error: Option<String>,
+    pub sleep_error: Option<String>,
     pub device_op_busy: bool,
-    /// Type of the active (running) operation for routing the error
+    /// Kind of the active (running) operation for routing the error
     /// when the device disconnects in the middle of it.
-    pub busy_device_op_is_led: bool,
+    pub busy_device_op_kind: DeviceOpKind,
     /// Last raw blob read (GetDeviceBlob).
     pub led_blob: Option<Vec<u8>>,
     pub device_blob: Option<Vec<u8>>,
@@ -276,20 +314,42 @@ pub struct SharedState {
     pub output_error: Option<String>,
 }
 
+/// Put an operation error into the slot matching its kind.
+pub fn record_device_op_error(s: &mut SharedState, kind: DeviceOpKind, msg: String) {
+    match kind {
+        DeviceOpKind::Led => s.led_op_error = Some(msg),
+        DeviceOpKind::Config => s.device_cfg_error = Some(msg),
+        DeviceOpKind::Sleep => s.sleep_error = Some(msg),
+    }
+}
+
+/// Clear the operation error slot matching its kind.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+pub fn clear_device_op_error(s: &mut SharedState, kind: DeviceOpKind) {
+    match kind {
+        DeviceOpKind::Led => s.led_op_error = None,
+        DeviceOpKind::Config => s.device_cfg_error = None,
+        DeviceOpKind::Sleep => s.sleep_error = None,
+    }
+}
+
 /// Cancel a queued operation whose TTL has expired, putting an error in its slot.
 /// Call under the SharedState lock at the points where operations are queued/picked up.
 pub fn expire_pending_device_op(s: &mut SharedState, now: Instant) {
     if s.pending_device_op.is_some() && device_op_expired(s.pending_device_op_queued_at, now) {
         let op = s.pending_device_op.take();
         s.pending_device_op_queued_at = None;
-        let msg = "операция с конфигом отменена: устройство не подключилось вовремя (TTL истёк)"
-            .to_string();
+        let kind = op.as_ref().map(|o| o.kind()).unwrap_or_default();
+        let msg = match kind {
+            DeviceOpKind::Sleep => {
+                "операция с таймером сна отменена: устройство не подключилось вовремя (TTL истёк)"
+                    .to_string()
+            }
+            _ => "операция с конфигом отменена: устройство не подключилось вовремя (TTL истёк)"
+                .to_string(),
+        };
         tracing::warn!(op = ?op, "queued-операция конфига протухла по TTL");
-        if op.map(|o| o.is_led()).unwrap_or(true) {
-            s.led_op_error = Some(msg);
-        } else {
-            s.device_cfg_error = Some(msg);
-        }
+        record_device_op_error(s, kind, msg);
     }
 }
 
@@ -356,6 +416,26 @@ fn device_op_write_gate_error(s: &SharedState) -> Option<String> {
             model.name()
         )),
         Some(_) => None,
+    }
+}
+
+/// Gate for the DInput sleep-timeout commands: verified only on Vader 4 Pro
+/// (`DeviceCode "f4"` in the official SDK). Unknown/pending models are refused
+/// (safer than guessing the reply layout).
+fn device_op_sleep_gate_error(s: &SharedState) -> Option<String> {
+    if let Some(e) = device_op_gate_error(s) {
+        return Some(e);
+    }
+    match v1_model_from_state(s) {
+        None => Some(
+            "модель геймпада ещё не определена (нет ответа device info): таймер сна временно недоступен"
+                .to_string(),
+        ),
+        Some(flydigi_proto::v1::V1Model::Vader4Pro) => None,
+        Some(model) => Some(format!(
+            "настройка таймера сна доступна только для Vader 4 Pro (проверено для f4); для {} отключена",
+            model.name()
+        )),
     }
 }
 
@@ -992,6 +1072,59 @@ impl IpcServer {
                                     DeviceConfigOp::SetDeviceConfig { blob }
                                 },
                             );
+                            Response::ok()
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!(error = %e, "SharedState lock poisoned");
+                        Response::error("IPC-состояние недоступно")
+                    }
+                }
+            }
+            Request::GetSleepTimeout { force } => match self.state.lock() {
+                Ok(mut s) => {
+                    expire_pending_device_op(&mut s, Instant::now());
+                    if force {
+                        s.sleep_timeout_minutes = None;
+                        s.sleep_error = None;
+                    }
+                    if let Some(minutes) = s.sleep_timeout_minutes {
+                        Response::sleep_timeout(minutes)
+                    } else if let Some(e) = s.sleep_error.take() {
+                        Response::error(e)
+                    } else if let Some(gate) = device_op_sleep_gate_error(&s) {
+                        Response::error(gate)
+                    } else {
+                        if s.pending_device_op.is_none() && !s.device_op_busy {
+                            queue_device_op(&mut s, DeviceConfigOp::ReadSleep);
+                        }
+                        Response::error(
+                            "таймер сна читается из устройства, повторите через секунду",
+                        )
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "SharedState lock poisoned");
+                    Response::error("IPC-состояние недоступно")
+                }
+            },
+            Request::SetSleepTimeout { minutes } => {
+                if !flydigi_proto::sleep::sleep_timeout_valid(minutes) {
+                    return Response::error(format!(
+                        "недопустимое значение таймера сна: {minutes}; допустимо 0, 1, 5, 15, 60, 180 минут"
+                    ));
+                }
+                match self.state.lock() {
+                    Ok(mut s) => {
+                        expire_pending_device_op(&mut s, Instant::now());
+                        if let Some(gate) = device_op_sleep_gate_error(&s) {
+                            Response::error(gate)
+                        } else if s.device_op_busy || s.pending_device_op.is_some() {
+                            Response::error("операция с устройством уже выполняется, подождите")
+                        } else {
+                            s.sleep_timeout_minutes = None;
+                            s.sleep_error = None;
+                            queue_device_op(&mut s, DeviceConfigOp::SetSleep { minutes });
                             Response::ok()
                         }
                     }
@@ -2086,6 +2219,116 @@ mod tests {
 
     #[test]
     #[cfg(not(target_os = "windows"))]
+    fn sleep_gate_allows_only_vader4_pro() {
+        // Vader 4 Pro (device_type 85/91/105) — allowed; Vader 2 / Apex 4 /
+        // Vader 3 Pro / unknown — refused, since only f4's status layout
+        // (raw[5]) is hardware-verified.
+        for t in [Some(85u16), Some(91), Some(105)] {
+            assert!(
+                device_op_sleep_gate_error(&state_with_device_type(t)).is_none(),
+                "device_type={t:?} должен разрешать таймер сна"
+            );
+        }
+        for t in [
+            Some(22u16),
+            Some(20),
+            Some(21),
+            Some(23),
+            Some(84),
+            Some(80),
+            Some(81),
+            Some(28),
+            None,
+        ] {
+            let err = device_op_sleep_gate_error(&state_with_device_type(t));
+            assert!(
+                err.is_some(),
+                "device_type={t:?} должен блокировать таймер сна"
+            );
+        }
+        let mut off = state_with_device_type(Some(85));
+        off.device_connected = false;
+        assert!(device_op_sleep_gate_error(&off).is_some());
+        let mut xi = state_with_device_type(Some(85));
+        xi.device_kind = "xinput".to_string();
+        assert!(device_op_sleep_gate_error(&xi).is_some());
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn sleep_requests_validate_gate_and_queue_one_op() {
+        let (server, dir) = test_ipc_server(
+            "sleep-queue",
+            state_with_device_type(Some(85)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        // Invalid minutes are rejected before touching the queue.
+        for bad in [2u8, 3, 10, 30, 120, 255] {
+            let resp = server.dispatch(Request::SetSleepTimeout { minutes: bad });
+            assert!(!resp.ok, "minutes={bad} must be rejected");
+            assert!(server.state.lock().unwrap().pending_device_op.is_none());
+        }
+        // A valid set is queued as SetSleep and clears the cached value.
+        {
+            let mut s = server.state.lock().unwrap();
+            s.sleep_timeout_minutes = Some(180);
+        }
+        let resp = server.dispatch(Request::SetSleepTimeout { minutes: 15 });
+        assert!(resp.ok, "{:?}", resp.error);
+        {
+            let mut s = server.state.lock().unwrap();
+            match s.pending_device_op.take() {
+                Some(DeviceConfigOp::SetSleep { minutes }) => assert_eq!(minutes, 15),
+                other => panic!("ожидался SetSleep, получено {other:?}"),
+            }
+            assert_eq!(s.sleep_timeout_minutes, None);
+        }
+        // Get with cached value answers directly without queueing.
+        {
+            let mut s = server.state.lock().unwrap();
+            s.sleep_timeout_minutes = Some(60);
+        }
+        let resp = server.dispatch(Request::GetSleepTimeout { force: false });
+        assert!(resp.ok);
+        assert_eq!(resp.sleep_timeout_minutes, Some(60));
+        assert!(server.state.lock().unwrap().pending_device_op.is_none());
+        // Cache miss queues exactly one ReadSleep and answers "читается…".
+        let resp = server.dispatch(Request::GetSleepTimeout { force: true });
+        assert!(!resp.ok);
+        assert!(resp
+            .error
+            .unwrap_or_default()
+            .contains("читается из устройства"));
+        assert!(matches!(
+            server.state.lock().unwrap().pending_device_op,
+            Some(DeviceConfigOp::ReadSleep)
+        ));
+        let resp = server.dispatch(Request::GetSleepTimeout { force: false });
+        assert!(!resp.ok);
+        assert!(resp
+            .error
+            .unwrap_or_default()
+            .contains("читается из устройства"));
+        // Gate: another model gets an error and nothing is queued.
+        let (server2, dir2) = test_ipc_server(
+            "sleep-gate",
+            state_with_device_type(Some(22)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        for req in [
+            Request::GetSleepTimeout { force: true },
+            Request::SetSleepTimeout { minutes: 15 },
+        ] {
+            let resp = server2.dispatch(req);
+            assert!(!resp.ok);
+            assert!(server2.state.lock().unwrap().pending_device_op.is_none());
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&dir2).ok();
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
     fn config_write_gate_blocks_new_models_and_unknown_model() {
         // Vader 4 Pro and unknown V1 devices: writes allowed
         // (previous behavior).
@@ -2137,6 +2380,7 @@ mod tests {
             let s = state_with_device_type(t);
             assert!(device_op_gate_error(&s).is_some());
             assert!(device_op_write_gate_error(&s).is_some());
+            assert!(device_op_sleep_gate_error(&s).is_some());
         }
     }
 

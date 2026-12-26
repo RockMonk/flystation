@@ -3486,3 +3486,64 @@ clippy -D warnings, fmt — чисто.
     перечисляет исправления после v0.3.0-alpha: персистентность LED
     Vader 4 Pro, долгое чтение конфига, мёртвый канал ACK, LED Vader 2,
     streamlined без турбо, трей/close-to-tray, gyro и вибрация.
+
+2026-12-26 — Таймер сна Vader 4 Pro (DInput-команда 242): протокол, демон, CLI, UI
+Файлы:
+  - crates/flydigi-proto/src/sleep.rs (новый), crates/flydigi-proto/src/lib.rs
+  - crates/flystation-ipc/src/lib.rs
+  - crates/flystationd/src/sleep_op.rs (новый), device_op.rs, ipc.rs, main.rs,
+    session_common.rs, windows_session.rs
+  - crates/flystation-cli/src/main.rs
+  - crates/flystation-ui/src/adapter.rs, ipc_client.rs, app.rs,
+    app/tasks.rs, app/update.rs, app/update_device.rs, pages/device.rs
+  - docs/PROTOCOL-V4P{,.en}.md, docs/NEXT_STEPS{,.en}.md,
+    docs/UI_REDESIGN_MAP{,.en}.md, README{,.ru}.md
+Протокол (официальный SpaceStationService 4.2.3.1 + живой Vader 4 Pro fw 6.9.3.3):
+  - авто-сон — отдельная DInput-функция (команда 242/0xF2), не поле config-блоба.
+    Чтение статуса: 15 байт [05 F2 03 00…]; ответ 32 байта 04 ff f0 f2 03 <мин> …
+    (raw[0]==0x04, raw[1]!=0xFE, raw[3]==242, raw[4]==3), значение минут = raw[5]
+    (в живом ответе меняется ровно этот байт; raw[18] — nonce/чек, игнорируется;
+    SDK-декодирование data[7] для этого ответа не совпало). Запись: 15 байт
+    [05 F2 02 <мин> 00…], контрольная сумма в [4] не нужна, ACK пад не шлёт;
+    подтверждение — только read-back статуса. Допустимые значения официального
+    приложения: 0 (никогда), 1, 5, 15, 60, 180 мин. Пад отвечает на статус не чаще
+    ~1 раза в секунду — повторы с интервалом 1 с. Legacy-чтение f3/f3p/k2 и
+    XInput-команды (5a a5 / 0xE4) не используются.
+Реализация:
+  - flydigi-proto: чистые read_sleep_timeout_request / set_sleep_timeout_request /
+    parse_sleep_timeout_reply, SLEEP_TIMEOUT_VALUES, 5 unit-тестов (включая
+    отсев input-кадров и неверных команд).
+  - демон: отдельный SleepOpRunner (не блоб-ориентированный ConfigOp). Безопасная
+    запись: чтение текущего значения → бэкап 1 байт sleep-<stamp>.bin → журнал
+    намерения pending-device-write.txt с kind=sleep → запись → пауза 1.1 с →
+    read-back → при несовпадении откат к бэкапу и проверка отката; подтверждённый
+    откат очищает журнал, не подтверждённый — оставляет. recovery_op_from_journal
+    читает kind=sleep → RollbackSleep { backup: u8 } (1 байт); prune_backups
+    учитывает и защищает sleep-* файлы.
+  - гейт только для Vader 4 Pro (f4: DeviceType 85/91/105); неизвестная модель и
+    другие V1/не-V1 отклоняются; на Windows действует общий гейт (как config/LED).
+  - IPC: Request::{GetSleepTimeout{force}, SetSleepTimeout{minutes}},
+    Response.sleep_timeout_minutes; отдельные слоты SharedState.sleep_timeout_minutes
+    и sleep_error; DeviceOpKind {Led, Config, Sleep} для маршрутизации ошибок
+    (вместо busy_device_op_is_led), сброс состояния при старте/отключении сессий.
+  - CLI: flystation-cli device-config sleep-get / sleep-set <минуты> (0=никогда,
+    1/5/15/60/180), опрос демона до read-back, человекочитаемые подписи.
+  - UI: capability has_sleep_timer (только V4P; без device_type — как V4P),
+    карточка «Таймер сна» на странице «Устройство» с кнопками 0/1/5/15/60/180,
+    «Прочитать с устройства», состояниями загрузки/ошибки, тостами; MockBackend
+    и DaemonBackend поддерживают sleep; IPC-клиент опрашивает «читается…» до 180 с.
+Проверка на железе (Vader 4 Pro fw 6.9.3.3, USB, 2026-12-26):
+  - все 6 значений 0/1/5/15/60/180 записаны через демон/CLI, read-back совпал,
+    sleep-get вернул то же значение; исходное значение 5 восстановлено;
+  - реальный сон: таймер 1 мин → через ~1–2 мин бездействия пад отключился от USB
+    (демон потерял устройство); нажатие кнопки разбудило пад, он переподключился
+    новым USB-устройством, sleep-get прочитал 1 мин (значение пережило сон);
+  - 0 = «никогда»: после установки 0 пад оставался подключённым >3 мин бездействия,
+    кадры 1000 Гц продолжали идти;
+  - восстановление журнала: при значении 15 подложен журнал kind=sleep с бэкапом
+    180 → перезапуск демона → выполнен проверенный откат к 180, журнал очищен,
+    sleep-get вернул 180 (первый опрос показал сообщение об откате, следующий — 180);
+  - UI smoke: FLYSTATION_UI_MOCK=1 cargo run -p flystation-ui -- --smoke — OK.
+Тесты: cargo test --workspace — 597 passed, 0 failed (+15: 5 proto, 5 sleep_op,
+2 device_op journal/prune, 2 ipc gate/queue, 1 ui labels); cargo clippy -D warnings
+для x86_64-unknown-linux-gnu и x86_64-pc-windows-msvc — чисто; cargo fmt --check — OK.

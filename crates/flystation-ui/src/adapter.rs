@@ -35,6 +35,8 @@ pub struct Capabilities {
     /// Whether there is a separate LED blob (229/231). Vader 2/2 Pro has none:
     /// lighting is Basic LED in the main config.
     pub has_led_blob: bool,
+    /// Whether the controller auto-sleep timeout is available (Vader 4 Pro DInput).
+    pub has_sleep_timer: bool,
     /// Whether lighting can be written (LED blob on V4P/Unknown; on V2/V2P —
     /// a Basic LED patch in the main config via the daemon's safety model).
     pub led_writable: bool,
@@ -65,6 +67,7 @@ pub fn capabilities_for(connected_kind: &str, device_type: Option<u16>) -> Capab
             has_gyro: false,
             has_led_config: false,
             has_led_blob: false,
+            has_sleep_timer: false,
             led_writable: false,
             has_back_buttons: false,
             has_trigger_rumble: false,
@@ -79,6 +82,7 @@ pub fn capabilities_for(connected_kind: &str, device_type: Option<u16>) -> Capab
             has_gyro: true,
             has_led_config: false,
             has_led_blob: false,
+            has_sleep_timer: false,
             led_writable: false,
             has_back_buttons: false,
             has_trigger_rumble: false,
@@ -98,6 +102,7 @@ pub fn capabilities_for(connected_kind: &str, device_type: Option<u16>) -> Capab
                 has_gyro: true,
                 has_led_config: false,
                 has_led_blob: false,
+                has_sleep_timer: false,
                 led_writable: false,
                 has_back_buttons: edge,
                 has_trigger_rumble: false,
@@ -126,6 +131,7 @@ pub fn capabilities_for(connected_kind: &str, device_type: Option<u16>) -> Capab
                 // do not show the LED section.
                 has_led_config: model.config_writable(),
                 has_led_blob: model.has_separate_led_blob(),
+                has_sleep_timer: model == input_engine::V1Model::Vader4Pro,
                 // Lighting is writable: via the LED blob on V4P/Unknown and via a
                 // Basic LED patch in the main config on V2/V2P (the daemon routes it).
                 led_writable: model.config_writable() || model.has_packed_gyro(),
@@ -185,6 +191,8 @@ pub trait DeviceBackend: Send + Sync {
     fn stop_rumble_preview(&self) -> BoxFuture<'static, Result<(), String>>;
     fn load_led_config(&self, force: bool) -> BoxFuture<'static, Result<String, String>>;
     fn load_device_config(&self, force: bool) -> BoxFuture<'static, Result<String, String>>;
+    fn load_sleep_timeout(&self, force: bool) -> BoxFuture<'static, Result<u8, String>>;
+    fn set_sleep_timeout(&self, minutes: u8) -> BoxFuture<'static, Result<u8, String>>;
     fn set_led_steady(
         &self,
         rgb: [u8; 3],
@@ -303,6 +311,12 @@ impl DeviceBackend for DaemonBackend {
     fn load_device_config(&self, force: bool) -> BoxFuture<'static, Result<String, String>> {
         Box::pin(ipc_client::load_device_config(force))
     }
+    fn load_sleep_timeout(&self, force: bool) -> BoxFuture<'static, Result<u8, String>> {
+        Box::pin(ipc_client::load_sleep_timeout(force))
+    }
+    fn set_sleep_timeout(&self, minutes: u8) -> BoxFuture<'static, Result<u8, String>> {
+        Box::pin(ipc_client::set_sleep_timeout(minutes))
+    }
     fn set_led_steady(
         &self,
         rgb: [u8; 3],
@@ -363,6 +377,7 @@ pub struct MockBackend {
     rumble_library: std::sync::Mutex<Vec<input_engine::rumble::RumblePattern>>,
     /// Multi-gamepad mock: the pinned selection (None = auto → first pad).
     selected_device: std::sync::Mutex<Option<String>>,
+    sleep_minutes: std::sync::Mutex<u8>,
 }
 
 impl MockBackend {
@@ -378,6 +393,7 @@ impl MockBackend {
                 input_engine::rumble::RumblePatternLibrary::bundled_defaults().patterns,
             ),
             selected_device: std::sync::Mutex::new(None),
+            sleep_minutes: std::sync::Mutex::new(15),
         }
     }
 
@@ -597,6 +613,21 @@ impl DeviceBackend for MockBackend {
     fn load_device_config(&self, _force: bool) -> BoxFuture<'static, Result<String, String>> {
         Box::pin(async move { Ok("mock device config".to_string()) })
     }
+    fn load_sleep_timeout(&self, _force: bool) -> BoxFuture<'static, Result<u8, String>> {
+        let v = *self.sleep_minutes.lock().unwrap();
+        Box::pin(async move { Ok(v) })
+    }
+    fn set_sleep_timeout(&self, minutes: u8) -> BoxFuture<'static, Result<u8, String>> {
+        let result = if ![0u8, 1, 5, 15, 60, 180].contains(&minutes) {
+            Err(format!("недопустимое значение таймера сна: {minutes}"))
+        } else {
+            if let Ok(mut slot) = self.sleep_minutes.lock() {
+                *slot = minutes;
+            }
+            Ok(minutes)
+        };
+        Box::pin(async move { result })
+    }
     fn set_led_steady(
         &self,
         _rgb: [u8; 3],
@@ -681,6 +712,7 @@ mod tests {
         let v = capabilities_for("flydigi-v1", None);
         assert!(v.has_gyro && v.has_led_config && v.has_back_buttons);
         assert!(v.has_trigger_rumble && v.config_writable);
+        assert!(v.has_sleep_timer, "no info yet: default as Vader 4 Pro");
         assert!(v.hidden_buttons.is_empty());
         assert!(v.polling_mutable);
         assert_eq!(v.polling_rates_hz, &[125, 250, 500, 1000]);
@@ -697,11 +729,18 @@ mod tests {
         assert!(v4.has_led_blob && v4.led_writable);
         assert!(v4.has_trigger_rumble);
         assert!(v4.hidden_buttons.is_empty());
+        assert!(v4.has_sleep_timer);
+        // Only Vader 4 Pro (85/91/105) has the sleep timer; other V1 models
+        // and non-V1 kinds do not.
+        for t in [91u16, 105] {
+            assert!(capabilities_for("flydigi-v1", Some(t)).has_sleep_timer);
+        }
         // Apex 4: no C/Z, LED/config read-only, no trigger rumble.
         let apex = capabilities_for("flydigi-v1", Some(84));
         assert_eq!(apex.hidden_buttons, &["C", "Z"]);
         assert!(!apex.has_led_config && !apex.config_writable);
         assert!(!apex.has_trigger_rumble);
+        assert!(!apex.has_sleep_timer);
         // Vader 3 Pro (80/81): C/Z present, config writing and trigger
         // rumble are not confirmed.
         let v3 = capabilities_for("flydigi-v1", Some(80));
@@ -711,6 +750,7 @@ mod tests {
         // An unknown V1 DeviceType keeps the previous V4P behavior.
         let unknown = capabilities_for("flydigi-v1", Some(28));
         assert!(unknown.has_led_config && unknown.has_trigger_rumble);
+        assert!(!unknown.has_sleep_timer);
         // Vader 2 Pro (22) and Vader 2 (20/21/23): C/Z present, gyro — as two
         // packed axes (the section is visible and works). Config writing
         // is allowed: the full blob with read-back was verified by the LED patch on hardware
@@ -724,6 +764,7 @@ mod tests {
             assert!(!v2.has_led_blob && v2.led_writable, "device_type={t}");
             assert!(v2.has_led_config && v2.config_writable, "device_type={t}");
             assert!(!v2.has_trigger_rumble, "device_type={t}");
+            assert!(!v2.has_sleep_timer, "device_type={t}");
         }
         // Sony: gyro present, no config/trigger rumble; paddles — only Edge.
         let ds = capabilities_for("dualsense", None);

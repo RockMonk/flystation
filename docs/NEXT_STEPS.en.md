@@ -1,7 +1,7 @@
 # FlyStation — current state and implementation plan
 
-> Status after v0.3.0-alpha (2026-12-21) and the owner feedback batch
-> (live checks 2026-12-21). Change journal: [FIXES.txt](../FIXES.txt).
+> Status after v0.3.1-alpha (2026-12-24) and the V4P sleep timer (2026-12-26).
+> Change journal: [FIXES.txt](../FIXES.txt).
 > Russian version: [NEXT_STEPS.md](./NEXT_STEPS.md).
 
 ## 1. Done and verified
@@ -43,6 +43,9 @@
   SNI shell; ksni (pure-Rust D-Bus) on Linux, native tray on Windows (§2.2).
 - New (2026-12-21): **V4P gyro signs (V1 DInput) fixed** to the V2/Switch Pro
   convention; manual inversions in old profiles must be removed (§2.3).
+- New (2026-12-26): **Vader 4 Pro sleep timer** — 0/1/5/15/60/180 min via
+  DInput command 242, daemon safety model, CLI and a UI card; live-verified
+  incl. real sleep/wake (§2.1).
 
 ### Owner live checks 2026-12-21 (summary)
 | What | Result |
@@ -59,24 +62,49 @@
 
 ## 2. Implementation plan (new from the 2026-12-21 feedback)
 
-### 2.1. Pad idle-sleep timer (2 / 5 / 10 minutes) — research
-**Owner question: can we add a pad sleep-timeout setting?**
-The known Flydigi V1/V2 protocol and config layouts have **no sleep-timer
-field** (auto-sleep exists in the official Flydigi app, but its mechanism is
-not reverse-engineered; UI_REDESIGN_MAP lists it as "not implemented").
-Putting the pad to sleep in software is impossible without a protocol command.
+### 2.1. Pad idle-sleep timer (0 / 1 / 5 / 15 / 60 / 180 min) — implemented and verified (2026-12-26)
+Owner question: can we add a pad sleep-timeout setting? The config blobs have no
+such field — the timer lives in a separate Flydigi DInput command `242` (0xF2),
+found by decompiling the official SpaceStationService 4.2.3.1: status read
+`[05 F2 03 …]` (reply `04 ff f0 f2 03 …`, minutes in `raw[5]`), write
+`[05 F2 02 <minutes> …]` (no checksum, the pad sends no ACK). The official app
+values: 0 = never, 1, 5, 15, 60, 180 min.
 
-Research plan (needs the owner with hardware):
-1. The daemon reads the pad's full config blob (`flystation-cli config show` /
-   backup).
-2. The owner changes the sleep setting (2/5/10 min) in the **official Flydigi
-   app** (Windows/phone).
-3. The daemon reads the blob again; a diff reveals the timer byte(s).
-4. If found: implement `SetSleepTimeout` under the same safety model
-   (backup → write → read-back → rollback), a UI selector 2/5/10 min + CLI,
-   verified models only.
-5. If it is not in the config — look for a command (capture the official app's
-   traffic); otherwise document honestly "not supported".
+Implemented:
+- protocol `flydigi-proto/src/sleep.rs` (pure request builders / reply parser, tests);
+- daemon `flystationd/src/sleep_op.rs` — a separate `SleepOpRunner` (not ConfigOp):
+  read → 1-byte backup `sleep-<stamp>.bin` → intent journal
+  `pending-device-write.txt` with `kind=sleep` → write → settle → read-back →
+  on mismatch roll back to the backup and verify the rollback; a verified
+  rollback clears the journal, an unverified one keeps it;
+  `recovery_op_from_journal` understands `kind=sleep` and starts `RollbackSleep`
+  at session start; `prune_backups` counts and protects `sleep-*` files;
+- gate only for Vader 4 Pro (`f4`: DeviceType 85/91/105); unknown models and
+  other V1/non-V1 are refused (`device_op_sleep_gate_error`);
+- IPC `GetSleepTimeout { force }` / `SetSleepTimeout { minutes }` +
+  `Response::sleep_timeout_minutes`, dedicated `sleep_timeout_minutes` /
+  `sleep_error` slots, error routing via `DeviceOpKind { Led, Config, Sleep }`;
+- CLI `flystation-cli device-config sleep-get` / `sleep-set <minutes>`;
+- UI: `has_sleep_timer` capability (V4P only), "Sleep timer" card on the Device
+  page with 0/1/5/15/60/180 buttons and "Read from device", toasts and errors,
+  auto-load on connect.
+
+Live-verified (Vader 4 Pro fw 6.9.3.3, USB connection, 2026-12-26):
+- all 6 values (0/1/5/15/60/180): written through the daemon/CLI → read-back
+  equals the requested value, `sleep-get` returns the same value;
+- real sleep: timer 1 min → after ~1–2 min idle the pad disconnected from USB
+  (the daemon saw the device loss); a button press woke it, the pad reconnected,
+  `sleep-get` read 1 min (the value survived sleep/wake);
+- 0 = "never": after setting 0 the pad stayed connected for >3 min idle
+  (1000 Hz frames kept flowing);
+- journal recovery: with the value at 15 a `kind=sleep` journal with a 180 backup
+  was planted → daemon restart → verified rollback to 180, journal cleared,
+  `sleep-get` returned 180;
+- tests: 597 passed (incl. 5 sleep proto tests, 5 `SleepOpRunner` tests, sleep
+  journal/backups, IPC gate and queue, capability/UI); clippy `-D warnings`
+  for linux-gnu and x86_64-pc-windows-msvc, fmt, headless GUI smoke — clean.
+- limitation: on Windows the timer commands are blocked by the common gate
+  (like config/LED until Windows hardware verification).
 
 ### 2.2. Tray icon — implemented (2026-12-21, awaits a live check)
 A tray icon with right-click → Exit is implemented:
@@ -210,6 +238,7 @@ the prelude.
 2. V4P gyro signs fixed (§2.3) → owner removes manual inversions from profiles
    and live re-checks the axes.
 3. Tray implemented (§2.2) → owner live checklist (X11/Wayland, Windows).
-4. Sleep-timer research (§2.1) — config diff with the official app.
+4. ~~Sleep-timer research (§2.1)~~ — implemented and hardware-verified
+   (0/1/5/15/60/180 min, sleep/wake).
 5. In parallel: pattern export/import, V1 LED CLI, V1 motor limits.
 6. Then Windows: Raw Input, code signing, Sony sessions.

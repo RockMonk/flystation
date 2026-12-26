@@ -843,6 +843,12 @@ pub fn recovery_op_from_journal(backup_dir: &std::path::Path) -> Option<DeviceCo
             return invalid("длина бэкапа не совпадает с журналом");
         }
     }
+    if kind == "sleep" {
+        if backup.len() != 1 {
+            return invalid("бэкап таймера сна должен быть 1 байт");
+        }
+        return Some(DeviceConfigOp::RollbackSleep { backup: backup[0] });
+    }
     match kind.as_str() {
         "led" => Some(DeviceConfigOp::RollbackLed { backup }),
         "config" => Some(DeviceConfigOp::RollbackDeviceConfig { backup }),
@@ -929,7 +935,8 @@ pub fn prune_backups(dir: &std::path::Path, keep: usize) {
             let name = p.file_name()?.to_str()?;
             let rest = name
                 .strip_prefix("led-")
-                .or_else(|| name.strip_prefix("config-"))?;
+                .or_else(|| name.strip_prefix("config-"))
+                .or_else(|| name.strip_prefix("sleep-"))?;
             let stamp = rest.strip_suffix(".bin")?.parse::<u64>().ok()?;
             Some((stamp, p.clone()))
         })
@@ -1973,6 +1980,60 @@ mod tests {
 
     /// Audit 2026-12-13 (P3-2): the journal carries the device model; a
     /// foreign-model journal is archived with a warn instead of an endless "rollback not confirmed".
+    #[test]
+    fn sleep_journal_recovers_interrupted_write() {
+        let dir = tmp_dir("sleep-journal");
+        let backup = dir.join("sleep-1000.bin");
+        std::fs::write(&backup, [180u8]).unwrap();
+        std::fs::write(
+            dir.join(JOURNAL_FILE_NAME),
+            format!(
+                "kind=sleep\nbackup_path={}\nbackup_len=1\ndevice=flydigi-v1\nmodel=Vader 4 Pro\n",
+                backup.display()
+            ),
+        )
+        .unwrap();
+        let op = recovery_op_from_journal(&dir).expect("операция отката сна из журнала");
+        match op {
+            DeviceConfigOp::RollbackSleep { backup } => assert_eq!(backup, 180),
+            other => panic!("ожидался RollbackSleep, получено {other:?}"),
+        }
+        // A sleep backup of a wrong length must be rejected as corrupt.
+        std::fs::write(&backup, [1u8, 2]).unwrap();
+        assert!(recovery_op_from_journal(&dir).is_none());
+        assert!(!dir.join(JOURNAL_FILE_NAME).exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn prune_backups_counts_and_protects_sleep_files() {
+        let dir = tmp_dir("sleep-prune");
+        for i in 0..12u64 {
+            std::fs::write(dir.join(format!("sleep-{}.bin", 1000 + i)), [15u8]).unwrap();
+        }
+        let protected = dir.join("sleep-1000.bin");
+        std::fs::write(
+            dir.join(JOURNAL_FILE_NAME),
+            format!(
+                "kind=sleep\nbackup_path={}\nbackup_len=1\n",
+                protected.display()
+            ),
+        )
+        .unwrap();
+        prune_backups(&dir, 10);
+        assert!(protected.exists(), "бэкап из журнала защищён");
+        assert!(dir.join("sleep-1011.bin").exists());
+        // 12 - 2 excess = 10 kept, plus the protected old one beyond the cap.
+        let bins = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("sleep-"))
+            .count();
+        assert_eq!(bins, 11);
+        assert!(!dir.join("sleep-1001.bin").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn journal_model_mismatch_archives_instead_of_rollback() {
         let dir = tmp_dir("journal-model");

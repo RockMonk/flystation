@@ -178,6 +178,20 @@ pub enum Request {
     GetDeviceConfig {
         force: bool,
     },
+    /// DInput auto-sleep timeout of the controller (minutes; 0 = never).
+    /// The daemon queues a hardware-function status read in the session and
+    /// answers with the cached value in `Response::sleep_timeout_minutes`
+    /// (or "таймер сна читается из устройства…" while the read is in flight).
+    /// force=true — re-read from the device, clearing the cache.
+    GetSleepTimeout {
+        force: bool,
+    },
+    /// Set the controller's DInput auto-sleep timeout (minutes: 0=never,
+    /// 1, 5, 15, 60, 180). Writing uses the daemon session safety model:
+    /// backup of the old value → intent journal → write → read-back → rollback.
+    SetSleepTimeout {
+        minutes: u8,
+    },
     /// LED steady single color: writing in the daemon's session using
     /// the phase 5 safety model (backup → write → read-back → rollback).
     SetLedSteady {
@@ -478,6 +492,9 @@ pub struct Response {
     /// Human-readable summary of the device's main config.
     #[serde(default)]
     pub device_summary: Option<String>,
+    /// DInput auto-sleep timeout in minutes (0 = never), GetSleepTimeout.
+    #[serde(default)]
+    pub sleep_timeout_minutes: Option<u8>,
     /// Button events for macro recording (GetInputEvents).
     #[serde(default)]
     pub input_events: Option<Vec<InputEvent>>,
@@ -584,6 +601,13 @@ impl Response {
         }
     }
 
+    pub fn sleep_timeout(minutes: u8) -> Self {
+        Self {
+            sleep_timeout_minutes: Some(minutes),
+            ..Self::ok()
+        }
+    }
+
     pub fn input_events(events: Vec<InputEvent>) -> Self {
         Self {
             input_events: Some(events),
@@ -617,6 +641,7 @@ impl Response {
             live_state: None,
             led_summary: None,
             device_summary: None,
+            sleep_timeout_minutes: None,
             input_events: None,
             device_blob: None,
             rumble_patterns: None,

@@ -405,6 +405,23 @@ pub(crate) fn device_config_task(
     )
 }
 
+pub(crate) fn sleep_task(
+    state: &mut FlyStation,
+    force_request: bool,
+    force_poll: bool,
+) -> Task<Message> {
+    if state.sleep_in_flight && !force_poll {
+        return Task::none();
+    }
+    state.sleep_in_flight = true;
+    state.sleep_seq = state.sleep_seq.wrapping_add(1);
+    let seq = state.sleep_seq;
+    Task::perform(
+        state.backend.load_sleep_timeout(force_request),
+        move |result| Message::SleepLoaded(seq, result),
+    )
+}
+
 pub(crate) fn save_task(
     backend: &std::sync::Arc<dyn DeviceBackend>,
     settings: MotionSettings,

@@ -79,7 +79,7 @@ The UI's single access point to the backend — `adapter::DeviceBackend` (the
 | Device firmware (firmware update) | A (neither protocol nor IPC) | Hero: firmware version from `DeviceInfo`, no update button |
 | Polling rate selector 125/250/500/1000 | P: Flydigi has no stream-rate setter (the rate is set by the connection: dongle ~1000, wired ~500 Hz); the daemon can do host polling at 125/250/500/1000 (thinning the V1/XInput stream, last report of the period) via IPC `SetPollingRate` | Settings → "Gamepad polling rate" (segment only when the capability exists; XInput/Switch — measured value + explanation); the status bar and hero show the measured `frames_hz` and the target |
 | Hardware XInput/DInput/Switch mode | A (the pad sets the mode itself; the UI only shows the connected kind) | Hero: current device kind |
-| Auto-sleep, quick device toggles | A/P (global rumble — none; profile level only) | not shown |
+| Auto-sleep, quick device toggles | P (V4P sleep timer: DInput command 242; Vader 4 Pro only; quick toggles — only the profile rumble level) | "Device" page: "Sleep timer" card for Vader 4 Pro (0/1/5/15/60/180 min), implemented 2026-12-26 |
 | Factory reset | P (CLI device-config restore; no UI button) | "Lighting"/diagnostics text about the CLI |
 | Global remap pause | P (`SetOutputMute` — temporary mute with protective release by the daemon after 10 s) | Topbar toggle with an honest label "Output pause" + a hotkey from settings |
 | Command palette Ctrl+K | E in the new UI (search over shell actions) | overlay |

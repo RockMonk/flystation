@@ -595,6 +595,9 @@ fn run_session_inner(
         s.device_connected = true;
         s.device_path = Some(path.to_string());
         s.device_kind = "flydigi-v1".to_string();
+        s.sleep_timeout_minutes = None;
+        s.sleep_error = None;
+        s.busy_device_op_kind = crate::ipc::DeviceOpKind::Led;
     }
     // Phase 2: exit this session if the user selects a different pad.
     let mut selection_seq = shared_state
@@ -1011,6 +1014,9 @@ fn run_switch_session_inner(
         s.device_info = None;
         s.led_summary = None;
         s.device_summary = None;
+        s.sleep_timeout_minutes = None;
+        s.sleep_error = None;
+        s.busy_device_op_kind = crate::ipc::DeviceOpKind::Led;
         s.led_blob = None;
         s.device_blob = None;
         s.led_op_error = None;
@@ -1226,6 +1232,9 @@ fn run_xinput_session_inner(
         s.device_info = None;
         s.led_summary = None;
         s.device_summary = None;
+        s.sleep_timeout_minutes = None;
+        s.sleep_error = None;
+        s.busy_device_op_kind = crate::ipc::DeviceOpKind::Led;
         s.led_blob = None;
         s.device_blob = None;
         s.led_op_error = None;
