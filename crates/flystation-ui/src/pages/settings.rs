@@ -7,8 +7,34 @@
 
 use crate::i18n::Lang;
 use crate::theme;
-use iced::widget::{button, checkbox, column, container, pick_list, row, text};
+use iced::widget::{button, checkbox, column, container, pick_list, row, slider, text};
 use iced::{Element, Length};
+
+/// Maximum of the Vader 4 Pro auto-sleep timer slider (minutes; 0 = never).
+/// Every integer in 0..=30 was confirmed by write + read-back on the pad.
+pub const SLEEP_SLIDER_MAX: u8 = 30;
+
+fn minutes_word(n: u8) -> &'static str {
+    if (11..=14).contains(&(n % 100)) {
+        "минут"
+    } else {
+        match n % 10 {
+            1 => "минута",
+            2..=4 => "минуты",
+            _ => "минут",
+        }
+    }
+}
+
+/// Human-readable auto-sleep timeout label (minutes; 0 = never).
+pub fn sleep_label(minutes: u8) -> String {
+    match minutes {
+        0 => "никогда".to_string(),
+        60 => "1 час".to_string(),
+        180 => "3 часа".to_string(),
+        n => format!("{n} {}", minutes_word(n)),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSettings {
@@ -81,6 +107,12 @@ pub enum SettingsMessage {
     RemoveService,
     StartService,
     StopService,
+    /// Re-read the Vader 4 Pro idle-sleep timer from the device.
+    RefreshSleep,
+    /// Slider dragged (draft only, no device write yet).
+    SleepDraftChanged(u8),
+    /// Slider released: write the draft to the device via the safety model.
+    SleepCommit,
 }
 
 /// Polling rate for the settings card: the rate measured by the daemon,
@@ -114,6 +146,33 @@ pub fn polling_rate_hint(p: &PollingView) -> Option<String> {
     ))
 }
 
+/// Vader 4 Pro auto-sleep timer state for the settings card.
+pub struct SleepView<'a> {
+    pub supported: bool,
+    /// Last value confirmed by the device (read or read-back).
+    pub minutes: Option<u8>,
+    /// Slider position (may differ from `minutes` while dragging).
+    pub draft: Option<u8>,
+    pub error: Option<&'a str>,
+    /// A hardware read is in flight.
+    pub loading: bool,
+    /// A device write is in flight.
+    pub busy: bool,
+}
+
+/// All data needed by the Settings page (keeps `view` under clippy's
+/// argument limit as the page grows).
+pub struct SettingsViewState<'a> {
+    pub settings: &'a AppSettings,
+    pub diagnostics: String,
+    pub service: ServiceView,
+    pub polling: PollingView,
+    pub sleep: SleepView<'a>,
+    pub log_open: bool,
+    pub log_tail: Option<&'a str>,
+    pub log_error: Option<&'a str>,
+}
+
 /// Service state for the management card.
 pub struct ServiceView {
     pub installed: bool,
@@ -121,15 +180,17 @@ pub struct ServiceView {
     pub busy: bool,
 }
 
-pub fn view<'a>(
-    settings: &'a AppSettings,
-    diagnostics: String,
-    service: &ServiceView,
-    polling: &PollingView,
-    log_open: bool,
-    log_tail: Option<&'a str>,
-    log_error: Option<&'a str>,
-) -> Element<'a, SettingsMessage> {
+pub fn view<'a>(state: SettingsViewState<'a>) -> Element<'a, SettingsMessage> {
+    let SettingsViewState {
+        settings,
+        diagnostics,
+        service,
+        polling,
+        sleep,
+        log_open,
+        log_tail,
+        log_error,
+    } = state;
     // Service card: install/remove the unit and start/stop it. On non-Linux
     // there is no systemd unit: only daemon start/stop (graceful Shutdown
     // over IPC, audit 2026-12-18, P2-7); autostart is the installer's job.
@@ -295,11 +356,115 @@ pub fn view<'a>(
         .style(theme::muted_style),
     ]
     .spacing(8);
-    if let Some(hint) = polling_rate_hint(polling) {
+    if let Some(hint) = polling_rate_hint(&polling) {
         polling_col = polling_col.push(text(hint).size(12).style(theme::warning_style));
     }
 
-    column![
+    // Auto-sleep timer card (Vader 4 Pro DInput): slider 0..=30 minutes,
+    // 0 means never. Dragging only updates the draft; releasing the slider
+    // commits the value through the daemon's backup/journal/read-back model.
+    let sleep_card: Option<Element<'a, SettingsMessage>> = if sleep.supported {
+        let mut col = column![text("Таймер сна геймпада").size(15)].spacing(8);
+        let value = sleep.draft.or(sleep.minutes);
+        match (value, sleep.error) {
+            (Some(minutes), _) => {
+                col = col.push(
+                    text(format!(
+                        "Отключение геймпада при бездействии: {}",
+                        sleep_label(minutes)
+                    ))
+                    .size(13),
+                );
+            }
+            (None, Some(e)) => {
+                col = col.push(
+                    text(format!("Таймер сна: {e}"))
+                        .size(13)
+                        .style(theme::muted_style),
+                );
+            }
+            (None, None) => {
+                col = col.push(
+                    text(if sleep.loading {
+                        "Таймер сна читается с устройства…"
+                    } else {
+                        "Таймер сна ещё не прочитан"
+                    })
+                    .size(13)
+                    .style(theme::muted_style),
+                );
+            }
+        }
+        let enabled = value.is_some() && !sleep.busy && !sleep.loading;
+        let slider_value = value
+            .filter(|m| *m <= SLEEP_SLIDER_MAX)
+            .unwrap_or(SLEEP_SLIDER_MAX) as f32;
+        let mut sl = slider(0.0..=SLEEP_SLIDER_MAX as f32, slider_value, |v| {
+            SettingsMessage::SleepDraftChanged(v.round().clamp(0.0, SLEEP_SLIDER_MAX as f32) as u8)
+        })
+        .style(theme::slider_style)
+        .step(1.0_f32);
+        if enabled {
+            sl = sl.on_release(SettingsMessage::SleepCommit);
+        }
+        col = col.push(
+            row![
+                text("0 — никогда").size(12).style(theme::muted_style),
+                sl,
+                text(format!("{SLEEP_SLIDER_MAX} мин"))
+                    .size(12)
+                    .style(theme::muted_style),
+            ]
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
+        );
+        col = col.push(
+            text("0 — никогда: геймпад не отключается при бездействии. Перетащите ползунок и отпустите, чтобы записать значение в геймпад.")
+                .size(12)
+                .style(theme::muted_style),
+        );
+        if let Some(v) = value.filter(|v| *v > SLEEP_SLIDER_MAX) {
+            col = col.push(
+                text(format!(
+                    "Текущее значение {} выше шкалы 0–30 (задано официальным приложением); перемещение ползунка заменит его значением 0–30.",
+                    sleep_label(v)
+                ))
+                .size(12)
+                .style(theme::warning_style),
+            );
+        }
+        let mut refresh = button(text("Прочитать с устройства").size(13))
+            .style(theme::secondary_style)
+            .padding([5, 12]);
+        if !sleep.busy && !sleep.loading {
+            refresh = refresh.on_press(SettingsMessage::RefreshSleep);
+        }
+        col = col.push(refresh);
+        if sleep.busy {
+            col = col.push(
+                text("Запись на устройство: бэкап → запись → read-back… ввод не прерывается")
+                    .size(13)
+                    .style(theme::accent_style),
+            );
+        } else {
+            col = col.push(
+                text("Запись безопасна: сервис сохраняет старое значение, проверяет read-back и откатывает при несовпадении. Доступно для Vader 4 Pro в DInput.")
+                    .size(12)
+                    .style(theme::muted_style),
+            );
+        }
+        Some(
+            container(col)
+                .style(theme::card_style)
+                .padding(16)
+                .width(Length::Fill)
+                .into(),
+        )
+    } else {
+        None
+    };
+
+    let mut cards = column![
         container(
             column![
                 text("Приложение").size(15),
@@ -339,26 +504,48 @@ pub fn view<'a>(
             .style(theme::card_style)
             .padding(16)
             .width(Length::Fill),
+    ];
+    if let Some(card) = sleep_card {
+        cards = cards.push(card);
+    }
+    cards = cards.push(
         container(service_col)
             .style(theme::card_style)
             .padding(16)
             .width(Length::Fill),
-        container(column![text("Диагностика").size(15), text(diagnostics).size(13)].spacing(8),)
+    );
+    cards = cards.push(
+        container(column![text("Диагностика").size(15), text(diagnostics).size(13)].spacing(8))
             .style(theme::card_style)
             .padding(16)
             .width(Length::Fill),
+    );
+    cards = cards.push(
         container(log_col)
             .style(theme::card_style)
             .padding(16)
             .width(Length::Fill),
-    ]
-    .spacing(12)
-    .into()
+    );
+    cards.spacing(12).into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sleep_slider_covers_zero_to_thirty_and_labels_never() {
+        assert_eq!(SLEEP_SLIDER_MAX, 30);
+        assert_eq!(sleep_label(0), "никогда");
+        assert_eq!(sleep_label(1), "1 минута");
+        assert_eq!(sleep_label(2), "2 минуты");
+        assert_eq!(sleep_label(5), "5 минут");
+        assert_eq!(sleep_label(11), "11 минут");
+        assert_eq!(sleep_label(21), "21 минута");
+        assert_eq!(sleep_label(30), "30 минут");
+        assert_eq!(sleep_label(60), "1 час");
+        assert_eq!(sleep_label(180), "3 часа");
+    }
 
     #[test]
     fn settings_roundtrip() {

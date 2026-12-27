@@ -1111,7 +1111,7 @@ impl IpcServer {
             Request::SetSleepTimeout { minutes } => {
                 if !flydigi_proto::sleep::sleep_timeout_valid(minutes) {
                     return Response::error(format!(
-                        "недопустимое значение таймера сна: {minutes}; допустимо 0, 1, 5, 15, 60, 180 минут"
+                        "недопустимое значение таймера сна: {minutes}; допустимо 0..30 минут (0 = никогда), а также 60 и 180"
                     ));
                 }
                 match self.state.lock() {
@@ -2263,10 +2263,19 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         // Invalid minutes are rejected before touching the queue.
-        for bad in [2u8, 3, 10, 30, 120, 255] {
+        for bad in [31u8, 59, 61, 120, 179, 181, 255] {
             let resp = server.dispatch(Request::SetSleepTimeout { minutes: bad });
             assert!(!resp.ok, "minutes={bad} must be rejected");
             assert!(server.state.lock().unwrap().pending_device_op.is_none());
+        }
+        // Any minute in the 0..=30 slider range is accepted.
+        for good in [0u8, 7, 30] {
+            let resp = server.dispatch(Request::SetSleepTimeout { minutes: good });
+            assert!(resp.ok, "minutes={good}: {:?}", resp.error);
+            match server.state.lock().unwrap().pending_device_op.take() {
+                Some(DeviceConfigOp::SetSleep { minutes }) => assert_eq!(minutes, good),
+                other => panic!("ожидался SetSleep({good}), получено {other:?}"),
+            }
         }
         // A valid set is queued as SetSleep and clears the cached value.
         {

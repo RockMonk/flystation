@@ -187,7 +187,8 @@ pub enum Request {
         force: bool,
     },
     /// Set the controller's DInput auto-sleep timeout (minutes: 0=never,
-    /// 1, 5, 15, 60, 180). Writing uses the daemon session safety model:
+    /// 0..=30 from the UI slider; official presets 60 and 180 are also
+    /// accepted). Writing uses the daemon session safety model:
     /// backup of the old value → intent journal → write → read-back → rollback.
     SetSleepTimeout {
         minutes: u8,

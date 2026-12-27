@@ -57,12 +57,14 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 if state.device_summary.is_none() && state.device_error.is_none() {
                     tasks.push(device_config_task(state, false, false));
                 }
-                if caps.has_sleep_timer
-                    && state.sleep_minutes.is_none()
-                    && state.sleep_error.is_none()
-                {
-                    tasks.push(sleep_task(state, false, false));
-                }
+            }
+            if state.page == Page::Settings
+                && !state.device_busy
+                && caps.has_sleep_timer
+                && state.sleep_minutes.is_none()
+                && state.sleep_error.is_none()
+            {
+                tasks.push(sleep_task(state, false, false));
             }
             Task::batch(tasks)
         }
@@ -106,18 +108,19 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                         if state.device_error.is_none() {
                             tasks.push(device_config_task(state, false, false));
                         }
-                        if caps.has_sleep_timer
-                            && state.sleep_minutes.is_none()
-                            && state.sleep_error.is_none()
-                        {
-                            tasks.push(sleep_task(state, false, false));
-                        }
                     }
                 }
                 Page::Settings => {
                     state.service_installed = service::is_installed();
                     if !state.app_settings_loaded {
                         tasks.push(load_app_settings_task());
+                    }
+                    if !state.device_busy
+                        && capabilities(state).has_sleep_timer
+                        && state.sleep_minutes.is_none()
+                        && state.sleep_error.is_none()
+                    {
+                        tasks.push(sleep_task(state, false, false));
                     }
                 }
                 Page::Profiles => {
@@ -228,7 +231,10 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             }
             if new_kind != prev_kind {
                 state.sleep_minutes = None;
+                state.sleep_draft = None;
                 state.sleep_error = None;
+                state.sleep_in_flight = false;
+                state.sleep_seq = state.sleep_seq.wrapping_add(1);
             }
             // Auto-switch (user request 2026-12-20): when the connected device
             // type changes, the daemon auto-selects the matching profile; reload
@@ -914,11 +920,13 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             match result {
                 Ok(minutes) => {
                     state.sleep_minutes = Some(minutes);
+                    state.sleep_draft = Some(minutes);
                     state.sleep_error = None;
                 }
                 Err(e) => {
                     state.sleep_error = Some(e);
                     state.sleep_minutes = None;
+                    state.sleep_draft = None;
                 }
             }
             Task::none()
@@ -928,17 +936,19 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             match result {
                 Ok(minutes) => {
                     state.sleep_minutes = Some(minutes);
+                    state.sleep_draft = Some(minutes);
                     state.sleep_error = None;
                     push_toast(
                         state,
                         format!(
                             "таймер сна установлен и подтверждён: {}",
-                            device::sleep_label(minutes)
+                            settings_page::sleep_label(minutes)
                         ),
                     );
                 }
                 Err(e) => {
                     state.sleep_minutes = None;
+                    state.sleep_draft = None;
                     state.sleep_error = Some(e.clone());
                     push_toast(state, format!("запись таймера сна не удалась: {e}"));
                 }

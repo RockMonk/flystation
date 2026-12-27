@@ -2614,6 +2614,51 @@ fn window_resized_tracks_breakpoints() {
 }
 
 #[test]
+fn settings_sleep_slider_drafts_then_commits_on_release() {
+    let mut state = FlyStation {
+        page: Page::Settings,
+        sleep_minutes: Some(15),
+        sleep_draft: Some(15),
+        backend: std::sync::Arc::new(crate::adapter::MockBackend::new()),
+        ..Default::default()
+    };
+    // Dragging updates only the draft: no device write starts.
+    let _ = update(
+        &mut state,
+        Message::Settings(SettingsMessage::SleepDraftChanged(7)),
+    );
+    assert_eq!(state.sleep_draft, Some(7));
+    assert_eq!(state.sleep_minutes, Some(15));
+    assert!(!state.device_busy);
+    // Values outside the 0..=30 slider are ignored.
+    let _ = update(
+        &mut state,
+        Message::Settings(SettingsMessage::SleepDraftChanged(31)),
+    );
+    assert_eq!(state.sleep_draft, Some(7));
+    // Release commits the draft and marks the device busy until read-back.
+    let _ = update(&mut state, Message::Settings(SettingsMessage::SleepCommit));
+    assert!(state.device_busy);
+    let _ = update(&mut state, Message::SleepWriteDone(Ok(7)));
+    assert!(!state.device_busy);
+    assert_eq!(state.sleep_minutes, Some(7));
+    assert_eq!(state.sleep_draft, Some(7));
+    assert!(state.sleep_error.is_none());
+    // A failed write clears the confirmed value and surfaces the error.
+    state.sleep_draft = Some(20);
+    let _ = update(&mut state, Message::Settings(SettingsMessage::SleepCommit));
+    assert!(state.device_busy);
+    let _ = update(
+        &mut state,
+        Message::SleepWriteDone(Err("откат выполнен".into())),
+    );
+    assert!(!state.device_busy);
+    assert_eq!(state.sleep_minutes, None);
+    assert_eq!(state.sleep_draft, None);
+    assert_eq!(state.sleep_error.as_deref(), Some("откат выполнен"));
+}
+
+#[test]
 fn tester_records_samples_and_stops() {
     let mut state = FlyStation {
         backend: std::sync::Arc::new(crate::adapter::MockBackend::new()),

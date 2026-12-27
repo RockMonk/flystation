@@ -618,7 +618,7 @@ impl DeviceBackend for MockBackend {
         Box::pin(async move { Ok(v) })
     }
     fn set_sleep_timeout(&self, minutes: u8) -> BoxFuture<'static, Result<u8, String>> {
-        let result = if ![0u8, 1, 5, 15, 60, 180].contains(&minutes) {
+        let result = if !(minutes <= 30 || [60u8, 180].contains(&minutes)) {
             Err(format!("недопустимое значение таймера сна: {minutes}"))
         } else {
             if let Ok(mut slot) = self.sleep_minutes.lock() {
@@ -818,6 +818,19 @@ mod tests {
         let (pads, selected) = mock.list_devices().await.expect("mock devices 3");
         assert!(selected.is_none());
         assert!(pads[0].active);
+    }
+
+    #[tokio::test]
+    async fn mock_backend_sleep_timer_accepts_slider_range() {
+        let mock = MockBackend::new();
+        assert_eq!(mock.load_sleep_timeout(false).await.unwrap(), 15);
+        for minutes in [0u8, 1, 7, 30, 60, 180] {
+            assert_eq!(mock.set_sleep_timeout(minutes).await.unwrap(), minutes);
+            assert_eq!(mock.load_sleep_timeout(false).await.unwrap(), minutes);
+        }
+        for bad in [31u8, 61, 255] {
+            assert!(mock.set_sleep_timeout(bad).await.is_err(), "{bad}");
+        }
     }
 
     #[tokio::test]

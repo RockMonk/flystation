@@ -43,9 +43,9 @@
   SNI shell; ksni (pure-Rust D-Bus) on Linux, native tray on Windows (§2.2).
 - New (2026-12-21): **V4P gyro signs (V1 DInput) fixed** to the V2/Switch Pro
   convention; manual inversions in old profiles must be removed (§2.3).
-- New (2026-12-26): **Vader 4 Pro sleep timer** — 0/1/5/15/60/180 min via
-  DInput command 242, daemon safety model, CLI and a UI card; live-verified
-  incl. real sleep/wake (§2.1).
+- New (2026-12-26/27): **Vader 4 Pro sleep timer** — 0–30 min slider (0 =
+  never) in Settings via DInput command 242, daemon safety model, CLI;
+  live-verified (all 0..30 read-back, real sleep/wake, §2.1).
 
 ### Owner live checks 2026-12-21 (summary)
 | What | Result |
@@ -62,13 +62,14 @@
 
 ## 2. Implementation plan (new from the 2026-12-21 feedback)
 
-### 2.1. Pad idle-sleep timer (0 / 1 / 5 / 15 / 60 / 180 min) — implemented and verified (2026-12-26)
+### 2.1. Pad idle-sleep timer (0–30 min slider, 0 = never) — implemented and verified (2026-12-26/27)
 Owner question: can we add a pad sleep-timeout setting? The config blobs have no
 such field — the timer lives in a separate Flydigi DInput command `242` (0xF2),
 found by decompiling the official SpaceStationService 4.2.3.1: status read
 `[05 F2 03 …]` (reply `04 ff f0 f2 03 …`, minutes in `raw[5]`), write
 `[05 F2 02 <minutes> …]` (no checksum, the pad sends no ACK). The official app
-values: 0 = never, 1, 5, 15, 60, 180 min.
+values: 0 = never, 1, 5, 15, 60, 180 min; the UI uses a 0–30 min slider
+(0 = never), and every value 0..30 was confirmed by read-back on hardware.
 
 Implemented:
 - protocol `flydigi-proto/src/sleep.rs` (pure request builders / reply parser, tests);
@@ -84,14 +85,17 @@ Implemented:
 - IPC `GetSleepTimeout { force }` / `SetSleepTimeout { minutes }` +
   `Response::sleep_timeout_minutes`, dedicated `sleep_timeout_minutes` /
   `sleep_error` slots, error routing via `DeviceOpKind { Led, Config, Sleep }`;
-- CLI `flystation-cli device-config sleep-get` / `sleep-set <minutes>`;
-- UI: `has_sleep_timer` capability (V4P only), "Sleep timer" card on the Device
-  page with 0/1/5/15/60/180 buttons and "Read from device", toasts and errors,
-  auto-load on connect.
+- CLI `flystation-cli device-config sleep-get` / `sleep-set <minutes>` (0..30 or
+  60/180); daemon/protocol validation — `0..=30` plus the official presets 60/180;
+- UI: `has_sleep_timer` capability (V4P only), "Gamepad sleep timer" card on the
+  Settings tab: 0–30 min slider with a "0 — never" note, written on slider
+  release (dragging only updates the draft), "Read from device", toasts/errors,
+  auto-load on opening Settings and on connect.
 
 Live-verified (Vader 4 Pro fw 6.9.3.3, USB connection, 2026-12-26):
-- all 6 values (0/1/5/15/60/180): written through the daemon/CLI → read-back
-  equals the requested value, `sleep-get` returns the same value;
+- every slider value 0..30 (raw HID write + status read-back) and all 6
+  official values (0/1/5/15/60/180) through the daemon/CLI → read-back equals
+  the requested value, `sleep-get` returns the same value;
 - real sleep: timer 1 min → after ~1–2 min idle the pad disconnected from USB
   (the daemon saw the device loss); a button press woke it, the pad reconnected,
   `sleep-get` read 1 min (the value survived sleep/wake);
@@ -100,9 +104,10 @@ Live-verified (Vader 4 Pro fw 6.9.3.3, USB connection, 2026-12-26):
 - journal recovery: with the value at 15 a `kind=sleep` journal with a 180 backup
   was planted → daemon restart → verified rollback to 180, journal cleared,
   `sleep-get` returned 180;
-- tests: 597 passed (incl. 5 sleep proto tests, 5 `SleepOpRunner` tests, sleep
-  journal/backups, IPC gate and queue, capability/UI); clippy `-D warnings`
-  for linux-gnu and x86_64-pc-windows-msvc, fmt, headless GUI smoke — clean.
+- tests: 600 passed (incl. 5 sleep proto tests, 5 `SleepOpRunner` tests, sleep
+  journal/backups, IPC gate and queue, capability/UI, slider/draft/CLI); clippy
+  `-D warnings` for linux-gnu and x86_64-pc-windows-msvc, fmt, headless GUI
+  smoke — clean.
 - limitation: on Windows the timer commands are blocked by the common gate
   (like config/LED until Windows hardware verification).
 
@@ -239,6 +244,6 @@ the prelude.
    and live re-checks the axes.
 3. Tray implemented (§2.2) → owner live checklist (X11/Wayland, Windows).
 4. ~~Sleep-timer research (§2.1)~~ — implemented and hardware-verified
-   (0/1/5/15/60/180 min, sleep/wake).
+   (0–30 min slider / 0 = never, all values read-back, sleep/wake).
 5. In parallel: pattern export/import, V1 LED CLI, V1 motor limits.
 6. Then Windows: Raw Input, code signing, Sony sessions.

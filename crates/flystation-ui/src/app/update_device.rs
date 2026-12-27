@@ -12,28 +12,6 @@ pub(crate) fn update_device(state: &mut FlyStation, msg: DeviceMessage) -> Task<
             state.device_error = None;
             device_config_task(state, true, true)
         }
-        DeviceMessage::RefreshSleep => {
-            state.sleep_minutes = None;
-            state.sleep_error = None;
-            sleep_task(state, true, true)
-        }
-        DeviceMessage::SetSleepMinutes(minutes) => {
-            if !device::SLEEP_OPTIONS
-                .iter()
-                .any(|(value, _)| *value == minutes)
-            {
-                push_toast(state, format!("недопустимый таймер сна: {minutes} мин"));
-                return Task::none();
-            }
-            if state.device_busy {
-                return Task::none();
-            }
-            state.device_busy = true;
-            Task::perform(
-                state.backend.set_sleep_timeout(minutes),
-                Message::SleepWriteDone,
-            )
-        }
         DeviceMessage::ColorChanged(s) => {
             // HEX and the R/G/B channels stay in sync: a valid HEX updates the channels.
             // An invalid HEX is shown as an error rather than silently keeping

@@ -152,6 +152,8 @@ pub struct FlyStation {
     device_summary: Option<String>,
     device_error: Option<String>,
     sleep_minutes: Option<u8>,
+    /// Slider position for the sleep timer (draft; committed on release).
+    sleep_draft: Option<u8>,
     sleep_error: Option<String>,
     led_color_text: String,
     led_rgb: [u8; 3],
@@ -292,6 +294,7 @@ impl Default for FlyStation {
             device_summary: None,
             device_error: None,
             sleep_minutes: None,
+            sleep_draft: None,
             sleep_error: None,
             led_color_text: "FF0000".to_string(),
             led_rgb: [255, 0, 0],
@@ -634,9 +637,6 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
                     led_error: state.led_error.as_deref(),
                     device_summary: state.device_summary.as_deref(),
                     device_error: state.device_error.as_deref(),
-                    sleep_minutes: state.sleep_minutes,
-                    sleep_error: state.sleep_error.as_deref(),
-                    sleep_supported: capabilities(state).has_sleep_timer,
                     color_text: &state.led_color_text,
                     led_rgb: state.led_rgb,
                     brightness: state.led_brightness,
@@ -649,15 +649,15 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
                 .map(Message::Device)
             }
         }
-        Page::Settings => settings_page::view(
-            &state.app_settings,
+        Page::Settings => settings_page::view(settings_page::SettingsViewState {
+            settings: &state.app_settings,
             diagnostics,
-            &settings_page::ServiceView {
+            service: settings_page::ServiceView {
                 installed: state.service_installed,
                 running: state.status.is_some(),
                 busy: state.service_busy || state.daemon_starting,
             },
-            &settings_page::PollingView {
+            polling: settings_page::PollingView {
                 kind_label: connected_model_label(state).to_string(),
                 measured_hz: state.status.as_ref().map(|s| s.frames_hz).unwrap_or(0),
                 current_hz: state
@@ -668,10 +668,18 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
                 rates: capabilities(state).polling_rates_hz.to_vec(),
                 mutable: capabilities(state).polling_mutable,
             },
-            state.app_log_open,
-            state.app_log.as_deref(),
-            state.app_log_error.as_deref(),
-        )
+            sleep: settings_page::SleepView {
+                supported: capabilities(state).has_sleep_timer,
+                minutes: state.sleep_minutes,
+                draft: state.sleep_draft,
+                error: state.sleep_error.as_deref(),
+                loading: state.sleep_in_flight,
+                busy: state.device_busy,
+            },
+            log_open: state.app_log_open,
+            log_tail: state.app_log.as_deref(),
+            log_error: state.app_log_error.as_deref(),
+        })
         .map(Message::Settings),
     };
     // Mapping and "Profiles" take the whole viewport: only the

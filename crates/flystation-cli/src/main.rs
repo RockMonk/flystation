@@ -379,9 +379,9 @@ enum DeviceConfigCommand {
     /// Read the controller auto-sleep timeout (Vader 4 Pro, DInput)
     SleepGet,
     /// Set the controller auto-sleep timeout (Vader 4 Pro, DInput):
-    /// 0 = never, 1, 5, 15, 60 or 180 minutes
+    /// 0 = never, 1..30 minutes, or the official presets 60/180
     SleepSet {
-        /// Timeout in minutes: 0 (never), 1, 5, 15, 60, 180
+        /// Timeout in minutes: 0 (never), 1..30, or 60/180
         minutes: u8,
     },
 }
@@ -1083,7 +1083,7 @@ fn main() -> anyhow::Result<()> {
                 DeviceConfigCommand::SleepSet { minutes } => {
                     if !flydigi_proto::sleep::sleep_timeout_valid(minutes) {
                         anyhow::bail!(
-                            "недопустимое значение таймера сна: {minutes}; допустимо 0, 1, 5, 15, 60, 180 минут"
+                            "недопустимое значение таймера сна: {minutes}; допустимо 0..30 минут (0 = никогда), а также 60 и 180"
                         );
                     }
                     let confirmed = daemon_set_sleep_timeout(minutes)?;
@@ -1419,15 +1419,23 @@ fn daemon_write_blob(led: bool, blob: &[u8], config_id: u8) -> anyhow::Result<St
     }
 }
 
-fn sleep_timeout_label(minutes: u8) -> &'static str {
+fn sleep_timeout_label(minutes: u8) -> String {
     match minutes {
-        0 => "никогда",
-        1 => "через 1 минуту",
-        5 => "через 5 минут",
-        15 => "через 15 минут",
-        60 => "через 1 час",
-        180 => "через 3 часа",
-        _ => "нестандартное значение",
+        0 => "никогда".to_string(),
+        60 => "через 1 час".to_string(),
+        180 => "через 3 часа".to_string(),
+        n => {
+            let word = if (11..=14).contains(&(n % 100)) {
+                "минут"
+            } else {
+                match n % 10 {
+                    1 => "минуту",
+                    2..=4 => "минуты",
+                    _ => "минут",
+                }
+            };
+            format!("через {n} {word}")
+        }
     }
 }
 
@@ -1906,6 +1914,19 @@ mod tests {
         let names = buttons_names(flydigi_proto::Buttons::A | flydigi_proto::Buttons::M1);
         assert_eq!(names, vec!["A", "M1"]);
         assert!(buttons_names(flydigi_proto::Buttons::empty()).is_empty());
+    }
+
+    #[test]
+    fn sleep_timeout_labels_cover_slider_and_never() {
+        assert_eq!(sleep_timeout_label(0), "никогда");
+        assert_eq!(sleep_timeout_label(1), "через 1 минуту");
+        assert_eq!(sleep_timeout_label(2), "через 2 минуты");
+        assert_eq!(sleep_timeout_label(5), "через 5 минут");
+        assert_eq!(sleep_timeout_label(11), "через 11 минут");
+        assert_eq!(sleep_timeout_label(21), "через 21 минуту");
+        assert_eq!(sleep_timeout_label(30), "через 30 минут");
+        assert_eq!(sleep_timeout_label(60), "через 1 час");
+        assert_eq!(sleep_timeout_label(180), "через 3 часа");
     }
 
     #[test]

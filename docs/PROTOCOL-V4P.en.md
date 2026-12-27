@@ -153,11 +153,13 @@ Write `[0x05, cmd, …]` to iface 2; the response arrives in the 0x04 stream (co
     reply changes exactly this byte; `raw[18]` is a varying nonce/checksum and is
     ignored; the SDK `data[7]` decode did not match this reply);
   - write: `[05 F2 02 <minutes> 00…]` (15 bytes; no checksum in `[4]`, the pad
-    sends no ACK), allowed values 0 (never), 1, 5, 15, 60, 180; confirmation is
-    only the status read-back;
+    sends no ACK), allowed values: the 0–30 minute slider range (0 = never; all
+    values 0..30 confirmed by read-back) and the official presets 60/180;
+    confirmation is only the status read-back;
   - the pad answers a status read at most ~once per second — retries are spaced
     ≥1 s;
-  - live-verified: all 6 values read/write with read-back; at 1 min the pad
+  - live-verified: all values 0..30 and the presets 60/180 read/write with
+    read-back; at 1 min the pad
     sleeps after ~1–2 min idle (disconnects from USB, the daemon session ends)
     and wakes on a button press; the value survives sleep/wake and a daemon
     restart;

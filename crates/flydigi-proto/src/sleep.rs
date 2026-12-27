@@ -15,12 +15,12 @@
 //!   Vader 4 Pro fw 6.9.3.3: byte 4 stays zero (no checksum) and the written
 //!   value is read back from the status reply; the device sends no ACK.
 //!
-//! Allowed UI values: 0 = never, 1, 5, 15, 60, 180 minutes.
-//!
-//! Status of live verification: read/write round-trip for every allowed UI
-//! value is confirmed on Vader 4 Pro fw 6.9.3.3 (2026-12-26); the actual
-//! idle-sleep/wake behaviour and power-cycle persistence are checked
-//! separately (see FIXES.txt).
+//! Allowed values: every minute from 0 to 30 (0 = never) for the UI slider;
+//! the official app presets 60 and 180 minutes are accepted as well. Live
+//! verification on Vader 4 Pro fw 6.9.3.3 (2026-12-26): write + status
+//! read-back round-trip succeeded for every value 0..=30 as well as for the
+//! official presets 0/1/5/15/60/180; the real idle-sleep/wake behaviour and
+//! persistence are checked separately (see FIXES.txt).
 
 /// DInput report id for outgoing commands (host → device).
 pub const REPORT_ID_COMMAND: u8 = 0x05;
@@ -42,13 +42,21 @@ pub const SUBCMD_READ_STATUS: u8 = 3;
 /// Minimum raw reply length to safely read the sleep-status field (`raw[5]`).
 pub const STATUS_REPLY_MIN_LEN: usize = 6;
 
-/// Sleep timeout choices offered by the official FlyStation/SpaceStation UI.
-/// 0 means "never"; values are minutes.
+/// Maximum of the auto-sleep slider in the UI (0..=30 minutes).
+/// Every integer in this range was confirmed by write + status read-back on
+/// Vader 4 Pro fw 6.9.3.3 (2026-12-26).
+pub const SLEEP_SLIDER_MAX: u8 = 30;
+
+/// Presets offered by the official FlyStation/SpaceStation UI (minutes;
+/// 0 = never). The UI uses a 0..=30 slider instead, but 60/180 are still
+/// accepted by the CLI/daemon for compatibility with values set in the
+/// official app.
 pub const SLEEP_TIMEOUT_VALUES: [u8; 6] = [0, 1, 5, 15, 60, 180];
 
-/// Whether the timeout is one of the values exposed by the official app.
+/// Whether the timeout can be written safely: the verified slider range
+/// 0..=30 minutes, or one of the official presets (60, 180).
 pub fn sleep_timeout_valid(minutes: u8) -> bool {
-    SLEEP_TIMEOUT_VALUES.contains(&minutes)
+    minutes <= SLEEP_SLIDER_MAX || SLEEP_TIMEOUT_VALUES.contains(&minutes)
 }
 
 /// Request for the hardware function status (sleep timeout read).
@@ -64,7 +72,7 @@ pub fn read_sleep_timeout_request() -> [u8; COMMAND_REPORT_LEN] {
 /// Request to update the sleep timeout (minutes in byte 3).
 /// 15-byte DInput report: `[05 F2 02 <minutes> 00 …]`.
 ///
-/// The caller validates `minutes` against [`SLEEP_TIMEOUT_VALUES`] before
+/// The caller validates `minutes` with [`sleep_timeout_valid`] before
 /// writing to hardware; this function encodes the byte as-is.
 pub fn set_sleep_timeout_request(minutes: u8) -> [u8; COMMAND_REPORT_LEN] {
     let mut p = [0u8; COMMAND_REPORT_LEN];
@@ -116,13 +124,17 @@ mod tests {
     }
 
     #[test]
-    fn timeout_values_match_official_ui() {
+    fn timeout_values_cover_slider_range_and_official_presets() {
+        assert_eq!(SLEEP_SLIDER_MAX, 30);
         assert_eq!(SLEEP_TIMEOUT_VALUES, [0, 1, 5, 15, 60, 180]);
-        for v in [0u8, 1, 5, 15, 60, 180] {
-            assert!(sleep_timeout_valid(v));
+        for v in 0..=SLEEP_SLIDER_MAX {
+            assert!(sleep_timeout_valid(v), "{v}");
         }
-        for v in [2u8, 3, 10, 30, 120, 255] {
-            assert!(!sleep_timeout_valid(v));
+        for v in [60u8, 180] {
+            assert!(sleep_timeout_valid(v), "{v}");
+        }
+        for v in [31u8, 32, 59, 61, 120, 179, 181, 255] {
+            assert!(!sleep_timeout_valid(v), "{v}");
         }
     }
 

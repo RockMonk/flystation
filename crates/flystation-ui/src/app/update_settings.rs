@@ -62,5 +62,44 @@ pub(crate) fn update_settings(state: &mut FlyStation, msg: SettingsMessage) -> T
             state.service_busy = true;
             Task::perform(service::stop(), Message::ServiceOpDone)
         }
+        SettingsMessage::RefreshSleep => {
+            if state.device_busy {
+                return Task::none();
+            }
+            state.sleep_minutes = None;
+            state.sleep_draft = None;
+            state.sleep_error = None;
+            sleep_task(state, true, true)
+        }
+        SettingsMessage::SleepDraftChanged(minutes) => {
+            if minutes <= settings_page::SLEEP_SLIDER_MAX
+                && state.sleep_draft.is_some()
+                && !state.device_busy
+                && !state.sleep_in_flight
+            {
+                state.sleep_draft = Some(minutes);
+            }
+            Task::none()
+        }
+        SettingsMessage::SleepCommit => {
+            let Some(minutes) = state.sleep_draft else {
+                return Task::none();
+            };
+            if minutes > settings_page::SLEEP_SLIDER_MAX {
+                push_toast(state, format!("недопустимый таймер сна: {minutes} мин"));
+                return Task::none();
+            }
+            if state.device_busy || state.sleep_in_flight {
+                return Task::none();
+            }
+            if state.sleep_minutes == Some(minutes) {
+                return Task::none();
+            }
+            state.device_busy = true;
+            Task::perform(
+                state.backend.set_sleep_timeout(minutes),
+                Message::SleepWriteDone,
+            )
+        }
     }
 }
