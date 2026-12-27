@@ -1,6 +1,6 @@
 # FlyStation — current state and implementation plan
 
-> Status after v0.3.1-alpha (2026-12-24) and the V4P sleep timer (2026-12-26).
+> Status after v0.3.2-alpha (2026-12-27): V4P sleep timer (0–30 min slider).
 > Change journal: [FIXES.txt](../FIXES.txt).
 > Russian version: [NEXT_STEPS.md](./NEXT_STEPS.md).
 
@@ -17,6 +17,9 @@
 - **Release v0.3.0-alpha** — one combined release (Linux AppImage + Windows
   zip + Setup.exe), marked Latest, RU/EN notes + SHA256 + a "Device & protocol
   support" section.
+- **Release v0.3.2-alpha** — one combined release (Linux AppImage + Windows
+  zip + Setup.exe), marked Latest: Vader 4 Pro sleep timer (0–30 min slider,
+  0 = never, Settings tab), DInput command 242, safety model.
 
 ### Functionality (all test-covered, 571 automated tests)
 - Profile logic (phase 1): file-stem identity, auto-select/create/switch per

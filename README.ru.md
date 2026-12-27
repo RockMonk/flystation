@@ -9,8 +9,8 @@
 
 **[English version](./README.md)**
 
-> ## ⚠️ Ранняя альфа — v0.3.1-alpha
-> Это **ранняя альфа-версия**. Ядро покрыто **560+ автоматическими тестами**
+> ## ⚠️ Ранняя альфа — v0.3.2-alpha
+> Это **ранняя альфа-версия**. Ядро покрыто **600+ автоматическими тестами**
 > (unit, property-based, фаззинг, интеграционные на mock-IPC) и работает на реальном
 > железе, но на железе проверены только часть путей устройств (честная таблица
 > статусов ниже). Возможны шероховатости. Запись конфигурации устройства всегда
@@ -116,12 +116,12 @@
 
 ## Скачать и запустить (AppImage, ранняя альфа)
 
-`FlyStation-0.3.1-alpha-x86_64.AppImage` — в
+`FlyStation-0.3.2-alpha-x86_64.AppImage` — в
 [Releases](https://github.com/RockMonk/flystation/releases):
 
 ```bash
-chmod +x FlyStation-0.3.1-alpha-x86_64.AppImage
-./FlyStation-0.3.1-alpha-x86_64.AppImage
+chmod +x FlyStation-0.3.2-alpha-x86_64.AppImage
+./FlyStation-0.3.2-alpha-x86_64.AppImage
 ```
 
 AppImage содержит GUI, демон и CLI; GUI сам запускает демон. **Системная
@@ -184,7 +184,7 @@ Toolchain запинен в `rust-toolchain.toml` (1.98.1).
 
 ```bash
 cargo build --workspace
-cargo test --workspace            # 560+ тестов
+cargo test --workspace            # 600+ тестов
 cargo clippy --workspace --all-targets -- -D warnings
 
 cargo run -p flystationd          # демон

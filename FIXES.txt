@@ -3580,3 +3580,22 @@ clippy -D warnings, fmt — чисто.
 Тесты: cargo test --workspace — 600 passed (добавлены проверки диапазона proto,
 mock-backend сна, черновика/фиксации слайдера в UI, подписей CLI); fmt, clippy
 -D warnings для linux-gnu и x86_64-pc-windows-msvc — чисто.
+
+2026-12-27 — Подготовка релиза v0.3.2-alpha (Linux + Windows, один комбинированный релиз)
+Файлы: Cargo.toml, Cargo.lock, packaging/windows/flystation.iss,
+  packaging/RELEASE_NOTES_v0.3.2-alpha.md (новый), README.md, README.ru.md,
+  docs/NEXT_STEPS.md, docs/NEXT_STEPS.en.md.
+  - Версия поднята 0.3.1-alpha → 0.3.2-alpha везде (workspace Cargo.toml,
+    Cargo.lock, fallback/пример flystation.iss, README RU/EN).
+  - Описание релиза RU/EN: таймер сна Vader 4 Pro — слайдер 0–30 мин
+    (0 = никогда) на вкладке «Настройки», запись по отпусканию ползунка,
+    DInput-команда 242, допустимые значения 0..=30 + пресеты 60/180,
+    safety-модель (бэкап/journal kind=sleep/read-back/откат/восстановление),
+    гейт только V4P, CLI sleep-get/sleep-set, аппаратные проверки (все 0..30
+    read-back, реальный сон/пробуждение, 0=никогда, восстановление журнала),
+    600 тестов; гейт записи конфига/LED/сна на Windows сохранён.
+  - README: баннер и ссылки AppImage → v0.3.2-alpha, 560+ → 600+ тестов.
+  - NEXT_STEPS RU/EN: статус после v0.3.2-alpha; добавлен комбинированный
+    релиз v0.3.2-alpha (Latest).
+Проверка: fmt, clippy -D warnings (linux-gnu и x86_64-pc-windows-msvc),
+  cargo test --workspace — 600 passed; release-сборка и AppImage собраны.
