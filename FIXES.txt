@@ -3599,3 +3599,28 @@ mock-backend сна, черновика/фиксации слайдера в UI,
     релиз v0.3.2-alpha (Latest).
 Проверка: fmt, clippy -D warnings (linux-gnu и x86_64-pc-windows-msvc),
   cargo test --workspace — 600 passed; release-сборка и AppImage собраны.
+
+2026-12-27 — Публикация релиза v0.3.2-alpha (Linux + Windows, один комбинированный релиз)
+Коммит релиза: 88400592bb863209056cf967848ca01e2c7c8e09 (тег v0.3.2-alpha),
+  main запушен на GitHub (включены коммиты таймера сна a592271 и слайдера 9f39a79).
+CI run 52068821454 (head 8840059): success — test (ubuntu-latest),
+  test (windows-latest), windows-package, vigem-client, audit, deny.
+Сборка: Linux AppImage — packaging/build-appimage.sh
+  (APPIMAGE_EXTRACT_AND_RUN=1, libudev/libcap bundled, cli --version 0.3.2-alpha,
+  GUI smoke OK); Windows ZIP + Setup.exe — артефакты CI windows-package
+  (ViGEmClient.dll pinned b66d02d, Inno Setup, драйверы с SHA256-проверкой).
+Релиз: https://github.com/RockMonk/flystation/releases/tag/v0.3.2-alpha
+  title «FlyStation v0.3.2-alpha», --latest, isPrerelease=false
+  (релиз в топе releases и Latest на главной).
+Ассеты и SHA256 (скачаны обратно и сверены):
+  - FlyStation-0.3.2-alpha-x86_64.AppImage (13911232 байт)
+    9464fec1bb0eb913eab32605dc7b21d194f052bbabf430d2ca4d3fd2a4403fc1
+  - FlyStation-windows-x64.zip (9512583 байт)
+    0e1f3f1e7af02929a642d3d1b593f7903716bce28ffc74ea7f218852b8d710f3
+  - FlyStation-Setup-x64.exe (16652250 байт)
+    f86c688b73dac7cec12ffb115320c81d59fc1a0ced521e367e38748b2d5aefb6
+Проверка: SHA256 всех трёх совпадают с локальными и GitHub digest;
+  в ZIP: flystationd.exe / flystation-ui.exe / flystation-cli.exe +
+  ViGEmClient.dll + лицензии + профили + README + WINDOWS.md; версия
+  0.3.2-alpha подтверждена в CLI/инсталляторе; GitHub API releases/latest
+  возвращает v0.3.2-alpha (prerelease=false, draft=false).
