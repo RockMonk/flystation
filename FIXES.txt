@@ -3664,3 +3664,32 @@ CI run 52068821454 (head 8840059): success — test (ubuntu-latest),
   licenses и sources OK. Локально cargo-audit не установлен, поэтому audit
   повторно проверяется в CI. Linux и Windows пакеты пересобираются после
   исправления; ранее собранные артефакты в релиз не включаются.
+
+2026-12-29 — Публикация релиза v0.3.5-alpha (Linux + Windows, один комбинированный релиз)
+Коммиты релиза: beee44fff8cca85f6edd096a1c9f89c7696bd449 (подготовка
+  v0.3.5-alpha) и 5e2872df447901843483a657028efdc6c59e65b9 (исправление
+  уязвимых цепочек zbus); тег v0.3.5-alpha перенесён на второй коммит до
+  создания GitHub Release, main и тег запушены на GitHub.
+CI: run 52537061465 (main) и run 52537072165 (тег v0.3.5-alpha), head
+  5e2872d — оба success: test (ubuntu-latest), test (windows-latest),
+  windows-package, vigem-client, audit, deny.
+Сборка: Linux AppImage пересобран локально через packaging/build-appimage.sh
+  (APPIMAGE_EXTRACT_AND_RUN=1, CLI --version 0.3.5-alpha); Windows ZIP +
+  Setup.exe взяты из артефактов CI windows-package запуска по тегу.
+Релиз: https://github.com/RockMonk/flystation/releases/tag/v0.3.5-alpha
+  title «FlyStation v0.3.5-alpha», --latest, isDraft=false,
+  isPrerelease=false; GitHub API releases/latest возвращает v0.3.5-alpha,
+  поэтому релиз виден как Latest на главной странице репозитория.
+Ассеты и SHA256 (скачаны обратно с GitHub и сверены с локальными файлами
+  и GitHub digest):
+  - FlyStation-0.3.5-alpha-x86_64.AppImage (14054592 байт)
+    d858fe84ca2312d606bc76084b7d11c84b2c2c9959481d946df246200d42bb86
+  - FlyStation-windows-x64.zip (9645936 байт)
+    3e69697d1c25b554c0539e4afe86c8b456d1fef2d1229d9bf6f628129743e214
+  - FlyStation-Setup-x64.exe (16749034 байт)
+    77ac6e588cfafebe8a3016e6fed17c9203a61f538dd842004a8df115e33692ee
+Проверка: в Windows ZIP — flystationd.exe / flystation-ui.exe /
+  flystation-cli.exe + ViGEmClient.dll + лицензии + примеры профилей +
+  README RU/EN + WINDOWS.md; версия 0.3.5-alpha подтверждена в README внутри
+  ZIP и в Linux CLI. Ранее собранные до исправления zbus артефакты в релиз
+  не включались.
