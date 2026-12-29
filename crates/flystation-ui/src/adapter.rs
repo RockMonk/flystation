@@ -155,10 +155,6 @@ pub trait DeviceBackend: Send + Sync {
     fn load_live_state(&self) -> BoxFuture<'static, Result<LiveState, String>>;
     fn load_profile(&self) -> BoxFuture<'static, Result<LoadedProfile, String>>;
     fn load_motion(&self) -> BoxFuture<'static, Result<MotionSettings, String>>;
-    fn save_motion(
-        &self,
-        settings: MotionSettings,
-    ) -> BoxFuture<'static, Result<MotionSettings, String>>;
     fn apply_profile(
         &self,
         toml: String,
@@ -246,12 +242,6 @@ impl DeviceBackend for DaemonBackend {
     }
     fn load_motion(&self) -> BoxFuture<'static, Result<MotionSettings, String>> {
         Box::pin(ipc_client::load_motion())
-    }
-    fn save_motion(
-        &self,
-        settings: MotionSettings,
-    ) -> BoxFuture<'static, Result<MotionSettings, String>> {
-        Box::pin(ipc_client::save_motion(settings))
     }
     fn apply_profile(
         &self,
@@ -487,12 +477,6 @@ impl DeviceBackend for MockBackend {
             Ok(MotionSettings::from(&profile))
         })
     }
-    fn save_motion(
-        &self,
-        settings: MotionSettings,
-    ) -> BoxFuture<'static, Result<MotionSettings, String>> {
-        Box::pin(async move { Ok(settings) })
-    }
     fn apply_profile(
         &self,
         toml: String,
@@ -619,7 +603,10 @@ impl DeviceBackend for MockBackend {
     }
     fn set_sleep_timeout(&self, minutes: u8) -> BoxFuture<'static, Result<u8, String>> {
         let result = if !(minutes <= 30 || [60u8, 180].contains(&minutes)) {
-            Err(format!("недопустимое значение таймера сна: {minutes}"))
+            Err(crate::tr_format!(
+                "недопустимое значение таймера сна: {minutes}",
+                "invalid sleep timer value: {minutes}"
+            ))
         } else {
             if let Ok(mut slot) = self.sleep_minutes.lock() {
                 *slot = minutes;
@@ -660,7 +647,10 @@ impl DeviceBackend for MockBackend {
             if flystation_ipc::polling_rate_valid(hz) {
                 Ok(())
             } else {
-                Err(format!("частота опроса {hz} Гц недопустима"))
+                Err(crate::tr_format!(
+                    "частота опроса {hz} Гц недопустима",
+                    "polling rate {hz} Hz is not allowed"
+                ))
             }
         })
     }

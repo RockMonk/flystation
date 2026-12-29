@@ -12,7 +12,14 @@ pub(crate) fn update_settings(state: &mut FlyStation, msg: SettingsMessage) -> T
         }
         SettingsMessage::Language(lang) => {
             state.app_settings.lang = lang;
-            Task::none()
+            i18n::set_current(lang);
+            crate::tray::set_language(lang);
+            if state.app_settings_loaded {
+                save_app_settings_silent_task(state.app_settings.clone())
+            } else {
+                state.pending_language = Some(lang);
+                Task::none()
+            }
         }
         SettingsMessage::ReduceMotion(v) => {
             state.app_settings.reduce_motion = v;
@@ -86,7 +93,13 @@ pub(crate) fn update_settings(state: &mut FlyStation, msg: SettingsMessage) -> T
                 return Task::none();
             };
             if minutes > settings_page::SLEEP_SLIDER_MAX {
-                push_toast(state, format!("недопустимый таймер сна: {minutes} мин"));
+                let prefix = i18n::pick(
+                    state.app_settings.lang,
+                    "недопустимый таймер сна",
+                    "invalid sleep timer",
+                );
+                let unit = i18n::pick(state.app_settings.lang, "мин", "min");
+                push_toast(state, format!("{prefix}: {minutes} {unit}"));
                 return Task::none();
             }
             if state.device_busy || state.sleep_in_flight {

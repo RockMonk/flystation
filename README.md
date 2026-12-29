@@ -9,7 +9,7 @@ Written in **Rust**, GUI on **iced**, running on **Linux and Windows**.
 
 **[Русская версия / Russian version](./README.ru.md)**
 
-> ## ⚠️ Early alpha — v0.3.2-alpha
+> ## ⚠️ Early alpha — v0.3.5-alpha
 > This is an **early alpha** release. The core is covered by **600+ automated tests**
 > (unit, property-based, fuzzing, mock-IPC integration) and runs on real hardware,
 > but only some device paths have been hardware-verified (see the honest status
@@ -71,10 +71,12 @@ talk to the daemon over a Unix-socket JSON IPC.
   live-verified all 0..30 values by read-back plus real sleep/wake 2026-12-26) —
   writes only through the safety model (backup, intent journal, read-back,
   verified rollback, crash recovery).
-- **GUI**: dark "hardware" theme, capability-driven sections per device, vector pad
-  diagrams with live highlighting, undo/redo draft with **independent Save / Apply /
-  Discard** (apply without saving, save without applying), command palette (Ctrl+K),
-  input tester with CSV export, toasts with actions.
+- **GUI**: dark theme and high-contrast light theme, full Russian/English
+  localization, capability-driven sections per device, vector pad diagrams with
+  live highlighting, resizable sidebar, undo/redo draft with **independent Save /
+  Apply / Discard** (apply without saving, save without applying), command palette
+  (Ctrl+K), input tester with CSV export, status-bar notifications with actions,
+  and single-instance launch (a second launch focuses the existing window).
 - FF-passthrough with watchdog, hotplug/reconnect, latency metrics.
 
 ## Device support — honest status
@@ -111,12 +113,12 @@ talk to the daemon over a Unix-socket JSON IPC.
 
 ## Download & run (AppImage, early alpha)
 
-Grab `FlyStation-0.3.2-alpha-x86_64.AppImage` from
+Grab `FlyStation-0.3.5-alpha-x86_64.AppImage` from
 [Releases](https://github.com/RockMonk/flystation/releases):
 
 ```bash
-chmod +x FlyStation-0.3.2-alpha-x86_64.AppImage
-./FlyStation-0.3.2-alpha-x86_64.AppImage
+chmod +x FlyStation-0.3.5-alpha-x86_64.AppImage
+./FlyStation-0.3.5-alpha-x86_64.AppImage
 ```
 
 The AppImage bundles the GUI, the daemon and the CLI; the GUI auto-starts the

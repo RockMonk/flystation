@@ -1,4 +1,5 @@
 use super::*;
+use crate::widgets::help_tip::help_tip;
 
 pub(crate) fn section_icon(section: NavSection) -> Icon {
     match section {
@@ -8,8 +9,9 @@ pub(crate) fn section_icon(section: NavSection) -> Icon {
         NavSection::Triggers => Icon::Triggers,
         NavSection::Gyro => Icon::Gyro,
         NavSection::Macros => Icon::Macros,
+        NavSection::Radial => Icon::Radial,
         NavSection::Rumble => Icon::Rumble,
-        NavSection::RumblePatterns => Icon::Rumble,
+        NavSection::RumblePatterns => Icon::RumblePatterns,
         NavSection::Light => Icon::Light,
         NavSection::Profiles => Icon::Profiles,
         NavSection::Tester => Icon::Tester,
@@ -25,6 +27,7 @@ pub(crate) fn section_label(lang: Lang, section: NavSection) -> &'static str {
         NavSection::Triggers => "nav_triggers",
         NavSection::Gyro => "nav_gyro",
         NavSection::Macros => "nav_macros",
+        NavSection::Radial => "nav_radial",
         NavSection::Rumble => "nav_rumble",
         NavSection::RumblePatterns => "nav_rumble_patterns",
         NavSection::Light => "nav_light",
@@ -66,6 +69,11 @@ pub(crate) fn section_badge(state: &FlyStation, section: NavSection) -> String {
             .as_ref()
             .map(|d| d.current().combos.len().to_string())
             .unwrap_or_default(),
+        NavSection::Radial => state
+            .draft
+            .as_ref()
+            .map(|d| d.current().radial_menus.len().to_string())
+            .unwrap_or_default(),
         NavSection::Rumble | NavSection::Sticks | NavSection::Triggers | NavSection::Gyro => {
             if dirty {
                 "•".to_string()
@@ -77,26 +85,125 @@ pub(crate) fn section_badge(state: &FlyStation, section: NavSection) -> String {
     }
 }
 
-/// Sidebar section button: uniform width, vector icon,
-/// 2px focus ring on gamepad focus, badge on the right.
+pub(crate) fn section_help(lang: Lang, section: NavSection) -> &'static str {
+    let en = lang == Lang::En;
+    match section {
+        NavSection::Device => {
+            if en {
+                "Device state, connection and live input."
+            } else {
+                "Состояние устройства, подключение и живой ввод."
+            }
+        }
+        NavSection::Buttons => {
+            if en {
+                "Assign actions to gamepad buttons and profile layers. Select a button on the pad diagram or in the binding list."
+            } else {
+                "Назначение действий кнопкам геймпада и слоям профиля. Кнопку можно выбрать на схеме геймпада или в списке биндов."
+            }
+        }
+        NavSection::Sticks => {
+            if en {
+                "Stick deadzones, response curves, zones and related processing."
+            } else {
+                "Мёртвые зоны стиков, кривые отклика, зоны и связанная обработка."
+            }
+        }
+        NavSection::Triggers => {
+            if en {
+                "Trigger deadzones, response curves, zones and related processing."
+            } else {
+                "Мёртвые зоны триггеров, кривые отклика, зоны и связанная обработка."
+            }
+        }
+        NavSection::Gyro => {
+            if en {
+                "Gyroscope aiming, flick stick and stick-to-mouse settings."
+            } else {
+                "Прицеливание гироскопом, flick stick и настройки stick-to-mouse."
+            }
+        }
+        NavSection::Macros => {
+            if en {
+                "Macros and combos built from timed steps."
+            } else {
+                "Макросы и комбо, собранные из шагов с таймингом."
+            }
+        }
+        NavSection::Radial => {
+            if en {
+                "Radial menus: choose a sector with the right stick and assign an action to each sector."
+            } else {
+                "Radial-меню: сектор выбирается правым стиком, каждому сектору назначается действие."
+            }
+        }
+        NavSection::Rumble => {
+            if en {
+                "Rumble level and motor test."
+            } else {
+                "Уровень вибрации и тест моторов."
+            }
+        }
+        NavSection::RumblePatterns => {
+            if en {
+                "Library of rumble patterns and the step builder for new patterns."
+            } else {
+                "Библиотека паттернов вибрации и конструктор шагов для новых паттернов."
+            }
+        }
+        NavSection::Light => {
+            if en {
+                "Device lighting and device configuration available for the connected pad."
+            } else {
+                "Подсветка устройства и доступная для подключённого геймпада конфигурация."
+            }
+        }
+        NavSection::Profiles => {
+            if en {
+                "Profile library, layer preview and profile management."
+            } else {
+                "Библиотека профилей, предпросмотр слоёв и управление профилями."
+            }
+        }
+        NavSection::Tester => {
+            if en {
+                "Live input: buttons, axes, gyroscope, polling rate and latency."
+            } else {
+                "Живой ввод: кнопки, оси, гироскоп, частота опроса и задержка."
+            }
+        }
+        NavSection::Settings => {
+            if en {
+                "Application settings, service controls and diagnostics."
+            } else {
+                "Настройки приложения, управление сервисом и диагностика."
+            }
+        }
+    }
+}
+
+/// Sidebar section button with a help mark. Labels disappear in the
+/// compact sidebar; the icon, badge and help mark remain.
 pub(crate) fn section_button(
     state: &FlyStation,
     section: NavSection,
-    rail: bool,
+    show_label: bool,
 ) -> Element<'static, Message> {
     let lang = state.app_settings.lang;
     let active = section_is_active(state, section);
     let sections = nav_sections(state);
     let focused = sections.get(state.nav_focus) == Some(&section);
     let badge = section_badge(state, section);
-    let mut content = row![icon::icon(
+    let mut content = row![].spacing(6).align_y(Alignment::Center);
+    if !show_label {
+        content = content.push(iced::widget::horizontal_space().width(Length::Fill));
+    }
+    content = content.push(icon::icon(
         section_icon(section),
         16.0,
         if active { Tone::Accent } else { Tone::Muted },
-    ),]
-    .spacing(8)
-    .align_y(Alignment::Center);
-    if !rail {
+    ));
+    if show_label {
         content = content.push(text(section_label(lang, section)).size(13));
         if !badge.is_empty() {
             content = content
@@ -112,12 +219,27 @@ pub(crate) fn section_button(
                         }),
                 );
         }
+    } else if !badge.is_empty() {
+        content = content.push(text(badge.clone()).size(10).font(theme::MONO).style(
+            if badge == "!" {
+                theme::danger_style
+            } else {
+                theme::accent_style
+            },
+        ));
     }
-    button(content)
+    if !show_label {
+        content = content.push(iced::widget::horizontal_space().width(Length::Fill));
+    }
+    let section_button = button(content)
         .width(Length::Fill)
-        .padding(if rail { [8, 0] } else { [8, 12] })
+        .padding(if show_label { [8, 10] } else { [8, 0] })
         .style(theme::nav_style_focused(active, focused))
-        .on_press(Message::ActivateSection(section))
+        .on_press(Message::ActivateSection(section));
+    row![section_button, help_tip(section_help(lang, section))]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
         .into()
 }
 

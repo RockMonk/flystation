@@ -2,8 +2,10 @@ use super::*;
 
 #[test]
 fn landing_is_mapping() {
-    assert_eq!(FlyStation::default().page, Page::Mapping);
-    assert_eq!(FlyStation::default().mapping_panel, MappingPanel::Button);
+    let state = FlyStation::default();
+    assert_eq!(state.page, Page::Mapping);
+    assert_eq!(state.mapping_panel, MappingPanel::Button);
+    assert_eq!(nav_sections(&state)[state.nav_focus], NavSection::Buttons);
 }
 
 #[test]
@@ -20,7 +22,7 @@ fn set_panel_switches_inspector_and_stops_key_capture() {
 #[test]
 fn selecting_button_opens_button_panel() {
     let mut state = FlyStation {
-        mapping_panel: MappingPanel::Bindings,
+        mapping_panel: MappingPanel::Radial,
         ..Default::default()
     };
     let _ = update(
@@ -40,6 +42,67 @@ fn disclosure_toggles_flip_state() {
     assert!(state.zones_open);
     let _ = update(&mut state, Message::ToggleGyroAdvanced);
     assert!(state.gyro_advanced_open);
+}
+
+#[test]
+fn bindings_toggle_and_search_open_list() {
+    let mut state = FlyStation::default();
+    let _ = update(&mut state, Message::ToggleBindings);
+    assert!(state.bindings_open);
+    let _ = update(&mut state, Message::ToggleBindings);
+    assert!(!state.bindings_open);
+    state.page = Page::Settings;
+    let _ = update(&mut state, Message::FocusLayoutSearch);
+    assert_eq!(state.page, Page::Mapping);
+    assert!(state.bindings_open);
+}
+
+#[test]
+fn sidebar_handle_resize_clamps_and_toggles() {
+    use crate::widgets::sidebar_handle::SidebarHandleMessage;
+    let mut state = FlyStation::default();
+    let _ = update(
+        &mut state,
+        Message::SidebarHandle(SidebarHandleMessage::Resize(40.0)),
+    );
+    assert_eq!(
+        state.app_settings.sidebar_width_px,
+        crate::theme::SIDEBAR_MIN_W as u16
+    );
+    let _ = update(
+        &mut state,
+        Message::SidebarHandle(SidebarHandleMessage::Resize(999.0)),
+    );
+    assert_eq!(
+        state.app_settings.sidebar_width_px,
+        crate::theme::SIDEBAR_W as u16
+    );
+    let _ = update(
+        &mut state,
+        Message::SidebarHandle(SidebarHandleMessage::Toggle),
+    );
+    assert_eq!(
+        state.app_settings.sidebar_width_px,
+        crate::theme::SIDEBAR_MIN_W as u16
+    );
+    let _ = update(
+        &mut state,
+        Message::SidebarHandle(SidebarHandleMessage::Toggle),
+    );
+    assert_eq!(
+        state.app_settings.sidebar_width_px,
+        crate::theme::SIDEBAR_W as u16
+    );
+}
+
+#[test]
+fn radial_section_is_in_nav_and_activates_panel() {
+    let mut state = FlyStation::default();
+    assert!(nav_sections(&state).contains(&NavSection::Radial));
+    let _ = activate_nav_section(&mut state, NavSection::Radial);
+    assert_eq!(state.page, Page::Mapping);
+    assert_eq!(state.mapping_panel, MappingPanel::Radial);
+    assert!(section_is_active(&state, NavSection::Radial));
 }
 
 #[test]
@@ -1013,21 +1076,136 @@ fn polling_rate_done_toasts_result() {
         .any(|t| t.text.contains("не изменилась")));
 }
 
+fn backdate_toast_anim(state: &mut FlyStation, elapsed_ms: u64) {
+    state.toast_anim.since_ms = macro_recorder::now_wall_ms().saturating_sub(elapsed_ms);
+}
+
 #[test]
 fn toasts_expire_after_ttl_and_dismiss_by_cross() {
     let mut state = FlyStation::default();
     push_toast(&mut state, "профиль применён: test".into());
     assert_eq!(state.toasts.len(), 1);
-    // The cross closes immediately.
+    assert_eq!(state.toast_anim.phase, ToastPhase::Entering);
+    backdate_toast_anim(&mut state, TOAST_ENTER_MS + 1);
+    let _ = update(&mut state, Message::ToastTick);
+    assert_eq!(state.toast_anim.phase, ToastPhase::Holding);
+    assert!(toast_offset_y(&state).abs() < 0.001);
+
+    // The cross starts the upward slide-out, then removes the toast.
     let _ = update(&mut state, Message::DismissToast(0));
+    assert_eq!(state.toast_anim.phase, ToastPhase::Leaving);
+    backdate_toast_anim(&mut state, TOAST_LEAVE_MS + 1);
+    let _ = update(&mut state, Message::ToastTick);
     assert!(state.toasts.is_empty());
-    // Auto-dismiss after 10 seconds, fresh ones remain.
+    assert_eq!(state.toast_anim.phase, ToastPhase::Idle);
+
+    // Auto-dismiss after the toast's TTL.
     push_toast(&mut state, "старый тост".into());
-    state.toasts[0].born_ms = macro_recorder::now_wall_ms().saturating_sub(TOAST_TTL_MS + 1);
-    push_toast(&mut state, "свежий тост".into());
-    let _ = update(&mut state, Message::Tick);
+    backdate_toast_anim(&mut state, TOAST_ENTER_MS + 1);
+    let _ = update(&mut state, Message::ToastTick);
+    assert_eq!(state.toast_anim.phase, ToastPhase::Holding);
+    let ttl = state.toasts[0].ttl_ms;
+    backdate_toast_anim(&mut state, ttl + 1);
+    let _ = update(&mut state, Message::ToastTick);
+    assert_eq!(state.toast_anim.phase, ToastPhase::Leaving);
+    backdate_toast_anim(&mut state, TOAST_LEAVE_MS + 1);
+    let _ = update(&mut state, Message::ToastTick);
+    assert!(state.toasts.is_empty());
+    assert_eq!(state.toast_anim.phase, ToastPhase::Idle);
+}
+
+#[test]
+fn new_toast_slides_current_out_and_shows_queue_one_at_a_time() {
+    let mut state = FlyStation::default();
+    push_toast(&mut state, "первый".into());
+    // Mid-slide-in the notification is between below (1) and in-place (0).
+    backdate_toast_anim(&mut state, TOAST_ENTER_MS / 2);
+    let mid = toast_offset_y(&state);
+    assert!(mid > 0.0 && mid < 1.0, "mid offset: {mid}");
+    backdate_toast_anim(&mut state, TOAST_ENTER_MS + 1);
+    let _ = update(&mut state, Message::ToastTick);
+    assert_eq!(state.toast_anim.phase, ToastPhase::Holding);
+
+    // A new notification arrives: the visible one leaves upward immediately,
+    // the new one waits in the queue.
+    push_toast(&mut state, "второй".into());
+    assert_eq!(state.toasts.len(), 2);
+    assert_eq!(state.toasts[0].text, "первый");
+    assert_eq!(state.toast_anim.phase, ToastPhase::Leaving);
+
+    backdate_toast_anim(&mut state, TOAST_LEAVE_MS + 1);
+    let _ = update(&mut state, Message::ToastTick);
     assert_eq!(state.toasts.len(), 1);
-    assert_eq!(state.toasts[0].text, "свежий тост");
+    assert_eq!(state.toasts[0].text, "второй");
+    assert_eq!(state.toast_anim.phase, ToastPhase::Entering);
+
+    backdate_toast_anim(&mut state, TOAST_ENTER_MS + 1);
+    let _ = update(&mut state, Message::ToastTick);
+    assert_eq!(state.toast_anim.phase, ToastPhase::Holding);
+    // The last queued toast holds for its full TTL.
+    backdate_toast_anim(&mut state, TOAST_TTL_DEFAULT_MS / 2);
+    let _ = update(&mut state, Message::ToastTick);
+    assert_eq!(state.toast_anim.phase, ToastPhase::Holding);
+}
+
+#[test]
+fn queued_toasts_cycle_quickly_in_order() {
+    let mut state = FlyStation::default();
+    push_toast(&mut state, "один".into());
+    push_toast(&mut state, "два".into());
+    push_toast(&mut state, "три".into());
+    assert_eq!(state.toasts.len(), 3);
+    assert_eq!(state.toast_anim.phase, ToastPhase::Leaving);
+
+    // First leaves, second enters.
+    backdate_toast_anim(&mut state, TOAST_LEAVE_MS + 1);
+    let _ = update(&mut state, Message::ToastTick);
+    assert_eq!(state.toasts[0].text, "два");
+    assert_eq!(state.toast_anim.phase, ToastPhase::Entering);
+    backdate_toast_anim(&mut state, TOAST_ENTER_MS + 1);
+    let _ = update(&mut state, Message::ToastTick);
+    assert_eq!(state.toast_anim.phase, ToastPhase::Holding);
+
+    // With more queued, the hold is the short queue dwell, not the full TTL.
+    backdate_toast_anim(&mut state, TOAST_QUEUE_DWELL_MS + 1);
+    let _ = update(&mut state, Message::ToastTick);
+    assert_eq!(state.toast_anim.phase, ToastPhase::Leaving);
+    backdate_toast_anim(&mut state, TOAST_LEAVE_MS + 1);
+    let _ = update(&mut state, Message::ToastTick);
+    assert_eq!(state.toasts.len(), 1);
+    assert_eq!(state.toasts[0].text, "три");
+    assert_eq!(state.toast_anim.phase, ToastPhase::Entering);
+}
+
+#[test]
+fn action_toast_is_not_preempted_by_new_toast() {
+    let mut state = FlyStation::default();
+    push_toast_kind(
+        &mut state,
+        ToastKind::Warning,
+        "пауза".into(),
+        TOAST_TTL_DEFAULT_MS,
+        Some(ToastAction::UnmuteOutput),
+    );
+    backdate_toast_anim(&mut state, TOAST_ENTER_MS + 1);
+    let _ = update(&mut state, Message::ToastTick);
+    assert_eq!(state.toast_anim.phase, ToastPhase::Holding);
+
+    push_toast(&mut state, "другое".into());
+    assert_eq!(state.toasts.len(), 2);
+    assert_eq!(state.toasts[0].text, "пауза");
+    // The action toast keeps its full TTL and does not slide out early.
+    assert_eq!(state.toast_anim.phase, ToastPhase::Holding);
+    backdate_toast_anim(&mut state, TOAST_TTL_DEFAULT_MS - 100);
+    let _ = update(&mut state, Message::ToastTick);
+    assert_eq!(state.toast_anim.phase, ToastPhase::Holding);
+    backdate_toast_anim(&mut state, TOAST_TTL_DEFAULT_MS + 1);
+    let _ = update(&mut state, Message::ToastTick);
+    assert_eq!(state.toast_anim.phase, ToastPhase::Leaving);
+    backdate_toast_anim(&mut state, TOAST_LEAVE_MS + 1);
+    let _ = update(&mut state, Message::ToastTick);
+    assert_eq!(state.toasts[0].text, "другое");
+    assert_eq!(state.toast_anim.phase, ToastPhase::Entering);
 }
 
 #[test]
@@ -2589,15 +2767,15 @@ fn gamepad_dpad_moves_focus_and_a_activates_section() {
     let mut live = sample_live();
     live.buttons = vec!["DPAD_DOWN".into()];
     let _ = update(&mut state, Message::LiveStateLoaded(0, Ok(live.clone())));
-    assert_eq!(state.nav_focus, 1);
+    assert_eq!(state.nav_focus, 2);
     // Empty frame: the edge releases, the focus does not jump.
     live.buttons = Vec::new();
     let _ = update(&mut state, Message::LiveStateLoaded(0, Ok(live.clone())));
-    assert_eq!(state.nav_focus, 1);
+    assert_eq!(state.nav_focus, 2);
     live.buttons = vec!["DPAD_DOWN".into()];
     let _ = update(&mut state, Message::LiveStateLoaded(0, Ok(live.clone())));
-    assert_eq!(state.nav_focus, 2);
-    // A selects section 2 (Sticks → Analog panel).
+    assert_eq!(state.nav_focus, 3);
+    // A selects section 3 (Triggers → Analog panel).
     live.buttons = vec!["A".into()];
     let _ = update(&mut state, Message::LiveStateLoaded(0, Ok(live)));
     assert_eq!(state.page, Page::Mapping);

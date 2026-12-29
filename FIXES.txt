@@ -3624,3 +3624,26 @@ CI run 52068821454 (head 8840059): success — test (ubuntu-latest),
   ViGEmClient.dll + лицензии + профили + README + WINDOWS.md; версия
   0.3.2-alpha подтверждена в CLI/инсталляторе; GitHub API releases/latest
   возвращает v0.3.2-alpha (prerelease=false, draft=false).
+
+2026-12-29 — Подготовка релиза v0.3.5-alpha (Linux + Windows, один комбинированный релиз)
+Файлы: Cargo.toml, Cargo.lock, README.md, README.ru.md, docs/NEXT_STEPS.md,
+  docs/NEXT_STEPS.en.md, packaging/windows/flystation.iss,
+  packaging/RELEASE_NOTES_v0.3.5-alpha.md (новый) и все изменения интерфейса
+  после v0.3.2-alpha.
+  - Версия поднята 0.3.2-alpha → 0.3.5-alpha везде (workspace Cargo.toml,
+    Cargo.lock, fallback/пример flystation.iss, README RU/EN).
+  - Описание релиза RU/EN: контрастная светлая тема (белые карточки, AA-цели,
+    регрессионный тест, тёмная тема без изменений), полная локализация RU/EN
+    страниц/ошибок/трея, уведомления в строке состояния с очередью и анимацией
+    (Undo/Unmute не вытесняются), single-instance GUI, изменяемая боковая панель
+    с всегда видимыми действиями черновика и подсказками, убраны пресеты
+    раскладки и сброс гироскопа, клавиши цифрового блока в Linux/Windows.
+  - Известные ограничения в описании: таймер сна Vader 2 недоступен (пад не
+    отвечает на известный DInput-запрос статуса, запись без read-back не
+    делается); запись конфига/LED/таймера сна на Windows отключена.
+  - README: баннер и ссылки AppImage → v0.3.5-alpha; NEXT_STEPS RU/EN: статус
+    после v0.3.5-alpha, добавлен комбинированный релиз v0.3.5-alpha (Latest).
+Проверка: fmt, clippy -D warnings, cargo test --workspace — 615 passed;
+  Linux AppImage собран (packaging/build-appimage.sh), CLI --version
+  0.3.5-alpha, GUI smoke OK. Windows ZIP + Setup.exe — артефакты CI
+  windows-package после пуша тега.

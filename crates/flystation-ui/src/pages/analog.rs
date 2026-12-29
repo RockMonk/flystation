@@ -13,6 +13,7 @@ use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::pages::layout::{key_choices, mouse_choices, options_with_current};
 use crate::theme;
 use crate::widgets::curve_view::CurveView;
+use crate::widgets::help_tip::help_tip;
 use crate::widgets::icon::{self, Icon, Tone};
 use crate::widgets::number_field::number_field;
 use crate::widgets::range_slider::{RangeEdit, RangeSlider};
@@ -40,10 +41,10 @@ pub enum AnalogControl {
 impl AnalogControl {
     pub fn label(self) -> &'static str {
         match self {
-            Self::LeftStick => "Левый стик",
-            Self::RightStick => "Правый стик",
-            Self::LeftTrigger => "Левый триггер",
-            Self::RightTrigger => "Правый триггер",
+            Self::LeftStick => crate::i18n::tr("Левый стик", "Left stick"),
+            Self::RightStick => crate::i18n::tr("Правый стик", "Right stick"),
+            Self::LeftTrigger => crate::i18n::tr("Левый триггер", "Left trigger"),
+            Self::RightTrigger => crate::i18n::tr("Правый триггер", "Right trigger"),
         }
     }
 
@@ -79,13 +80,13 @@ pub enum CurvePreset {
 impl CurvePreset {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Linear => "Линейная",
-            Self::Smooth => "Плавная",
-            Self::Standard => "Стандарт",
-            Self::Sharp => "Резкая",
-            Self::SCurve => "S-кривая",
-            Self::Staircase => "Ступень",
-            Self::Custom => "Своя (7 точек)",
+            Self::Linear => crate::i18n::tr("Линейная", "Linear"),
+            Self::Smooth => crate::i18n::tr("Плавная", "Smooth"),
+            Self::Standard => crate::i18n::tr("Стандарт", "Standard"),
+            Self::Sharp => crate::i18n::tr("Резкая", "Sharp"),
+            Self::SCurve => crate::i18n::tr("S-кривая", "S-curve"),
+            Self::Staircase => crate::i18n::tr("Ступень", "Step"),
+            Self::Custom => crate::i18n::tr("Своя (7 точек)", "Custom (7 points)"),
         }
     }
 
@@ -238,19 +239,19 @@ pub enum ZoneMappingKind {
 impl ZoneMappingKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Key => "Клавиша",
-            Self::Button => "Кнопка пада",
-            Self::Mouse => "Мышь",
+            Self::Key => crate::i18n::tr("Клавиша", "Key"),
+            Self::Button => crate::i18n::tr("Кнопка пада", "Pad button"),
+            Self::Mouse => crate::i18n::tr("Мышь", "Mouse"),
             Self::Turbo => "Turbo",
             Self::Toggle => "Toggle",
-            Self::Chord => "Комбо",
-            Self::Combo => "Макрос",
+            Self::Chord => crate::i18n::tr("Комбо", "Combo"),
+            Self::Combo => crate::i18n::tr("Макрос", "Macro"),
             Self::Shift => "Shift",
             Self::Radial => "Radial",
-            Self::Rumble => "Вибрация",
-            Self::GyroToggle => "Гиро вкл/выкл",
-            Self::GyroOn => "Гиро вкл",
-            Self::GyroOff => "Гиро выкл",
+            Self::Rumble => crate::i18n::tr("Вибрация", "Rumble"),
+            Self::GyroToggle => crate::i18n::tr("Гиро вкл/выкл", "Gyro on/off"),
+            Self::GyroOn => crate::i18n::tr("Гиро вкл", "Gyro on"),
+            Self::GyroOff => crate::i18n::tr("Гиро выкл", "Gyro off"),
         }
     }
 
@@ -701,7 +702,7 @@ fn zone_chord_target_row<'a>(
     row![
         kind_picker,
         target_picker,
-        button(text("Удалить").size(12))
+        button(text(crate::i18n::tr("Удалить", "Delete")).size(12))
             .style(theme::danger_style_button)
             .padding([4, 10])
             .on_press(AnalogMessage::ZoneDeleteChordTarget(
@@ -733,7 +734,7 @@ fn zone_mapping_row<'a>(
     let kind_picker = pick_list(ZoneMappingKind::ALL.to_vec(), Some(kind), move |k| {
         AnalogMessage::ZoneMappingKindChanged(zone_idx, map_idx, k)
     });
-    let delete_btn = button(text("Удалить").size(12))
+    let delete_btn = button(text(crate::i18n::tr("Удалить", "Delete")).size(12))
         .style(theme::danger_style_button)
         .padding([4, 10])
         .on_press(AnalogMessage::DeleteZoneMapping(zone_idx, map_idx));
@@ -773,7 +774,11 @@ fn zone_mapping_row<'a>(
             .align_y(iced::Alignment::Center)
             .wrap(),
             row![
-                text(format!("Частота: {rate_hz} Гц")).size(13),
+                text(crate::tr_format!(
+                    "Частота: {rate_hz} Гц",
+                    "Rate: {rate_hz} Hz"
+                ))
+                .size(13),
                 slider(1.0..=50.0, rate_hz as f32, move |v| {
                     AnalogMessage::ZoneTurboRateChanged(zone_idx, map_idx, v)
                 })
@@ -804,7 +809,11 @@ fn zone_mapping_row<'a>(
         ParsedZoneMapping::Chord(targets) => {
             let mut col = column![row![
                 kind_picker,
-                text("все цели нажаты, пока вход в зоне").size(12),
+                text(crate::i18n::tr(
+                    "все цели нажаты, пока вход в зоне",
+                    "all targets are held while the input is in the zone"
+                ))
+                .size(12),
                 delete_btn,
             ]
             .spacing(8)
@@ -814,7 +823,7 @@ fn zone_mapping_row<'a>(
             for (ti, t) in targets.iter().enumerate() {
                 col = col.push(zone_chord_target_row(zone_idx, map_idx, ti, t, device_kind));
             }
-            let mut add = button(text("Добавить цель").size(12))
+            let mut add = button(text(crate::i18n::tr("Добавить цель", "Add target")).size(12))
                 .style(theme::secondary_style)
                 .padding([4, 10]);
             if targets.len() < input_engine::profile::MAX_CHORD_TARGETS {
@@ -825,14 +834,14 @@ fn zone_mapping_row<'a>(
         ParsedZoneMapping::Named { kind: nk, name } => {
             let (label, options) = match nk {
                 ZoneMappingKind::Combo => (
-                    "Макрос",
+                    crate::i18n::tr("Макрос", "Macro"),
                     options_with_current(
                         profile.combos.iter().map(|c| c.name.clone()).collect(),
                         name,
                     ),
                 ),
                 ZoneMappingKind::Shift => (
-                    "Слой",
+                    crate::i18n::tr("Слой", "Layer"),
                     options_with_current(
                         profile.layers.iter().map(|l| l.name.clone()).collect(),
                         name,
@@ -848,10 +857,13 @@ fn zone_mapping_row<'a>(
                             names.push(p.name.clone());
                         }
                     }
-                    ("Паттерн", options_with_current(names, name))
+                    (
+                        crate::i18n::tr("Паттерн", "Pattern"),
+                        options_with_current(names, name),
+                    )
                 }
                 _ => (
-                    "Radial-меню",
+                    crate::i18n::tr("Radial-меню", "Radial menu"),
                     options_with_current(
                         profile
                             .radial_menus
@@ -879,10 +891,19 @@ fn zone_mapping_row<'a>(
             kind_picker,
             text(match gk {
                 ZoneMappingKind::GyroToggle => {
-                    "по входу в зону переключает главный выключатель gyro"
+                    crate::i18n::tr(
+                        "по входу в зону переключает главный выключатель gyro",
+                        "toggles the main gyro switch when entering the zone",
+                    )
                 }
-                ZoneMappingKind::GyroOn => "по входу в зону включает gyro",
-                _ => "по входу в зону выключает gyro",
+                ZoneMappingKind::GyroOn => crate::i18n::tr(
+                    "по входу в зону включает gyro",
+                    "enables gyro when entering the zone"
+                ),
+                _ => crate::i18n::tr(
+                    "по входу в зону выключает gyro",
+                    "disables gyro when entering the zone"
+                ),
             })
             .size(12)
             .style(theme::muted_style),
@@ -913,7 +934,7 @@ pub fn control_editor<'a>(
     // keyboard/mouse actions on top of the direct input.
     if profile.output_device == "native" {
         col = col.push(
-            text("Прямой вывод: эти настройки не применяются к игре — физический стик идёт напрямую. Зоны по-прежнему дают клавиши/мышь поверх прямого ввода.")
+            text(crate::i18n::tr("Прямой вывод: эти настройки не применяются к игре — физический стик идёт напрямую. Зоны по-прежнему дают клавиши/мышь поверх прямого ввода.", "Direct output: these settings do not apply to the game — the physical stick goes direct. Zones still provide keys/mouse on top of direct input."))
                 .size(12)
                 .style(theme::muted_style),
         );
@@ -973,9 +994,12 @@ pub fn control_editor<'a>(
         }
         None => {
             col = col.push(
-                text("живое состояние недоступно — устройство не подключено")
-                    .size(12)
-                    .style(theme::muted_style),
+                text(crate::i18n::tr(
+                    "живое состояние недоступно — устройство не подключено",
+                    "live state unavailable — device not connected",
+                ))
+                .size(12)
+                .style(theme::muted_style),
             );
         }
     }
@@ -1006,14 +1030,14 @@ pub fn control_editor<'a>(
     .into();
     col = col.push(
         row![
-            text("Мёртвая зона").size(13),
+            text(crate::i18n::tr("Мёртвая зона", "Deadzone")).size(13),
             range.map(|e| match e {
                 RangeEdit::InnerChanged(v) => AnalogMessage::DeadzoneChanged(v),
                 RangeEdit::OuterChanged(v) => AnalogMessage::OuterDeadzoneChanged(v),
                 RangeEdit::Released => AnalogMessage::SliderReleased,
             }),
             column![
-                text("внутр.").size(11).style(theme::muted_style),
+                text(crate::i18n::tr("внутр.", "inner")).size(11).style(theme::muted_style),
                 nf(
                     NumberTarget::Deadzone(control),
                     format!("{dz:.2}"),
@@ -1023,7 +1047,7 @@ pub fn control_editor<'a>(
             .spacing(2)
             .align_x(iced::Alignment::Center),
             column![
-                text("наруж.").size(11).style(theme::muted_style),
+                text(crate::i18n::tr("наруж.", "outer")).size(11).style(theme::muted_style),
                 nf(
                     NumberTarget::OuterDeadzone(control),
                     format!("{odz:.2}"),
@@ -1032,14 +1056,10 @@ pub fn control_editor<'a>(
             ]
             .spacing(2)
             .align_x(iced::Alignment::Center),
+            help_tip(crate::i18n::tr("Левая точка — внутренняя зона (до неё вход = 0), правая — наружная (от неё — полный ход). Между точками ход растягивается линейно.", "The left point is the inner deadzone (input is 0 up to it), the right point is the outer deadzone (full travel from there). Between the points, travel is stretched linearly.")),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),
-    );
-    col = col.push(
-        text("Левая точка — внутренняя зона (до неё вход = 0), правая — наружная (от неё — полный ход). Между точками ход растягивается линейно.")
-            .size(12)
-            .style(theme::muted_style),
     );
     // Stick filtering (user request 2026-12-19): jitter↔smooth, an analog
     // of the GameSir Nexus RC-filtering slider. Sticks only.
@@ -1047,7 +1067,7 @@ pub fn control_editor<'a>(
         let filtering = filtering_of(profile, control);
         col = col.push(
             row![
-                text("Фильтрация").size(13),
+                text(crate::i18n::tr("Фильтрация", "Filtering")).size(13),
                 text("Jitter").size(11).style(theme::muted_style),
                 slider(-1.0..=1.0, filtering, AnalogMessage::StickFilteringChanged)
                     .style(theme::slider_style)
@@ -1059,20 +1079,18 @@ pub fn control_editor<'a>(
                     format!("{filtering:.2}"),
                     number_edit,
                 ),
+                help_tip(crate::i18n::tr("Jitter — сырой сигнал, резкие движения усиливаются (точнее, но шумнее); 0 — без обработки; Smooth — сглаживание дрожания ценой небольшой задержки. Аналог RC-фильтра GameSir Nexus; искусственный шум не добавляется.", "Jitter is the raw signal with sharp movements amplified (more precise, but noisier); 0 means no processing; Smooth reduces jitter at the cost of a small delay. Similar to the GameSir Nexus RC filter; no artificial noise is added.")),
             ]
             .spacing(8)
             .align_y(iced::Alignment::Center),
         );
-        col = col.push(
-            text("Jitter — сырой сигнал, резкие движения усиливаются (точнее, но шумнее); 0 — без обработки; Smooth — сглаживание дрожания ценой небольшой задержки. Аналог RC-фильтра GameSir Nexus; искусственный шум не добавляется.")
-                .size(12)
-                .style(theme::muted_style),
-        );
     }
     let curve = curve_of(profile, control);
-    let mut curve_row = row![text("Кривая").size(13).style(theme::muted_style)]
-        .spacing(6)
-        .align_y(iced::Alignment::Center);
+    let mut curve_row = row![text(crate::i18n::tr("Кривая", "Curve"))
+        .size(13)
+        .style(theme::muted_style)]
+    .spacing(6)
+    .align_y(iced::Alignment::Center);
     for preset in [
         CurvePreset::Linear,
         CurvePreset::Smooth,
@@ -1088,11 +1106,16 @@ pub fn control_editor<'a>(
             AnalogMessage::ApplyCurvePreset(preset),
         ));
     }
+    curve_row = curve_row.push(help_tip(crate::i18n::tr("Кривые устройства (stick-curve) правятся через CLI по safety-модели; здесь — кривые профиля движка.", "Device curves (stick-curve) are edited through the CLI under the safety model; these are the engine profile curves.")));
     col = col.push(curve_row.wrap());
     if let Curve::Exponential { exponent } = curve {
         col = col.push(
             row![
-                text(format!("Показатель: {exponent:.1}")).size(13),
+                text(crate::tr_format!(
+                    "Показатель: {exponent:.1}",
+                    "Exponent: {exponent:.1}"
+                ))
+                .size(13),
                 slider(0.5..=3.0, *exponent, AnalogMessage::ExponentChanged)
                     .style(theme::slider_style)
                     .step(0.1_f32)
@@ -1116,17 +1139,22 @@ pub fn control_editor<'a>(
         .width(Length::Fixed(280.0))
         .height(Length::Fixed(180.0))
         .into();
-    col = col.push(curve_el.map(|e| match e {
+    let curve_el = curve_el.map(|e| match e {
         crate::widgets::curve_view::CurveEdit::PointMoved(i, y) => {
             AnalogMessage::CustomPointChanged(i, y)
         }
-    }));
+    });
     if editable {
         col = col.push(
-            text("Тяните точки на графике вверх/вниз (концы закреплены). Кривая сэмплируется в 7 точек.")
-                .size(12)
-                .style(theme::muted_style),
+            row![
+                curve_el,
+                help_tip(crate::i18n::tr("Тяните точки на графике вверх/вниз (концы закреплены). Кривая сэмплируется в 7 точек.", "Drag the points on the graph up or down (the ends are fixed). The curve is sampled into 7 points.")),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center),
         );
+    } else {
+        col = col.push(curve_el);
     }
     if control.is_stick() {
         let (inv_x, inv_y) = match control {
@@ -1141,8 +1169,10 @@ pub fn control_editor<'a>(
         };
         col = col.push(
             row![
-                checkbox("Инверсия X", inv_x).on_toggle(AnalogMessage::InvertX),
-                checkbox("Инверсия Y", inv_y).on_toggle(AnalogMessage::InvertY),
+                checkbox(crate::i18n::tr("Инверсия X", "Invert X"), inv_x)
+                    .on_toggle(AnalogMessage::InvertX),
+                checkbox(crate::i18n::tr("Инверсия Y", "Invert Y"), inv_y)
+                    .on_toggle(AnalogMessage::InvertY),
             ]
             .spacing(8),
         );
@@ -1152,21 +1182,31 @@ pub fn control_editor<'a>(
     // it used to live in the "Gyro and mouse" panel as a single shared setting.
     if control.is_stick() {
         if let Some(sm) = stick_mouse_side(profile, control) {
-            col = col.push(text("Стик в мышь").size(14));
+            col = col.push(text(crate::i18n::tr("Стик в мышь", "Stick to mouse")).size(14));
             col = col.push(
-                checkbox("Стик в мышь включён", sm.enabled)
-                    .on_toggle(AnalogMessage::StickMouseEnabled),
+                checkbox(
+                    crate::i18n::tr("Стик в мышь включён", "Stick to mouse enabled"),
+                    sm.enabled,
+                )
+                .on_toggle(AnalogMessage::StickMouseEnabled),
             );
             col = col.push(
                 row![
-                    checkbox("Инверсия X", sm.invert_x).on_toggle(AnalogMessage::StickMouseInvertX),
-                    checkbox("Инверсия Y", sm.invert_y).on_toggle(AnalogMessage::StickMouseInvertY),
+                    checkbox(crate::i18n::tr("Инверсия X", "Invert X"), sm.invert_x)
+                        .on_toggle(AnalogMessage::StickMouseInvertX),
+                    checkbox(crate::i18n::tr("Инверсия Y", "Invert Y"), sm.invert_y)
+                        .on_toggle(AnalogMessage::StickMouseInvertY),
                 ]
                 .spacing(8),
             );
             col = col.push(
                 row![
-                    text(format!("Чувствительность X: {:.0}", sm.sensitivity_x)).size(13),
+                    text(crate::tr_format!(
+                        "Чувствительность X: {:.0}",
+                        "Sensitivity X: {:.0}",
+                        sm.sensitivity_x
+                    ))
+                    .size(13),
                     slider(
                         0.0..=5000.0,
                         sm.sensitivity_x,
@@ -1186,7 +1226,12 @@ pub fn control_editor<'a>(
             );
             col = col.push(
                 row![
-                    text(format!("Чувствительность Y: {:.0}", sm.sensitivity_y)).size(13),
+                    text(crate::tr_format!(
+                        "Чувствительность Y: {:.0}",
+                        "Sensitivity Y: {:.0}",
+                        sm.sensitivity_y
+                    ))
+                    .size(13),
                     slider(
                         0.0..=5000.0,
                         sm.sensitivity_y,
@@ -1206,7 +1251,12 @@ pub fn control_editor<'a>(
             );
             col = col.push(
                 row![
-                    text(format!("Мёртвая зона: {:.2}", sm.deadzone)).size(13),
+                    text(crate::tr_format!(
+                        "Мёртвая зона: {:.2}",
+                        "Deadzone: {:.2}",
+                        sm.deadzone
+                    ))
+                    .size(13),
                     slider(0.0..=0.9, sm.deadzone, AnalogMessage::StickMouseDeadzone)
                         .style(theme::slider_style)
                         .step(0.05_f32)
@@ -1225,43 +1275,42 @@ pub fn control_editor<'a>(
 
     // Zones — progressive disclosure.
     col = col.push(
-        button(
-            row![
-                text("Дополнительно: зоны").size(13),
-                icon::icon(
-                    if zones_open {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    },
-                    12.0,
-                    if zones_open { Tone::Accent } else { Tone::Text },
-                ),
-            ]
-            .spacing(6)
-            .align_y(iced::Alignment::Center),
-        )
-        .style(theme::chip_style(zones_open))
-        .padding([5, 12])
-        .on_press(AnalogMessage::ToggleZones),
+        row![
+            button(
+                row![
+                    text(crate::i18n::tr("Дополнительно: зоны", "Advanced: zones")).size(13),
+                    icon::icon(
+                        if zones_open {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        },
+                        12.0,
+                        if zones_open { Tone::Accent } else { Tone::Text },
+                    ),
+                ]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+            )
+            .style(theme::chip_style(zones_open))
+            .padding([5, 12])
+            .on_press(AnalogMessage::ToggleZones),
+            help_tip(crate::i18n::tr("Зона срабатывает по величине входа: [min, max). До 3 маппингов — тип и цель выбираются списками, без ввода кодов вручную.", "A zone triggers by input magnitude: [min, max). Up to 3 mappings — type and target are chosen from lists, without entering codes manually.")),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
     );
     if zones_open {
-        let mut zones_col = column![text(
-            "Зона срабатывает по величине входа: [min, max). До 3 маппингов — \
-             тип и цель выбираются списками, без ввода кодов вручную."
-        )
-        .size(12)
-        .style(theme::muted_style)]
-        .spacing(8);
+        let mut zones_col = column![].spacing(8);
         for (idx, zone) in zones_of(profile, control).iter().enumerate() {
             zones_col = zones_col.push(
                 row![
-                    text(format!("Зона {}", idx + 1)).size(13),
-                    text_input("имя зоны", &zone.name)
+                    text(crate::tr_format!("Зона {}", "Zone {}", idx + 1)).size(13),
+                    text_input(crate::i18n::tr("имя зоны", "zone name"), &zone.name)
                         .style(theme::text_input_style)
                         .on_input(move |s| AnalogMessage::ZoneNameChanged(idx, s))
                         .width(Length::Fixed(120.0)),
-                    button(text("Удалить").size(12))
+                    button(text(crate::i18n::tr("Удалить", "Delete")).size(12))
                         .style(theme::danger_style_button)
                         .padding([4, 10])
                         .on_press(AnalogMessage::DeleteZone(idx)),
@@ -1306,15 +1355,15 @@ pub fn control_editor<'a>(
                 .align_y(iced::Alignment::Center),
             );
             if control.is_stick() {
-                let mut dir_row = row![text("Направление").size(13)]
+                let mut dir_row = row![text(crate::i18n::tr("Направление", "Direction")).size(13)]
                     .spacing(6)
                     .align_y(iced::Alignment::Center);
                 for (dir, label) in [
-                    (ZoneDirection::Any, "любое"),
-                    (ZoneDirection::Up, "вверх"),
-                    (ZoneDirection::Down, "вниз"),
-                    (ZoneDirection::Left, "влево"),
-                    (ZoneDirection::Right, "вправо"),
+                    (ZoneDirection::Any, crate::i18n::tr("любое", "any")),
+                    (ZoneDirection::Up, crate::i18n::tr("вверх", "up")),
+                    (ZoneDirection::Down, crate::i18n::tr("вниз", "down")),
+                    (ZoneDirection::Left, crate::i18n::tr("влево", "left")),
+                    (ZoneDirection::Right, crate::i18n::tr("вправо", "right")),
                 ] {
                     dir_row = dir_row.push(chip(
                         label.to_string(),
@@ -1325,11 +1374,13 @@ pub fn control_editor<'a>(
                 zones_col = zones_col.push(dir_row);
             }
             zones_col = zones_col.push(
-                text("Режимы как у кнопок: клавиша/кнопка/мышь и Комбо держатся, пока вход в зоне; Turbo повторяет цель с частотой; Toggle защёлкивает цель по входу в зону; Макрос и действия gyro срабатывают по входу; Shift активен в зоне; Radial открывается в зоне, сектор выбирается правым стиком и срабатывает при выходе из зоны; Вибрация играет паттерн по входу в зону и останавливается при выходе (удобно для аналоговых триггеров без цифрового фронта).")
-                    .size(12)
-                    .style(theme::muted_style),
+                row![
+                    text(crate::i18n::tr("Маппинги", "Mappings")).size(13),
+                    help_tip(crate::i18n::tr("Режимы как у кнопок: клавиша/кнопка/мышь и Комбо держатся, пока вход в зоне; Turbo повторяет цель с частотой; Toggle защёлкивает цель по входу в зону; Макрос и действия gyro срабатывают по входу; Shift активен в зоне; Radial открывается в зоне, сектор выбирается правым стиком и срабатывает при выходе из зоны; Вибрация играет паттерн по входу в зону и останавливается при выходе (удобно для аналоговых триггеров без цифрового фронта).", "Modes work as they do for buttons: key/button/mouse and Combo are held while the input is in the zone; Turbo repeats the target at a rate; Toggle latches the target when entering the zone; Macro and gyro actions fire on entry; Shift is active in the zone; Radial opens in the zone, the sector is chosen with the right stick and fires when leaving the zone; Rumble plays a pattern when entering the zone and stops when leaving it (useful for analog triggers without a digital edge).")),
+                ]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
             );
-            zones_col = zones_col.push(text("Маппинги").size(13));
             for (mi, mapping) in zone.mappings.iter().enumerate() {
                 zones_col = zones_col.push(zone_mapping_row(
                     idx,
@@ -1342,16 +1393,17 @@ pub fn control_editor<'a>(
                     rumble_lib,
                 ));
             }
-            let mut add_mapping = button(text("Добавить маппинг").size(12))
-                .style(theme::secondary_style)
-                .padding([4, 10]);
+            let mut add_mapping =
+                button(text(crate::i18n::tr("Добавить маппинг", "Add mapping")).size(12))
+                    .style(theme::secondary_style)
+                    .padding([4, 10]);
             if zone.mappings.len() < input_engine::analog::MAX_ZONE_MAPPINGS {
                 add_mapping = add_mapping.on_press(AnalogMessage::AddZoneMapping(idx));
             }
             zones_col = zones_col.push(add_mapping);
         }
         zones_col = zones_col.push(
-            button(text("Добавить зону").size(13))
+            button(text(crate::i18n::tr("Добавить зону", "Add zone")).size(13))
                 .style(theme::secondary_style)
                 .padding([5, 12])
                 .on_press(AnalogMessage::AddZone),
@@ -1363,11 +1415,6 @@ pub fn control_editor<'a>(
                 .width(Length::Fill),
         );
     }
-    col = col.push(
-        text("Кривые устройства (stick-curve) правятся через CLI по safety-модели; здесь — кривые профиля движка.")
-            .size(12)
-            .style(theme::muted_style),
-    );
     col.into()
 }
 
@@ -1379,11 +1426,21 @@ pub fn gyro_advanced<'a>(
     number_edit: Option<&'a NumberEdit>,
 ) -> Element<'a, AnalogMessage> {
     let gyro = &profile.gyro;
-    let mut col = column![text("Цель и активация gyro").size(14)].spacing(8);
-    let mut target_row = row![text("Цель").size(13).style(theme::muted_style)]
-        .spacing(6)
-        .align_y(iced::Alignment::Center);
-    for (target, label) in [(GyroTarget::Mouse, "мышь"), (GyroTarget::Stick, "стик")] {
+    let mut col = column![text(crate::i18n::tr(
+        "Цель и активация gyro",
+        "Gyro target and activation"
+    ))
+    .size(14)]
+    .spacing(8);
+    let mut target_row = row![text(crate::i18n::tr("Цель", "Target"))
+        .size(13)
+        .style(theme::muted_style)]
+    .spacing(6)
+    .align_y(iced::Alignment::Center);
+    for (target, label) in [
+        (GyroTarget::Mouse, crate::i18n::tr("мышь", "mouse")),
+        (GyroTarget::Stick, crate::i18n::tr("стик", "stick")),
+    ] {
         target_row = target_row.push(chip(
             label.to_string(),
             gyro.target == target,
@@ -1391,13 +1448,24 @@ pub fn gyro_advanced<'a>(
         ));
     }
     col = col.push(target_row);
-    let mut mode_row = row![text("Режим").size(13).style(theme::muted_style)]
-        .spacing(6)
-        .align_y(iced::Alignment::Center);
+    let mut mode_row = row![text(crate::i18n::tr("Режим", "Mode"))
+        .size(13)
+        .style(theme::muted_style)]
+    .spacing(6)
+    .align_y(iced::Alignment::Center);
     for (mode, label) in [
-        (GyroActivationMode::Always, "всегда"),
-        (GyroActivationMode::Hold, "пока зажата"),
-        (GyroActivationMode::Toggle, "вкл/выкл нажатием"),
+        (
+            GyroActivationMode::Always,
+            crate::i18n::tr("всегда", "always"),
+        ),
+        (
+            GyroActivationMode::Hold,
+            crate::i18n::tr("пока зажата", "while held"),
+        ),
+        (
+            GyroActivationMode::Toggle,
+            crate::i18n::tr("вкл/выкл нажатием", "toggle on press"),
+        ),
     ] {
         mode_row = mode_row.push(chip(
             label.to_string(),
@@ -1405,24 +1473,26 @@ pub fn gyro_advanced<'a>(
             AnalogMessage::GyroActivationMode(mode),
         ));
     }
+    mode_row = mode_row.push(help_tip(crate::i18n::tr("Встроенная мышь геймпада (Fn) и gyro→мышь нельзя включать вместе: курсор будет двигаться вдвойне. Отключите Fn-режим на геймпаде, когда gyro управляет мышью.", "The gamepad built-in mouse (Fn) and gyro→mouse must not be enabled together: the cursor will move twice as much. Turn off Fn mode on the gamepad when gyro controls the mouse.")));
     col = col.push(mode_row);
     col = col.push(
-        text("Встроенная мышь геймпада (Fn) и gyro→мышь нельзя включать вместе: курсор будет двигаться вдвойне. Отключите Fn-режим на геймпаде, когда gyro управляет мышью.")
-            .size(12)
-            .style(theme::muted_style),
-    );
-    col = col.push(
         row![
-            text("Кнопка-активатор").size(13),
+            text(crate::i18n::tr("Кнопка-активатор", "Activator button")).size(13),
             text_input(
-                "LT (пусто — gyro всегда активен)",
+                crate::i18n::tr(
+                    "LT (пусто — gyro всегда активен)",
+                    "LT (empty — gyro always active)"
+                ),
                 gyro.activation_button.as_deref().unwrap_or(""),
             )
             .style(theme::text_input_style)
             .on_input(AnalogMessage::GyroActivationChanged)
             .width(Length::Fixed(220.0)),
-            checkbox("активен, пока НЕ нажата", gyro.activation_invert)
-                .on_toggle(AnalogMessage::GyroActivationInvert),
+            checkbox(
+                crate::i18n::tr("активен, пока НЕ нажата", "active while NOT pressed"),
+                gyro.activation_invert
+            )
+            .on_toggle(AnalogMessage::GyroActivationInvert),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center)
@@ -1430,8 +1500,9 @@ pub fn gyro_advanced<'a>(
     );
     col = col.push(
         row![
-            text(format!(
+            text(crate::tr_format!(
                 "Полное отклонение стика при: {:.0} °/с",
+                "Full stick deflection at: {:.0} °/s",
                 gyro.stick_full_scale_dps
             ))
             .size(13),
@@ -1454,11 +1525,20 @@ pub fn gyro_advanced<'a>(
     );
     col = col.push(text("Flick stick").size(14));
     col = col.push(
-        checkbox("Flick stick включён", gyro.flick.enabled).on_toggle(AnalogMessage::FlickEnabled),
+        checkbox(
+            crate::i18n::tr("Flick stick включён", "Flick stick enabled"),
+            gyro.flick.enabled,
+        )
+        .on_toggle(AnalogMessage::FlickEnabled),
     );
     col = col.push(
         row![
-            text(format!("Порог: {:.0} °/с", gyro.flick.threshold_dps)).size(13),
+            text(crate::tr_format!(
+                "Порог: {:.0} °/с",
+                "Threshold: {:.0} °/s",
+                gyro.flick.threshold_dps
+            ))
+            .size(13),
             slider(
                 10.0..=2000.0,
                 gyro.flick.threshold_dps,
@@ -1478,7 +1558,12 @@ pub fn gyro_advanced<'a>(
     );
     col = col.push(
         row![
-            text(format!("Длительность: {} мс", gyro.flick.duration_ms)).size(13),
+            text(crate::tr_format!(
+                "Длительность: {} мс",
+                "Duration: {} ms",
+                gyro.flick.duration_ms
+            ))
+            .size(13),
             slider(
                 0.0..=1000.0,
                 gyro.flick.duration_ms as f32,
@@ -1498,7 +1583,12 @@ pub fn gyro_advanced<'a>(
     );
     col = col.push(
         row![
-            text(format!("Кулдаун: {} мс", gyro.flick.cooldown_ms)).size(13),
+            text(crate::tr_format!(
+                "Кулдаун: {} мс",
+                "Cooldown: {} ms",
+                gyro.flick.cooldown_ms
+            ))
+            .size(13),
             slider(
                 0.0..=2000.0,
                 gyro.flick.cooldown_ms as f32,
@@ -1518,7 +1608,12 @@ pub fn gyro_advanced<'a>(
     );
     col = col.push(
         row![
-            text(format!("Величина: {:.2}", gyro.flick.magnitude)).size(13),
+            text(crate::tr_format!(
+                "Величина: {:.2}",
+                "Magnitude: {:.2}",
+                gyro.flick.magnitude
+            ))
+            .size(13),
             slider(
                 0.0..=1.0,
                 gyro.flick.magnitude,
@@ -1536,17 +1631,34 @@ pub fn gyro_advanced<'a>(
         .spacing(8)
         .align_y(iced::Alignment::Center),
     );
-    col = col.push(text("Virtual gyro (стик в gyro для игр)").size(14));
     col = col.push(
-        checkbox("Virtual gyro включён", gyro.virtual_gyro.enabled)
-            .on_toggle(AnalogMessage::VirtualEnabled),
+        text(crate::i18n::tr(
+            "Virtual gyro (стик в gyro для игр)",
+            "Virtual gyro (stick to gyro for games)",
+        ))
+        .size(14),
     );
-    let mut source_row = row![text("Источник").size(13).style(theme::muted_style)]
-        .spacing(6)
-        .align_y(iced::Alignment::Center);
+    col = col.push(
+        checkbox(
+            crate::i18n::tr("Virtual gyro включён", "Virtual gyro enabled"),
+            gyro.virtual_gyro.enabled,
+        )
+        .on_toggle(AnalogMessage::VirtualEnabled),
+    );
+    let mut source_row = row![text(crate::i18n::tr("Источник", "Source"))
+        .size(13)
+        .style(theme::muted_style)]
+    .spacing(6)
+    .align_y(iced::Alignment::Center);
     for (source, label) in [
-        (VirtualGyroSource::LeftStick, "левый стик"),
-        (VirtualGyroSource::RightStick, "правый стик"),
+        (
+            VirtualGyroSource::LeftStick,
+            crate::i18n::tr("левый стик", "left stick"),
+        ),
+        (
+            VirtualGyroSource::RightStick,
+            crate::i18n::tr("правый стик", "right stick"),
+        ),
     ] {
         source_row = source_row.push(chip(
             label.to_string(),
@@ -1557,8 +1669,9 @@ pub fn gyro_advanced<'a>(
     col = col.push(source_row);
     col = col.push(
         row![
-            text(format!(
+            text(crate::tr_format!(
                 "Шкала: {:.0} °/с при полном отклонении",
+                "Scale: {:.0} °/s at full deflection",
                 gyro.virtual_gyro.scale_dps
             ))
             .size(13),
@@ -1581,10 +1694,16 @@ pub fn gyro_advanced<'a>(
     );
     col = col.push(
         row![
-            checkbox("Инверсия X", gyro.virtual_gyro.invert_x)
-                .on_toggle(AnalogMessage::VirtualInvertX),
-            checkbox("Инверсия Y", gyro.virtual_gyro.invert_y)
-                .on_toggle(AnalogMessage::VirtualInvertY),
+            checkbox(
+                crate::i18n::tr("Инверсия X", "Invert X"),
+                gyro.virtual_gyro.invert_x
+            )
+            .on_toggle(AnalogMessage::VirtualInvertX),
+            checkbox(
+                crate::i18n::tr("Инверсия Y", "Invert Y"),
+                gyro.virtual_gyro.invert_y
+            )
+            .on_toggle(AnalogMessage::VirtualInvertY),
         ]
         .spacing(8),
     );

@@ -1,6 +1,9 @@
 pub mod curve_view;
+pub mod help_tip;
 pub mod icon;
 pub mod number_field;
 pub mod pad_diagram;
 pub mod range_slider;
+pub mod sidebar_handle;
+pub mod slide_clip;
 pub mod stick_view;

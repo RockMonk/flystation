@@ -1,6 +1,8 @@
 # FlyStation — current state and implementation plan
 
-> Status after v0.3.2-alpha (2026-12-27): V4P sleep timer (0–30 min slider).
+> Status after v0.3.5-alpha (2026-12-29): high-contrast light theme, full
+> RU/EN localization, status-bar notifications, single-instance GUI, and
+> numpad keys.
 > Change journal: [FIXES.txt](../FIXES.txt).
 > Russian version: [NEXT_STEPS.md](./NEXT_STEPS.md).
 
@@ -20,8 +22,12 @@
 - **Release v0.3.2-alpha** — one combined release (Linux AppImage + Windows
   zip + Setup.exe), marked Latest: Vader 4 Pro sleep timer (0–30 min slider,
   0 = never, Settings tab), DInput command 242, safety model.
+- **Release v0.3.5-alpha** — one combined release (Linux AppImage + Windows
+  zip + Setup.exe), marked Latest: high-contrast light theme, full RU/EN
+  localization, status-bar notifications, resizable sidebar, single-instance
+  GUI, and numpad keys.
 
-### Functionality (all test-covered, 571 automated tests)
+### Functionality (all test-covered, 600+ automated tests)
 - Profile logic (phase 1): file-stem identity, auto-select/create/switch per
   device, separate Sticks/Triggers tabs, profile retarget to the connected device.
 - Independent **Save / Apply / Discard** in the left block.
@@ -49,6 +55,11 @@
 - New (2026-12-26/27): **Vader 4 Pro sleep timer** — 0–30 min slider (0 =
   never) in Settings via DInput command 242, daemon safety model, CLI;
   live-verified (all 0..30 read-back, real sleep/wake, §2.1).
+- New in v0.3.5-alpha: **high-contrast light theme** with white cards and
+  stronger borders/semantic colors; **full RU/EN localization** for pages,
+  errors, and the tray; queued animated notifications in the status bar;
+  resizable sidebar with draft actions always visible; single-instance GUI;
+  numpad keys in Linux and Windows mappings.
 
 ### Owner live checks 2026-12-21 (summary)
 | What | Result |

@@ -61,7 +61,23 @@ pub fn subscription(state: &FlyStation) -> Subscription<Message> {
     } else {
         Subscription::none()
     };
-    Subscription::batch([timers, keys, resize, close, tray])
+    // Second launch from the application menu: show/restore the existing window.
+    let single_instance = crate::single_instance::subscription().map(|()| Message::TrayShow);
+    // Status-bar notification: animate at ~60 fps while sliding, otherwise
+    // wake up only 10 times a second for the auto-dismiss deadline.
+    let toast_tick = (!state.toasts.is_empty()).then(|| {
+        let period = if toast_is_animating(state) {
+            Duration::from_millis(16)
+        } else {
+            Duration::from_millis(100)
+        };
+        iced::time::every(period).map(|_| Message::ToastTick)
+    });
+    Subscription::batch(
+        [timers, keys, resize, close, tray, single_instance]
+            .into_iter()
+            .chain(toast_tick),
+    )
 }
 
 /// Hotkeys are disabled during gamepad button capture and macro recording.
@@ -144,11 +160,12 @@ pub(crate) fn layout_key_event(
     )))
 }
 
-/// Ctrl+K — layout search, Ctrl+S — save the profile to a file,
+/// Ctrl+K — command palette, Ctrl+F — binding list search,
+/// Ctrl+S — save the profile to a file,
 /// Ctrl+Z / Ctrl+Shift+Z — undo / redo a draft step.
 /// Via `listen_with`: `on_key_press` only fires for events
 /// with Ignored status, so focus in an input field suppressed the hotkeys.
-/// Physical keys (Code::KeyK/KeyS/KeyZ) are layout-independent.
+/// Physical keys (Code::KeyK/KeyF/KeyS/KeyZ) are layout-independent.
 pub(crate) fn hotkey_event(
     event: iced::Event,
     _status: iced::event::Status,
@@ -167,9 +184,9 @@ pub(crate) fn hotkey_event(
         return None;
     }
     match physical_key {
-        // Ctrl+K — command palette (redesign); layout search
-        // remained a field in the button inspector.
+        // Ctrl+K — command palette; Ctrl+F opens the binding list search.
         Physical::Code(Code::KeyK) => Some(Message::TogglePalette),
+        Physical::Code(Code::KeyF) => Some(Message::FocusLayoutSearch),
         Physical::Code(Code::KeyS) => Some(Message::DraftSave),
         Physical::Code(Code::KeyZ) if modifiers.shift() => Some(Message::DraftRedo),
         Physical::Code(Code::KeyZ) => Some(Message::DraftUndo),

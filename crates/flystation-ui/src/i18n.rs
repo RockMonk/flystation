@@ -1,8 +1,9 @@
-//! RU/EN dictionary for the shell (navigation, top bar, status, apply bar,
-//! command palette). Language switching is instant, without a restart:
-//! shell strings are fetched via [`t`]. Page bodies still contain
-//! Russian backend/UI strings and migrate to the dictionary as coverage grows
-//! (see docs/UI_REDESIGN_MAP.md, i18n status = P).
+//! RU/EN strings for the FlyStation UI. Language switching is instant,
+//! without a restart: shell strings are fetched via [`t`], page bodies
+//! use [`tr`] and `crate::tr_format!`. The current language mirrors
+//! `AppSettings::lang`: it is set at boot, on every language switch,
+//! and at the start of `app::update`/`app::view`, so strings produced
+//! in async tasks (IPC/service errors) follow the same language.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
@@ -29,11 +30,82 @@ impl Lang {
     }
 
     pub fn from_str(s: &str) -> Lang {
-        match s.trim() {
-            "en" => Lang::En,
+        match s.trim().trim_matches('"') {
+            "en" | "EN" | "english" | "English" => Lang::En,
             _ => Lang::Ru,
         }
     }
+}
+
+/// Pick a localized string at the call site. Page bodies use this helper
+/// with the language threaded through their view state, so switching the
+/// language re-renders every visible element without a restart.
+pub fn pick<'a>(lang: Lang, ru: &'a str, en: &'a str) -> &'a str {
+    match lang {
+        Lang::Ru => ru,
+        Lang::En => en,
+    }
+}
+
+#[cfg(not(test))]
+static CURRENT_LANG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+// Tests run in parallel in one process: a process-wide language would
+// leak between them, so test builds keep it per-thread (default RU,
+// matching the historical test expectations).
+#[cfg(test)]
+thread_local! {
+    static CURRENT_LANG: std::cell::Cell<Lang> = const { std::cell::Cell::new(Lang::Ru) };
+}
+
+pub fn set_current(lang: Lang) {
+    #[cfg(not(test))]
+    {
+        CURRENT_LANG.store(
+            match lang {
+                Lang::Ru => 0,
+                Lang::En => 1,
+            },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+    #[cfg(test)]
+    {
+        CURRENT_LANG.with(|c| c.set(lang));
+    }
+}
+
+pub fn current() -> Lang {
+    #[cfg(not(test))]
+    {
+        match CURRENT_LANG.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => Lang::En,
+            _ => Lang::Ru,
+        }
+    }
+    #[cfg(test)]
+    {
+        CURRENT_LANG.with(|c| c.get())
+    }
+}
+
+/// Localized string in the current language. Page bodies and error
+/// paths use this instead of a bare Russian literal.
+pub fn tr(ru: &'static str, en: &'static str) -> &'static str {
+    pick(current(), ru, en)
+}
+
+/// Format a localized string. `format!` needs a literal format string,
+/// so the language choice happens around two `format!` calls; the
+/// arguments are written once at the call site.
+#[macro_export]
+macro_rules! tr_format {
+    ($ru:literal, $en:literal $(, $($rest:tt)*)?) => {
+        match $crate::i18n::current() {
+            $crate::i18n::Lang::Ru => format!($ru $(, $($rest)*)?),
+            $crate::i18n::Lang::En => format!($en $(, $($rest)*)?),
+        }
+    };
 }
 
 /// Translate a shell string by key; an unknown key yields the key itself.
@@ -46,6 +118,7 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "nav_triggers" => ("Триггеры", "Triggers"),
         "nav_gyro" => ("Гироскоп", "Gyro"),
         "nav_macros" => ("Макросы", "Macros"),
+        "nav_radial" => ("Radial", "Radial"),
         "nav_rumble" => ("Вибрация", "Rumble"),
         "nav_rumble_patterns" => ("Паттерны вибрации", "Rumble patterns"),
         "nav_light" => ("Подсветка", "Lighting"),
@@ -105,7 +178,10 @@ pub fn apply_changes_label(lang: Lang, n: usize) -> String {
             };
             format!("Применить ({n} {word})")
         }
-        Lang::En => format!("Apply ({n} changes)"),
+        Lang::En => {
+            let word = if n == 1 { "change" } else { "changes" };
+            format!("Apply ({n} {word})")
+        }
     }
 }
 
@@ -122,6 +198,7 @@ mod tests {
             "nav_triggers",
             "nav_gyro",
             "nav_macros",
+            "nav_radial",
             "nav_rumble",
             "nav_rumble_patterns",
             "nav_light",
@@ -142,11 +219,30 @@ mod tests {
         assert!(apply_changes_label(Lang::Ru, 3).contains("изменения"));
         assert!(apply_changes_label(Lang::Ru, 5).contains("изменений"));
         assert!(apply_changes_label(Lang::En, 2).contains("changes"));
+        assert_eq!(apply_changes_label(Lang::En, 1), "Apply (1 change)");
     }
 
     #[test]
     fn lang_roundtrip() {
         assert_eq!(Lang::from_str(Lang::En.as_str()), Lang::En);
+        assert_eq!(Lang::from_str("\"en\""), Lang::En);
+        assert_eq!(Lang::from_str("English"), Lang::En);
         assert_eq!(Lang::from_str("xx"), Lang::Ru);
+    }
+
+    #[test]
+    fn pick_and_tr_format_follow_language() {
+        assert_eq!(pick(Lang::Ru, "Сверху", "Top"), "Сверху");
+        assert_eq!(pick(Lang::En, "Сверху", "Top"), "Top");
+        set_current(Lang::Ru);
+        assert_eq!(tr("Сверху", "Top"), "Сверху");
+        assert_eq!(crate::tr_format!("{} мс", "{} ms", 5), "5 мс");
+        set_current(Lang::En);
+        assert_eq!(tr("Сверху", "Top"), "Top");
+        assert_eq!(
+            crate::tr_format!("привет, {name}", "hello, {name}", name = "FlyStation"),
+            "hello, FlyStation"
+        );
+        set_current(Lang::Ru);
     }
 }

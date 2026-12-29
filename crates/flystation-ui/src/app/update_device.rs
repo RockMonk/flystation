@@ -51,7 +51,10 @@ pub(crate) fn update_device(state: &mut FlyStation, msg: DeviceMessage) -> Task<
                 state.led_error = Some(e.clone());
                 push_toast(
                     state,
-                    format!("запись LED отменена: {e} — исправьте HEX или выберите цвет"),
+                    crate::tr_format!(
+                        "запись LED отменена: {e} — исправьте HEX или выберите цвет",
+                        "LED write canceled: {e} — fix the HEX value or choose a color"
+                    ),
                 );
                 return Task::none();
             }

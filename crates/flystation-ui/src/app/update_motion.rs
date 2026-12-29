@@ -2,36 +2,6 @@ use super::*;
 
 pub(crate) fn update_motion(state: &mut FlyStation, msg: MotionMessage) -> Task<Message> {
     match msg {
-        MotionMessage::ResetVader4Pro => {
-            if state.draft.is_some() {
-                if let Some(draft) = &mut state.draft {
-                    draft.edit(|p| {
-                        p.gyro.invert_x = true;
-                        p.gyro.invert_y = true;
-                        p.gyro.sensitivity_x = 6.0;
-                        p.gyro.sensitivity_y = 6.0;
-                    });
-                }
-                sync_motion_from_draft(state);
-                push_toast(
-                    state,
-                    "сброшено к значениям Vader 4 Pro в черновике — примените изменения".into(),
-                );
-                return Task::none();
-            }
-            if let Some(mut settings) = state.motion.clone() {
-                settings.gyro.invert_x = true;
-                settings.gyro.invert_y = true;
-                settings.gyro.sensitivity_x = 6.0;
-                settings.gyro.sensitivity_y = 6.0;
-                return save_task(
-                    &state.backend,
-                    settings,
-                    "сброшено к значениям Vader 4 Pro".into(),
-                );
-            }
-            Task::none()
-        }
         MotionMessage::NumberEditStarted(target) => start_number_edit(state, target),
         MotionMessage::NumberTextChanged(text) => {
             change_number_text(state, text);
@@ -139,7 +109,7 @@ pub(crate) fn apply_motion_to_settings(m: &mut MotionSettings, msg: MotionMessag
                 m.mouse_to_stick.decay_ms = v.min(10_000);
             }
         }
-        MotionMessage::ResetVader4Pro | MotionMessage::SliderReleased => {}
+        MotionMessage::SliderReleased => {}
         // Manual number entry is handled in update_motion before these
         // helpers; it never reaches here.
         MotionMessage::NumberEditStarted(_)
@@ -193,7 +163,7 @@ pub(crate) fn apply_motion_message(
                 m.mouse_to_stick.decay_ms = v.min(10_000);
             }
         }
-        MotionMessage::ResetVader4Pro | MotionMessage::SliderReleased => {}
+        MotionMessage::SliderReleased => {}
         // Manual number entry is handled in update_motion before these
         // helpers; it never reaches here.
         MotionMessage::NumberEditStarted(_)

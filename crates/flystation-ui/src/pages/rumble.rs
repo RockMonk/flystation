@@ -7,6 +7,7 @@
 
 use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::theme;
+use crate::widgets::help_tip::help_tip;
 use crate::widgets::number_field::number_field;
 use iced::widget::{button, column, row, slider, text};
 use iced::{Element, Length};
@@ -95,15 +96,10 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
         has_trigger_rumble,
         number_edit,
     } = state;
-    let mut col = column![text("Виброотклик").size(15)].spacing(10);
-    col = col.push(
-        text("Общий уровень сохраняется в профиль и масштабирует всю игровую вибрацию после «Применить». Сила моторов и длительность — только для проверки: тест сразу учитывает положение ползунка уровня.")
-            .size(12)
-            .style(theme::muted_style),
-    );
+    let mut col = column![].spacing(10);
     col = col.push(
         row![
-            text(format!("Общий уровень вибрации: {level:.0} %"))
+            text(crate::tr_format!("Общий уровень вибрации: {level:.0} %", "Overall rumble level: {level:.0} %"))
                 .size(13)
                 .width(Length::Fixed(200.0)),
             slider(0.0..=100.0, level, RumbleMessage::LevelChanged)
@@ -114,19 +110,20 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
                 format!("{level:.0}"),
                 number_edit
             ),
+            help_tip(crate::i18n::tr("Общий уровень сохраняется в профиль и масштабирует всю игровую вибрацию после «Применить». Сила моторов и длительность — только для проверки: тест сразу учитывает положение ползунка уровня.", "The overall level is saved in the profile and scales all in-game rumble after “Apply”. Motor strength and duration are only for testing: the test immediately takes the level slider position into account.")),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),
     );
     col = col.push(motor_row(
-        "Левый мотор (сильный)",
+        crate::i18n::tr("Левый мотор (сильный)", "Left motor (strong)"),
         left,
         NumberTarget::RumbleLeft,
         number_edit,
         RumbleMessage::LeftChanged,
     ));
     col = col.push(motor_row(
-        "Правый мотор (слабый)",
+        crate::i18n::tr("Правый мотор (слабый)", "Right motor (weak)"),
         right,
         NumberTarget::RumbleRight,
         number_edit,
@@ -135,14 +132,20 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
     // XInput has no separate trigger motors: LT goes to the left motor,
     // RT to the right; we label this directly on the sliders (P1).
     let lt_label: &str = if xinput || switch_pro {
-        "Левый триггер LT → левый мотор"
+        crate::i18n::tr(
+            "Левый триггер LT → левый мотор",
+            "Left trigger LT → left motor",
+        )
     } else {
-        "Левый триггер LT"
+        crate::i18n::tr("Левый триггер LT", "Left trigger LT")
     };
     let rt_label: &str = if xinput || switch_pro {
-        "Правый триггер RT → правый мотор"
+        crate::i18n::tr(
+            "Правый триггер RT → правый мотор",
+            "Right trigger RT → right motor",
+        )
     } else {
-        "Правый триггер RT"
+        crate::i18n::tr("Правый триггер RT", "Right trigger RT")
     };
     // XInput/Switch Pro have no separate trigger motors, but during testing
     // LT/RT are added to the main motors — keep the sliders.
@@ -166,30 +169,33 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
         ));
     } else {
         col = col.push(
-            text("У этой модели нет отдельных моторов вибрации триггеров: проверка LT/RT недоступна, доступна только вибрация ручек геймпада.")
+            text(crate::i18n::tr("У этой модели нет отдельных моторов вибрации триггеров: проверка LT/RT недоступна, доступна только вибрация ручек геймпада.", "This model has no separate trigger rumble motors: LT/RT testing is unavailable; only grip rumble is available."))
                 .size(12)
                 .style(theme::muted_style),
         );
     }
     if xinput {
         col = col.push(
-            text("У XInput-геймпадов отдельных моторов триггеров нет: LT добавляется к левому мотору, RT — к правому, поэтому проверка триггеров ощущается в ручках геймпада.")
+            text(crate::i18n::tr("У XInput-геймпадов отдельных моторов триггеров нет: LT добавляется к левому мотору, RT — к правому, поэтому проверка триггеров ощущается в ручках геймпада.", "XInput gamepads have no separate trigger motors: LT is added to the left motor and RT to the right, so trigger testing is felt in the grips."))
                 .size(12)
                 .style(theme::muted_style),
         );
     }
     if switch_pro {
         col = col.push(
-            text("У Switch Pro Controller HD-вибрация идёт на два актуатора в ручках: LT добавляется к левому, RT — к правому, отдельных моторов триггеров нет.")
+            text(crate::i18n::tr("У Switch Pro Controller HD-вибрация идёт на два актуатора в ручках: LT добавляется к левому, RT — к правому, отдельных моторов триггеров нет.", "On Switch Pro Controller, HD rumble goes to two actuators in the grips: LT is added to the left and RT to the right; there are no separate trigger motors."))
                 .size(12)
                 .style(theme::muted_style),
         );
     }
     col = col.push(
         row![
-            text(format!("Длительность: {duration_ms:.0} мс"))
-                .size(13)
-                .width(Length::Fixed(200.0)),
+            text(crate::tr_format!(
+                "Длительность: {duration_ms:.0} мс",
+                "Duration: {duration_ms:.0} ms"
+            ))
+            .size(13)
+            .width(Length::Fixed(200.0)),
             slider(100.0..=5000.0, duration_ms, RumbleMessage::DurationChanged)
                 .style(theme::slider_style)
                 .step(50.0_f32),
@@ -204,11 +210,11 @@ pub fn view<'a>(state: RumbleViewState<'a>) -> Element<'a, RumbleMessage> {
     );
     col = col.push(
         row![
-            button(text("Проверить вибрацию").size(13))
+            button(text(crate::i18n::tr("Проверить вибрацию", "Test rumble")).size(13))
                 .style(theme::primary_style)
                 .padding([6, 14])
                 .on_press(RumbleMessage::Test),
-            button(text("Стоп").size(13))
+            button(text(crate::i18n::tr("Стоп", "Stop")).size(13))
                 .style(theme::secondary_style)
                 .padding([6, 14])
                 .on_press(RumbleMessage::Stop),

@@ -33,7 +33,12 @@ fn systemctl(args: &[&str]) -> Result<(), String> {
         .arg("--user")
         .args(args)
         .output()
-        .map_err(|e| format!("не удалось запустить systemctl: {e}"))?;
+        .map_err(|e| {
+            crate::tr_format!(
+                "не удалось запустить systemctl: {e}",
+                "could not run systemctl: {e}"
+            )
+        })?;
     if out.status.success() {
         Ok(())
     } else {
@@ -51,7 +56,7 @@ where
 {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|e| format!("задача прервана: {e}"))?
+        .map_err(|e| crate::tr_format!("задача прервана: {e}", "task interrupted: {e}"))?
 }
 
 async fn status_pid() -> Option<u32> {
@@ -73,7 +78,11 @@ async fn wait_ipc_up() -> Result<(), String> {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    Err("сервис запущен, но IPC не ответил за 6 с".into())
+    Err(crate::i18n::tr(
+        "сервис запущен, но IPC не ответил за 6 с",
+        "the service started, but IPC did not respond within 6 s",
+    )
+    .into())
 }
 
 /// Stop a running service: service-managed — via systemctl,
@@ -89,7 +98,12 @@ async fn stop_running() -> Result<(), String> {
                 .arg("-TERM")
                 .arg(pid.to_string())
                 .output()
-                .map_err(|e| format!("не удалось остановить pid {pid}: {e}"))?;
+                .map_err(|e| {
+                    crate::tr_format!(
+                        "не удалось остановить pid {pid}: {e}",
+                        "could not stop pid {pid}: {e}"
+                    )
+                })?;
             if out.status.success() {
                 Ok(())
             } else {
@@ -107,7 +121,11 @@ async fn stop_running() -> Result<(), String> {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    Err("сервис не остановился за 3 с".into())
+    Err(crate::i18n::tr(
+        "сервис не остановился за 3 с",
+        "the service did not stop within 3 s",
+    )
+    .into())
 }
 
 /// Find the daemon binary for ExecStart: sibling of the current exe, then PATH.
@@ -134,16 +152,24 @@ fn resolve_daemon_binary() -> Option<PathBuf> {
 /// ExecStart into arguments. Relative paths, control characters
 /// (newline — injection of a second unit directive) and non-UTF8 are rejected.
 pub fn systemd_quote_path(binary: &Path) -> Result<String, String> {
-    let s = binary
-        .to_str()
-        .ok_or_else(|| format!("путь демона не является UTF-8: {}", binary.display()))?;
+    let s = binary.to_str().ok_or_else(|| {
+        crate::tr_format!(
+            "путь демона не является UTF-8: {}",
+            "daemon path is not UTF-8: {}",
+            binary.display()
+        )
+    })?;
     if !binary.is_absolute() {
-        return Err(format!(
-            "путь демона для ExecStart должен быть абсолютным: {s}"
+        return Err(crate::tr_format!(
+            "путь демона для ExecStart должен быть абсолютным: {s}",
+            "daemon path for ExecStart must be absolute: {s}"
         ));
     }
     if s.chars().any(|c| c.is_control()) {
-        return Err(format!("путь демона содержит недопустимые символы: {s:?}"));
+        return Err(crate::tr_format!(
+            "путь демона содержит недопустимые символы: {s:?}",
+            "daemon path contains invalid characters: {s:?}"
+        ));
     }
     let escaped = s
         .replace('\\', "\\\\")
@@ -173,8 +199,13 @@ pub fn unit_content() -> Result<String, String> {
 fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
     use std::io::Write;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)
-        .map_err(|e| format!("не удалось создать {}: {e}", parent.display()))?;
+    std::fs::create_dir_all(parent).map_err(|e| {
+        crate::tr_format!(
+            "не удалось создать {}: {e}",
+            "could not create {}: {e}",
+            parent.display()
+        )
+    })?;
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -185,18 +216,45 @@ fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
             .write(true)
             .create_new(true)
             .open(&tmp)
-            .map_err(|e| format!("не удалось создать временный unit {}: {e}", tmp.display()))?;
-        f.write_all(content.as_bytes())
-            .map_err(|e| format!("не удалось записать {}: {e}", tmp.display()))?;
-        f.sync_all()
-            .map_err(|e| format!("не удалось сбросить {}: {e}", tmp.display()))?;
+            .map_err(|e| {
+                crate::tr_format!(
+                    "не удалось создать временный unit {}: {e}",
+                    "could not create temporary unit {}: {e}",
+                    tmp.display()
+                )
+            })?;
+        f.write_all(content.as_bytes()).map_err(|e| {
+            crate::tr_format!(
+                "не удалось записать {}: {e}",
+                "could not write {}: {e}",
+                tmp.display()
+            )
+        })?;
+        f.sync_all().map_err(|e| {
+            crate::tr_format!(
+                "не удалось сбросить {}: {e}",
+                "could not flush {}: {e}",
+                tmp.display()
+            )
+        })?;
         drop(f);
-        std::fs::rename(&tmp, path)
-            .map_err(|e| format!("не удалось установить {}: {e}", path.display()))?;
+        std::fs::rename(&tmp, path).map_err(|e| {
+            crate::tr_format!(
+                "не удалось установить {}: {e}",
+                "could not install {}: {e}",
+                path.display()
+            )
+        })?;
         // fsync of the directory — so the rename survives a power loss.
         std::fs::File::open(parent)
             .and_then(|d| d.sync_all())
-            .map_err(|e| format!("не удалось сбросить каталог {}: {e}", parent.display()))?;
+            .map_err(|e| {
+                crate::tr_format!(
+                    "не удалось сбросить каталог {}: {e}",
+                    "could not flush directory {}: {e}",
+                    parent.display()
+                )
+            })?;
         Ok(())
     })();
     if write_result.is_err() {
@@ -222,7 +280,11 @@ pub async fn install() -> Result<String, String> {
     stop_running().await?;
     blocking(|| systemctl(&["enable", "--now", "flystationd"])).await?;
     wait_ipc_up().await?;
-    Ok("сервис установлен и запущен (автозапуск при входе в систему)".into())
+    Ok(crate::i18n::tr(
+        "сервис установлен и запущен (автозапуск при входе в систему)",
+        "service installed and started (autostart at login)",
+    )
+    .into())
 }
 
 /// Stop the service, remove it from autostart and delete the unit file.
@@ -231,14 +293,18 @@ pub async fn remove() -> Result<String, String> {
     blocking(|| {
         if is_installed() {
             let _ = systemctl(&["disable", "flystationd"]);
-            std::fs::remove_file(unit_path())
-                .map_err(|e| format!("не удалось удалить unit-файл: {e}"))?;
+            std::fs::remove_file(unit_path()).map_err(|e| {
+                crate::tr_format!(
+                    "не удалось удалить unit-файл: {e}",
+                    "could not delete the unit file: {e}"
+                )
+            })?;
             systemctl(&["daemon-reload"])?;
         }
         Ok(())
     })
     .await?;
-    Ok("сервис удалён и остановлен".into())
+    Ok(crate::i18n::tr("сервис удалён и остановлен", "service removed and stopped").into())
 }
 
 /// Start the service: via systemd if the unit is installed, otherwise
@@ -250,12 +316,12 @@ pub async fn start() -> Result<String, String> {
     } else {
         crate::daemon_launch::ensure_daemon().await?;
     }
-    Ok("сервис запущен".into())
+    Ok(crate::i18n::tr("сервис запущен", "service started").into())
 }
 
 pub async fn stop() -> Result<String, String> {
     stop_running().await?;
-    Ok("сервис остановлен".into())
+    Ok(crate::i18n::tr("сервис остановлен", "service stopped").into())
 }
 
 #[cfg(test)]

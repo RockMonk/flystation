@@ -20,7 +20,7 @@ mod daemon_launch {
     //! Stub for unported OSes (audit 2026-12-10, stage 6): Linux and Windows
     //! have real detached daemon launch; other OSes are not ported yet.
     pub async fn ensure_daemon() -> Result<bool, String> {
-        Err("автономно на этой ОС не поддерживается: демон портирован на Linux и Windows".into())
+        Err(crate::i18n::tr("автономно на этой ОС не поддерживается: демон портирован на Linux и Windows", "standalone mode is not supported on this OS: the daemon is ported to Linux and Windows").into())
     }
 }
 mod draft;
@@ -32,6 +32,7 @@ mod number_edit;
 mod pages;
 #[cfg(target_os = "linux")]
 mod service;
+mod single_instance;
 #[cfg(not(target_os = "linux"))]
 mod service {
     //! Non-Linux daemon control (audit 2026-12-18, P2-7): there is no
@@ -42,24 +43,25 @@ mod service {
     //! Install/remove stay Linux-only; Windows autostart is the installer
     //! Run key.
 
-    const INSTALL_MSG: &str =
-        "установка сервиса доступна только на Linux (systemd); на Windows автозапуск задаёт инсталлятор";
+    fn install_msg() -> String {
+        crate::i18n::tr("установка сервиса доступна только на Linux (systemd); на Windows автозапуск задаёт инсталлятор", "service installation is available only on Linux (systemd); on Windows, autostart is set by the installer").into()
+    }
 
     pub fn is_installed() -> bool {
         false
     }
 
     pub async fn install() -> Result<String, String> {
-        Err(INSTALL_MSG.into())
+        Err(install_msg())
     }
 
     pub async fn remove() -> Result<String, String> {
-        Err(INSTALL_MSG.into())
+        Err(install_msg())
     }
 
     pub async fn start() -> Result<String, String> {
         crate::daemon_launch::ensure_daemon().await?;
-        Ok("демон запущен".into())
+        Ok(crate::i18n::tr("демон запущен", "daemon started").into())
     }
 
     pub async fn stop() -> Result<String, String> {
@@ -69,23 +71,32 @@ mod service {
             flystation_ipc::request(&flystation_ipc::Request::Shutdown, Duration::from_secs(2))
         })
         .await
-        .map_err(|e| format!("задача прервана: {e}"))?
-        .map_err(|e| format!("не удалось отправить Shutdown: {e}"))?;
+        .map_err(|e| crate::tr_format!("задача прервана: {e}", "task interrupted: {e}"))?
+        .map_err(|e| {
+            crate::tr_format!(
+                "не удалось отправить Shutdown: {e}",
+                "could not send Shutdown: {e}"
+            )
+        })?;
         if !resp.ok {
-            return Err(resp
-                .error
-                .unwrap_or_else(|| "демон отклонил Shutdown".into()));
+            return Err(resp.error.unwrap_or_else(|| {
+                crate::i18n::tr("демон отклонил Shutdown", "the daemon rejected Shutdown").into()
+            }));
         }
         for _ in 0..25 {
             let alive = tokio::task::spawn_blocking(flystation_ipc::daemon_available)
                 .await
                 .unwrap_or(false);
             if !alive {
-                return Ok("демон остановлен".into());
+                return Ok(crate::i18n::tr("демон остановлен", "daemon stopped").into());
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        Err("демон подтвердил Shutdown, но не остановился за 5 с".into())
+        Err(crate::i18n::tr(
+            "демон подтвердил Shutdown, но не остановился за 5 с",
+            "the daemon confirmed Shutdown but did not stop within 5 s",
+        )
+        .into())
     }
 }
 mod theme;
@@ -103,6 +114,23 @@ fn main() -> iced::Result {
         println!("flystation-ui smoke OK (state + view constructed)");
         return Ok(());
     }
+    // Single instance: a second launch from the application menu signals the
+    // running window to show/focus and exits immediately. Mock mode stays
+    // independent for headless dev runs.
+    let _single_instance = if std::env::var_os("FLYSTATION_UI_MOCK").is_some() {
+        None
+    } else {
+        match single_instance::claim() {
+            Ok(single_instance::Claim::Primary(primary)) => Some(primary),
+            Ok(single_instance::Claim::Secondary) => return Ok(()),
+            Err(e) => {
+                // Graceful fallback: an unexpected lock/socket failure must
+                // not make the application impossible to start.
+                eprintln!("flystation-ui: single-instance guard disabled: {e}");
+                None
+            }
+        }
+    };
     // Render on the same GPU as the compositor. iced_wgpu without antialiasing
     // requests LowPower: on dual-GPU (RX 6800 + integrated 610M, monitor
     // on the discrete card) this picks the integrated GPU — every frame is copied between
@@ -120,7 +148,11 @@ fn main() -> iced::Result {
     // the boot state knows whether close-to-tray is active. Mock/smoke stays
     // headless (init is gated inside). Failure = graceful fallback: the app
     // works exactly as before, the close button exits.
-    let tray_active = tray::init();
+    // Settings load before the tray and window: the saved language applies
+    // to the tray menu and the very first frame.
+    let app_settings = app::load_app_settings();
+    i18n::set_current(app_settings.lang);
+    let tray_active = tray::init(app_settings.lang);
     // Daemon mode (owner fix 2026-12-22): the app must survive closing the
     // last window — close-to-tray really closes the window and «Показать
     // FlyStation» opens a fresh one. Mode::Hidden is not an option: winit's
@@ -135,7 +167,7 @@ fn main() -> iced::Result {
         .font(include_bytes!("../assets/fonts/Inter.ttf").as_slice())
         .font(include_bytes!("../assets/fonts/JetBrainsMono.ttf").as_slice())
         .run_with(move || {
-            let mut state = app::FlyStation::default();
+            let mut state = app::with_loaded_app_settings(app::FlyStation::default(), app_settings);
             state.tray_active = tray_active;
             let (_id, open) = iced::window::open(app::main_window_settings());
             (state, open.discard())

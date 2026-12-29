@@ -8,6 +8,7 @@ use crate::pages::layout::{
     button_names_for_kind, mouse_choices, options_with_current, short_button_name,
 };
 use crate::theme;
+use crate::widgets::help_tip::help_tip;
 use flystation_ipc::RadialLive;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{self, Event, Frame, Geometry, Path, Text};
@@ -31,10 +32,10 @@ pub enum SectorTargetKind {
 impl SectorTargetKind {
     fn label(self) -> &'static str {
         match self {
-            Self::Key => "Клавиша",
-            Self::Button => "Кнопка пада",
-            Self::Mouse => "Мышь",
-            Self::Combo => "Макрос",
+            Self::Key => crate::i18n::tr("Клавиша", "Key"),
+            Self::Button => crate::i18n::tr("Кнопка пада", "Pad button"),
+            Self::Mouse => crate::i18n::tr("Мышь", "Mouse"),
+            Self::Combo => crate::i18n::tr("Макрос", "Macro"),
         }
     }
 }
@@ -101,7 +102,7 @@ pub fn default_sector_target(kind: SectorTargetKind, profile: &Profile) -> Strin
 /// Default sector for the "Add sector" button.
 pub fn default_sector(n: usize) -> RadialSector {
     RadialSector {
-        label: format!("Сектор {n}"),
+        label: crate::tr_format!("Сектор {n}", "Sector {n}"),
         target: "key:KEY_A".into(),
     }
 }
@@ -110,16 +111,21 @@ pub fn default_sector(n: usize) -> RadialSector {
 /// (like sector_from_stick in the engine).
 pub fn sector_position_label(idx: usize, count: usize) -> String {
     let names8 = [
-        "вверх",
-        "вверх-вправо",
-        "вправо",
-        "вниз-вправо",
-        "вниз",
-        "вниз-влево",
-        "влево",
-        "вверх-влево",
+        crate::i18n::tr("вверх", "up"),
+        crate::i18n::tr("вверх-вправо", "up-right"),
+        crate::i18n::tr("вправо", "right"),
+        crate::i18n::tr("вниз-вправо", "down-right"),
+        crate::i18n::tr("вниз", "down"),
+        crate::i18n::tr("вниз-влево", "down-left"),
+        crate::i18n::tr("влево", "left"),
+        crate::i18n::tr("вверх-влево", "up-left"),
     ];
-    let names4 = ["вверх", "вправо", "вниз", "влево"];
+    let names4 = [
+        crate::i18n::tr("вверх", "up"),
+        crate::i18n::tr("вправо", "right"),
+        crate::i18n::tr("вниз", "down"),
+        crate::i18n::tr("влево", "left"),
+    ];
     match count {
         8 => names8[idx % 8].to_string(),
         4 => names4[idx % 4].to_string(),
@@ -350,7 +356,7 @@ fn menu_editor<'a>(
 ) -> Element<'a, RadialMessage> {
     let mut col = column![
         row![
-            text("Имя:"),
+            text(crate::i18n::tr("Имя:", "Name:")),
             text_input("radial-name", &menu.name)
                 .style(theme::text_input_style)
                 .on_input(move |s| RadialMessage::NameChanged(idx, s)),
@@ -366,7 +372,7 @@ fn menu_editor<'a>(
         let kind = sector_target_kind(&sector.target);
         let r = row![
             text(format!("{}. {}", j + 1, sector_position_label(j, count))).size(12),
-            text_input("подпись", &sector.label)
+            text_input(crate::i18n::tr("подпись", "label"), &sector.label)
                 .style(theme::text_input_style)
                 .on_input(move |s| RadialMessage::SectorLabelChanged(idx, j, s))
                 .width(Length::Fixed(120.0)),
@@ -381,9 +387,10 @@ fn menu_editor<'a>(
                 move |k| RadialMessage::SectorTargetKindChanged(idx, j, k),
             ),
             sector_value_picker(idx, j, sector, profile, device_kind),
-            button("Вверх").on_press(RadialMessage::MoveSectorUp(idx, j)),
-            button("Вниз").on_press(RadialMessage::MoveSectorDown(idx, j)),
-            button("Удалить").on_press(RadialMessage::DeleteSector(idx, j)),
+            button(crate::i18n::tr("Вверх", "Up")).on_press(RadialMessage::MoveSectorUp(idx, j)),
+            button(crate::i18n::tr("Вниз", "Down")).on_press(RadialMessage::MoveSectorDown(idx, j)),
+            button(crate::i18n::tr("Удалить", "Delete"))
+                .on_press(RadialMessage::DeleteSector(idx, j)),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center);
@@ -391,23 +398,29 @@ fn menu_editor<'a>(
     }
     if count < MAX_RADIAL_SECTORS {
         col = col.push(
-            button(text("Добавить сектор").size(13))
+            button(text(crate::i18n::tr("Добавить сектор", "Add sector")).size(13))
                 .style(theme::secondary_style)
                 .padding([5, 12])
                 .on_press(RadialMessage::AddSector(idx)),
         );
     } else {
         col = col.push(
-            text(format!("Секторов максимум: {MAX_RADIAL_SECTORS}"))
-                .size(12)
-                .style(theme::muted_style),
+            text(crate::tr_format!(
+                "Секторов максимум: {MAX_RADIAL_SECTORS}",
+                "Maximum sectors: {MAX_RADIAL_SECTORS}"
+            ))
+            .size(12)
+            .style(theme::muted_style),
         );
     }
     if count <= MIN_RADIAL_SECTORS {
         col = col.push(
-            text(format!("Секторов минимум: {MIN_RADIAL_SECTORS}"))
-                .size(12)
-                .style(theme::muted_style),
+            text(crate::tr_format!(
+                "Секторов минимум: {MIN_RADIAL_SECTORS}",
+                "Minimum sectors: {MIN_RADIAL_SECTORS}"
+            ))
+            .size(12)
+            .style(theme::muted_style),
         );
     }
     col.into()
@@ -419,32 +432,30 @@ pub fn view<'a>(
     device_kind: &str,
 ) -> Element<'a, RadialMessage> {
     let mut col = column![
-        text("Radial-меню").size(16),
-        text(
-            "Меню открывается, пока зажата кнопка с действием «Radial»: \
-             сектор выбирается правым стиком, при отпускании кнопки \
-             действие сектора срабатывает импульсом. Создайте меню здесь, \
-             затем на схеме выберите кнопку → действие «Radial» → \
-             «Применить». Сектор 1 — вверх, далее по часовой стрелке."
-        )
-        .size(12)
-        .style(theme::muted_style),
-        button(text("Добавить меню").size(13))
-            .style(theme::secondary_style)
-            .padding([5, 12])
-            .on_press(RadialMessage::AddMenu),
+        row![
+            button(text(crate::i18n::tr("Добавить меню", "Add menu")).size(13))
+                .style(theme::secondary_style)
+                .padding([5, 12])
+                .on_press(RadialMessage::AddMenu),
+            help_tip(crate::i18n::tr("Меню открывается, пока зажата кнопка с действием «Radial»: сектор выбирается правым стиком, при отпускании кнопки действие сектора срабатывает импульсом. Создайте меню здесь, затем на схеме выберите кнопку → действие «Radial» → «Применить». Сектор 1 — вверх, далее по часовой стрелке.", "The menu opens while a button with the “Radial” action is held: choose a sector with the right stick, and releasing the button fires the sector action as a pulse. Create a menu here, then select a button on the diagram → “Radial” action → “Apply”. Sector 1 is up, then clockwise.")),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
     ]
     .spacing(8);
     if profile.radial_menus.is_empty() {
         col = col.push(
-            text("В профиле пока нет radial-меню")
-                .size(13)
-                .style(theme::muted_style),
+            text(crate::i18n::tr(
+                "В профиле пока нет radial-меню",
+                "No radial menus in the profile yet",
+            ))
+            .size(13)
+            .style(theme::muted_style),
         );
     }
     for (i, menu) in profile.radial_menus.iter().enumerate() {
         let title = if menu.name.trim().is_empty() {
-            format!("меню {}", i + 1)
+            crate::tr_format!("меню {}", "menu {}", i + 1)
         } else {
             menu.name.clone()
         };
@@ -454,13 +465,17 @@ pub fn view<'a>(
                     .style(theme::chip_style(selected == Some(i)))
                     .padding([4, 12])
                     .on_press(RadialMessage::Select(i)),
-                button(text("Удалить").size(12))
+                button(text(crate::i18n::tr("Удалить", "Delete")).size(12))
                     .style(theme::danger_style_button)
                     .padding([4, 10])
                     .on_press(RadialMessage::Delete(i)),
-                text(format!("секторов: {}", menu.sectors.len()))
-                    .size(12)
-                    .style(theme::muted_style),
+                text(crate::tr_format!(
+                    "секторов: {}",
+                    "sectors: {}",
+                    menu.sectors.len()
+                ))
+                .size(12)
+                .style(theme::muted_style),
             ]
             .spacing(8)
             .align_y(iced::Alignment::Center)
@@ -469,8 +484,8 @@ pub fn view<'a>(
         if selected == Some(i) {
             col = col.push(menu_editor(i, menu, profile, device_kind));
             let status = match menu.validate(&profile.combos) {
-                Ok(()) => "меню валидно".to_string(),
-                Err(e) => format!("ошибка меню: {e}"),
+                Ok(()) => crate::i18n::tr("меню валидно", "menu is valid").to_string(),
+                Err(e) => crate::tr_format!("ошибка меню: {e}", "menu error: {e}"),
             };
             col = col.push(text(status));
         }

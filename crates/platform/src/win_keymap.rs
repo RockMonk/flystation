@@ -91,8 +91,25 @@ pub fn evdev_to_vk(code: &str) -> Option<(u16, bool)> {
         "KEY_PAGEDOWN" => (0x22, true),
         "KEY_INSERT" => (0x2D, true),
         "KEY_DELETE" => (0x2E, true),
-        "KEY_LEFTMETA" => (0x5B, true),  // VK_LWIN
-        "KEY_RIGHTMETA" => (0x5C, true), // VK_RWIN
+        "KEY_LEFTMETA" => (0x5B, true),    // VK_LWIN
+        "KEY_RIGHTMETA" => (0x5C, true),   // VK_RWIN
+        "KEY_KP0" => (0x60, false),        // VK_NUMPAD0
+        "KEY_KP1" => (0x61, false),        // VK_NUMPAD1
+        "KEY_KP2" => (0x62, false),        // VK_NUMPAD2
+        "KEY_KP3" => (0x63, false),        // VK_NUMPAD3
+        "KEY_KP4" => (0x64, false),        // VK_NUMPAD4
+        "KEY_KP5" => (0x65, false),        // VK_NUMPAD5
+        "KEY_KP6" => (0x66, false),        // VK_NUMPAD6
+        "KEY_KP7" => (0x67, false),        // VK_NUMPAD7
+        "KEY_KP8" => (0x68, false),        // VK_NUMPAD8
+        "KEY_KP9" => (0x69, false),        // VK_NUMPAD9
+        "KEY_KPDOT" => (0x6E, false),      // VK_DECIMAL
+        "KEY_KPPLUS" => (0x6B, false),     // VK_ADD
+        "KEY_KPMINUS" => (0x6D, false),    // VK_SUBTRACT
+        "KEY_KPASTERISK" => (0x6A, false), // VK_MULTIPLY
+        "KEY_KPSLASH" => (0x6F, false),    // VK_DIVIDE
+        "KEY_KPENTER" => (0x0D, true),     // VK_RETURN, extended — numpad Enter
+        "KEY_NUMLOCK" => (0x90, false),    // VK_NUMLOCK
         _ => return None,
     };
     Some((vk, ext))

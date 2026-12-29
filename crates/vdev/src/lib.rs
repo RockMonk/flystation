@@ -106,6 +106,23 @@ pub const KEY_NAMES: &[&str] = &[
     "KEY_DELETE",
     "KEY_LEFTMETA",
     "KEY_RIGHTMETA",
+    "KEY_KP0",
+    "KEY_KP1",
+    "KEY_KP2",
+    "KEY_KP3",
+    "KEY_KP4",
+    "KEY_KP5",
+    "KEY_KP6",
+    "KEY_KP7",
+    "KEY_KP8",
+    "KEY_KP9",
+    "KEY_KPDOT",
+    "KEY_KPPLUS",
+    "KEY_KPMINUS",
+    "KEY_KPASTERISK",
+    "KEY_KPSLASH",
+    "KEY_KPENTER",
+    "KEY_NUMLOCK",
 ];
 
 /// Canonical list of mouse buttons supported by the virtual mouse.

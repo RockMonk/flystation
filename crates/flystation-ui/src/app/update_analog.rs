@@ -243,14 +243,22 @@ pub(crate) fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<
             if kind == analog::ZoneMappingKind::Combo && !has_combos {
                 push_toast(
                     state,
-                    "в профиле нет макросов — сначала создайте макрос в панели «Макросы»".into(),
+                    crate::i18n::tr(
+                        "в профиле нет макросов — сначала создайте макрос в панели «Макросы»",
+                        "the profile has no macros — create a macro in the “Macros” panel first",
+                    )
+                    .into(),
                 );
                 return Task::none();
             }
             if kind == analog::ZoneMappingKind::Radial && !has_menus {
                 push_toast(
                     state,
-                    "в профиле нет radial-меню — сначала создайте его в панели Radial".into(),
+                    crate::i18n::tr(
+                        "в профиле нет radial-меню — сначала создайте его в панели Radial",
+                        "the profile has no radial menu — create one in the Radial panel first",
+                    )
+                    .into(),
                 );
                 return Task::none();
             }
@@ -265,7 +273,7 @@ pub(crate) fn update_analog(state: &mut FlyStation, msg: AnalogMessage) -> Task<
             if kind == analog::ZoneMappingKind::Rumble && !has_patterns {
                 push_toast(
                     state,
-                    "нет вибро-паттернов — сначала создайте паттерн в разделе «Паттерны вибрации»"
+                    crate::i18n::tr("нет вибро-паттернов — сначала создайте паттерн в разделе «Паттерны вибрации»", "no rumble patterns — create a pattern in “Rumble patterns” first")
                         .into(),
                 );
                 return Task::none();

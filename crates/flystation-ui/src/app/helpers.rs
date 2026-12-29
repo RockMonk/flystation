@@ -15,6 +15,13 @@ pub(crate) fn sync_motion_from_draft(state: &mut FlyStation) {
     }
 }
 
+pub(crate) const TOAST_ENTER_MS: u64 = 240;
+pub(crate) const TOAST_LEAVE_MS: u64 = 200;
+/// When several notifications are queued, each non-action one stays briefly
+/// so the queue cycles quickly instead of holding the status bar for seconds.
+pub(crate) const TOAST_QUEUE_DWELL_MS: u64 = 750;
+const TOAST_MAX_QUEUE: usize = 5;
+
 pub(crate) fn push_toast(state: &mut FlyStation, toast: String) {
     push_toast_kind(state, ToastKind::Info, toast, TOAST_TTL_DEFAULT_MS, None);
 }
@@ -26,15 +33,170 @@ pub(crate) fn push_toast_kind(
     ttl_ms: u64,
     action: Option<ToastAction>,
 ) {
+    let now = macro_recorder::now_wall_ms();
+    let was_empty = state.toasts.is_empty();
     state.toasts.push(Toast {
         text: toast,
-        born_ms: macro_recorder::now_wall_ms(),
         kind,
         ttl_ms,
         action,
     });
-    if state.toasts.len() > 5 {
-        state.toasts.remove(0);
+    if state.toasts.len() > TOAST_MAX_QUEUE {
+        // Keep the toast currently on screen (index 0) and the newest ones.
+        state.toasts.remove(1);
+    }
+    if was_empty {
+        start_toast_enter(state, now);
+    } else {
+        // A toast with an Undo/Unmute action must stay clickable for its TTL;
+        // incoming notifications wait in the queue behind it.
+        let active_has_action = state.toasts[0].action.is_some();
+        match state.toast_anim.phase {
+            ToastPhase::Idle => start_toast_enter(state, now),
+            // A new notification replaces the visible one: the current toast
+            // slides out upward, then the queue continues from below.
+            ToastPhase::Entering | ToastPhase::Holding if !active_has_action => {
+                begin_toast_leave(state, now)
+            }
+            ToastPhase::Entering | ToastPhase::Holding | ToastPhase::Leaving => {}
+        }
+    }
+}
+
+fn start_toast_enter(state: &mut FlyStation, now: u64) {
+    state.toast_anim = ToastAnim {
+        phase: ToastPhase::Entering,
+        since_ms: now,
+        from_y: 1.0,
+    };
+}
+
+fn begin_toast_leave(state: &mut FlyStation, now: u64) {
+    let from_y = toast_offset_at(&state.toast_anim, now);
+    state.toast_anim = ToastAnim {
+        phase: ToastPhase::Leaving,
+        since_ms: now,
+        from_y,
+    };
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn ease_in_cubic(t: f32) -> f32 {
+    t.powi(3)
+}
+
+/// Vertical offset fraction of the active notification: 1 = fully below the
+/// status bar, 0 = in place, -1 = fully above it.
+fn toast_offset_at(anim: &ToastAnim, now: u64) -> f32 {
+    match anim.phase {
+        ToastPhase::Idle => 1.0,
+        ToastPhase::Holding => 0.0,
+        ToastPhase::Entering => {
+            let t =
+                (now.saturating_sub(anim.since_ms) as f32 / TOAST_ENTER_MS as f32).clamp(0.0, 1.0);
+            1.0 - ease_out_cubic(t)
+        }
+        ToastPhase::Leaving => {
+            let t =
+                (now.saturating_sub(anim.since_ms) as f32 / TOAST_LEAVE_MS as f32).clamp(0.0, 1.0);
+            anim.from_y + (-1.0 - anim.from_y) * ease_in_cubic(t)
+        }
+    }
+}
+
+pub(crate) fn toast_offset_y(state: &FlyStation) -> f32 {
+    toast_offset_at(&state.toast_anim, macro_recorder::now_wall_ms())
+}
+
+pub(crate) fn toast_is_animating(state: &FlyStation) -> bool {
+    matches!(
+        state.toast_anim.phase,
+        ToastPhase::Entering | ToastPhase::Leaving
+    )
+}
+
+fn toast_hold_ms(state: &FlyStation) -> u64 {
+    let Some(toast) = state.toasts.first() else {
+        return 0;
+    };
+    if toast.action.is_some() {
+        // Undo/unmute must stay clickable even when more messages are queued.
+        toast.ttl_ms
+    } else if state.toasts.len() > 1 {
+        TOAST_QUEUE_DWELL_MS
+    } else {
+        toast.ttl_ms
+    }
+}
+
+/// Advance the notification state machine. Driven by the ToastTick
+/// subscription while a toast exists.
+pub(crate) fn toast_tick(state: &mut FlyStation) {
+    let now = macro_recorder::now_wall_ms();
+    if state.toasts.is_empty() {
+        if state.toast_anim.phase != ToastPhase::Idle {
+            state.toast_anim = ToastAnim::default();
+        }
+        return;
+    }
+    match state.toast_anim.phase {
+        ToastPhase::Idle => start_toast_enter(state, now),
+        ToastPhase::Entering => {
+            if now.saturating_sub(state.toast_anim.since_ms) >= TOAST_ENTER_MS {
+                state.toast_anim = ToastAnim {
+                    phase: ToastPhase::Holding,
+                    since_ms: now,
+                    from_y: 0.0,
+                };
+            }
+        }
+        ToastPhase::Holding => {
+            if now.saturating_sub(state.toast_anim.since_ms) >= toast_hold_ms(state) {
+                begin_toast_leave(state, now);
+            }
+        }
+        ToastPhase::Leaving => {
+            if now.saturating_sub(state.toast_anim.since_ms) >= TOAST_LEAVE_MS {
+                state.toasts.remove(0);
+                if state.toasts.is_empty() {
+                    state.toast_anim = ToastAnim::default();
+                } else {
+                    start_toast_enter(state, now);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn dismiss_toast(state: &mut FlyStation, index: usize) {
+    if index == 0 {
+        if state.toasts.is_empty() {
+            return;
+        }
+        if state.toast_anim.phase != ToastPhase::Leaving {
+            let now = macro_recorder::now_wall_ms();
+            begin_toast_leave(state, now);
+        }
+    } else if index < state.toasts.len() {
+        state.toasts.remove(index);
+    }
+}
+
+/// Remove a toast immediately (used when its action button was pressed).
+pub(crate) fn remove_toast_now(state: &mut FlyStation, index: usize) {
+    if index >= state.toasts.len() {
+        return;
+    }
+    state.toasts.remove(index);
+    if index == 0 {
+        if state.toasts.is_empty() {
+            state.toast_anim = ToastAnim::default();
+        } else {
+            start_toast_enter(state, macro_recorder::now_wall_ms());
+        }
     }
 }
 
@@ -48,6 +210,7 @@ pub fn nav_sections(state: &FlyStation) -> Vec<NavSection> {
     }
     v.extend([
         NavSection::Macros,
+        NavSection::Radial,
         NavSection::Rumble,
         NavSection::RumblePatterns,
         NavSection::Light,
@@ -81,6 +244,9 @@ pub fn section_is_active(state: &FlyStation, section: NavSection) -> bool {
         }
         NavSection::Macros => {
             state.page == Page::Mapping && state.mapping_panel == MappingPanel::Combos
+        }
+        NavSection::Radial => {
+            state.page == Page::Mapping && state.mapping_panel == MappingPanel::Radial
         }
         NavSection::Rumble => {
             state.page == Page::Mapping && state.mapping_panel == MappingPanel::Rumble
@@ -123,6 +289,7 @@ pub fn activate_nav_section(state: &mut FlyStation, section: NavSection) -> Task
         }
         NavSection::Gyro => go_panel(state, MappingPanel::Gyro),
         NavSection::Macros => go_panel(state, MappingPanel::Combos),
+        NavSection::Radial => go_panel(state, MappingPanel::Radial),
         NavSection::Rumble => go_panel(state, MappingPanel::Rumble),
         NavSection::RumblePatterns => go_panel(state, MappingPanel::RumblePatterns),
         NavSection::Light => update(state, Message::Navigate(Page::Device)),
@@ -140,6 +307,7 @@ pub(crate) fn run_palette_action(state: &mut FlyStation, action: PaletteAction) 
         PaletteAction::GoTriggers => activate_nav_section(state, NavSection::Triggers),
         PaletteAction::GoGyro => activate_nav_section(state, NavSection::Gyro),
         PaletteAction::GoMacros => activate_nav_section(state, NavSection::Macros),
+        PaletteAction::GoRadial => activate_nav_section(state, NavSection::Radial),
         PaletteAction::GoRumble => activate_nav_section(state, NavSection::Rumble),
         PaletteAction::GoRumblePatterns => activate_nav_section(state, NavSection::RumblePatterns),
         PaletteAction::GoLight => activate_nav_section(state, NavSection::Light),
@@ -261,11 +429,17 @@ pub(crate) fn submit_number_edit(state: &mut FlyStation) -> Task<Message> {
     };
     let normalized = edit.text.trim().replace(',', ".");
     let Ok(value) = normalized.parse::<f64>() else {
-        push_toast(state, "введите число".into());
+        push_toast(
+            state,
+            crate::i18n::tr("введите число", "enter a number").into(),
+        );
         return Task::none();
     };
     if !value.is_finite() {
-        push_toast(state, "введите число".into());
+        push_toast(
+            state,
+            crate::i18n::tr("введите число", "enter a number").into(),
+        );
         return Task::none();
     }
     match edit.target {
@@ -724,19 +898,20 @@ pub(crate) fn resolved_profile(
 
 pub(crate) fn diagnostics_text(state: &FlyStation) -> String {
     let daemon = match &state.status {
-        Some(s) => format!("сервис: pid {}, версия {}, протокол {}, uptime {} мс\nустройство: {}\nтип: {}\nпуть: {}\nкадры: {} Гц, p50/p95/max: {}/{}/{} мкс", s.pid, s.daemon_version, s.protocol_version, s.uptime_ms, if s.device_connected { "подключено" } else { "нет" }, if s.device_kind.is_empty() { "-" } else if s.device_connected { connected_model_label(state) } else { s.device_kind.as_str() }, s.device_path.as_deref().unwrap_or("-"), s.frames_hz, s.latency_p50_us, s.latency_p95_us, s.latency_max_us),
-        None => format!("сервис недоступен: {}", state.error.as_deref().unwrap_or("нет ответа")),
+        Some(s) => crate::tr_format!("сервис: pid {}, версия {}, протокол {}, uptime {} мс\nустройство: {}\nтип: {}\nпуть: {}\nкадры: {} Гц, p50/p95/max: {}/{}/{} мкс", "service: pid {}, version {}, protocol {}, uptime {} ms\ndevice: {}\ntype: {}\npath: {}\nframes: {} Hz, p50/p95/max: {}/{}/{} µs", s.pid, s.daemon_version, s.protocol_version, s.uptime_ms, if s.device_connected { crate::i18n::tr("подключено", "connected") } else { crate::i18n::tr("нет", "no") }, if s.device_kind.is_empty() { "-" } else if s.device_connected { connected_model_label(state) } else { s.device_kind.as_str() }, s.device_path.as_deref().unwrap_or("-"), s.frames_hz, s.latency_p50_us, s.latency_p95_us, s.latency_max_us),
+        None => crate::tr_format!("сервис недоступен: {}", "service unavailable: {}", state.error.as_deref().unwrap_or(crate::i18n::tr("нет ответа", "no response"))),
     };
     let draft_info = match &state.draft {
         Some(d) => {
             let p = d.current();
             let resolved = resolved_profile(state, p);
             let validation = match resolved.validate() {
-                Ok(()) => "валиден".to_string(),
-                Err(e) => format!("ошибка валидации: {e}"),
+                Ok(()) => crate::i18n::tr("валиден", "valid").to_string(),
+                Err(e) => crate::tr_format!("ошибка валидации: {e}", "validation error: {e}"),
             };
-            format!(
+            crate::tr_format!(
                 "черновик: {} ({}), несохранённых изменений: {}, комбо: {}, слоёв: {}",
+                "draft: {} ({}), unsaved changes: {}, combos: {}, layers: {}",
                 p.name,
                 validation,
                 d.is_dirty(),
@@ -744,19 +919,19 @@ pub(crate) fn diagnostics_text(state: &FlyStation) -> String {
                 p.layers.len()
             )
         }
-        None => "черновик не загружен".to_string(),
+        None => crate::i18n::tr("черновик не загружен", "draft not loaded").to_string(),
     };
-    format!(
-        "{daemon}\nактивный профиль: {}\n{draft_info}\nпрофилей известно: {}\nживое состояние: {}\nошибка активного профиля: {}\nошибка информации об устройстве: {}",
+    crate::tr_format!(
+        "{daemon}\nактивный профиль: {}\n{draft_info}\nпрофилей известно: {}\nживое состояние: {}\nошибка активного профиля: {}\nошибка информации об устройстве: {}", "{daemon}\nactive profile: {}\n{draft_info}\nknown profiles: {}\nlive state: {}\nactive profile error: {}\ndevice info error: {}",
         state
             .profile_name
             .as_deref()
-            .unwrap_or("не применён (см. ошибку ниже)"),
+            .unwrap_or(crate::i18n::tr("не применён (см. ошибку ниже)", "not applied (see the error below)")),
         state.profiles.len(),
         if state.live_state.is_some() {
-            "есть"
+            crate::i18n::tr("есть", "yes")
         } else {
-            "нет"
+            crate::i18n::tr("нет", "no")
         },
         state.snapshot_profile_error.as_deref().unwrap_or("-"),
         state.snapshot_device_info_error.as_deref().unwrap_or("-")

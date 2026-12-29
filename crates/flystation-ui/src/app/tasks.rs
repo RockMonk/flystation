@@ -25,8 +25,11 @@ pub(crate) fn reload_after_service_task(state: &mut FlyStation) -> Task<Message>
     if dirty {
         push_toast(
             state,
-            "сервис перезапущен, но профиль не перезагружен: в черновике несохранённые правки"
-                .into(),
+            crate::i18n::tr(
+                "сервис перезапущен, но профиль не перезагружен: в черновике несохранённые правки",
+                "service restarted, but the profile was not reloaded: the draft has unsaved edits",
+            )
+            .into(),
         );
     } else {
         tasks.push(profile_task(state, true));
@@ -96,7 +99,10 @@ pub(crate) fn finish_button_capture(state: &mut FlyStation, code: String) -> Tas
             }
         });
     }
-    push_toast(state, format!("кнопка записана: {code}"));
+    push_toast(
+        state,
+        crate::tr_format!("кнопка записана: {code}", "button recorded: {code}"),
+    );
     macro_mute_task(&state.backend, false)
 }
 
@@ -124,12 +130,23 @@ pub(crate) fn start_macro_recording(state: &mut FlyStation) -> Task<Message> {
     if !connected {
         push_toast(
             state,
-            "запись недоступна: сервис не запущен или геймпад не подключён".into(),
+            crate::i18n::tr(
+                "запись недоступна: сервис не запущен или геймпад не подключён",
+                "recording unavailable: the service is not running or the gamepad is not connected",
+            )
+            .into(),
         );
         return Task::none();
     }
     if state.draft.is_none() {
-        push_toast(state, "профиль не загружен — запись недоступна".into());
+        push_toast(
+            state,
+            crate::i18n::tr(
+                "профиль не загружен — запись недоступна",
+                "profile not loaded — recording unavailable",
+            )
+            .into(),
+        );
         return Task::none();
     }
     state.macro_recording = Some(MacroRecording::new(macro_recorder::now_wall_ms()));
@@ -156,7 +173,10 @@ pub(crate) fn cancel_macro_recording(state: &mut FlyStation) -> Task<Message> {
     if state.macro_recording.take().is_none() {
         return Task::none();
     }
-    push_toast(state, "запись макроса отменена".into());
+    push_toast(
+        state,
+        crate::i18n::tr("запись макроса отменена", "macro recording canceled").into(),
+    );
     macro_mute_task(&state.backend, false)
 }
 
@@ -171,22 +191,33 @@ pub(crate) fn finalize_macro_recording(state: &mut FlyStation, truncated: bool) 
     if steps.is_empty() {
         push_toast(
             state,
-            "запись пуста: нажатий кнопок геймпада не было".into(),
+            crate::i18n::tr(
+                "запись пуста: нажатий кнопок геймпада не было",
+                "recording is empty: no gamepad buttons were pressed",
+            )
+            .into(),
         );
         return unmute;
     }
     let Some(draft) = &mut state.draft else {
-        push_toast(state, "профиль не загружен — макрос не сохранён".into());
+        push_toast(
+            state,
+            crate::i18n::tr(
+                "профиль не загружен — макрос не сохранён",
+                "profile not loaded — macro not saved",
+            )
+            .into(),
+        );
         return unmute;
     };
     let mut new_idx = 0usize;
     let mut step_count = 0usize;
     draft.edit(|p| {
         let mut n = p.combos.len() + 1;
-        let mut name = format!("макрос{n}");
+        let mut name = crate::tr_format!("макрос{n}", "macro{n}");
         while p.combos.iter().any(|c| c.name == name) {
             n += 1;
-            name = format!("макрос{n}");
+            name = crate::tr_format!("макрос{n}", "macro{n}");
         }
         new_idx = p.combos.len();
         step_count = steps.len();
@@ -197,11 +228,14 @@ pub(crate) fn finalize_macro_recording(state: &mut FlyStation, truncated: bool) 
         });
     });
     state.combo_selected = Some(new_idx);
-    let mut notice = format!(
-        "макрос записан: {step_count} шагов — отредактируйте и назначьте на кнопку действием «Макрос (комбо)»"
+    let mut notice = crate::tr_format!(
+        "макрос записан: {step_count} шагов — отредактируйте и назначьте на кнопку действием «Макрос (комбо)»", "macro recorded: {step_count} steps — edit it and assign it to a button with the “Macro (combo)” action"
     );
     if truncated {
-        notice.push_str(" (достигнут лимит событий записи)");
+        notice.push_str(crate::i18n::tr(
+            " (достигнут лимит событий записи)",
+            " (recording event limit reached)",
+        ));
     }
     push_toast(state, notice);
     unmute
@@ -422,19 +456,6 @@ pub(crate) fn sleep_task(
     )
 }
 
-pub(crate) fn save_task(
-    backend: &std::sync::Arc<dyn DeviceBackend>,
-    settings: MotionSettings,
-    notice: String,
-) -> Task<Message> {
-    Task::perform(backend.save_motion(settings), move |result| {
-        Message::MotionSaved {
-            result,
-            notice: notice.clone(),
-        }
-    })
-}
-
 pub(crate) fn apply_profile_task(
     backend: &std::sync::Arc<dyn DeviceBackend>,
     toml: String,
@@ -489,31 +510,41 @@ fn legacy_app_settings_path_from(home: &std::path::Path) -> std::path::PathBuf {
         .join("ui-settings.toml")
 }
 
+pub(crate) fn load_app_settings() -> AppSettings {
+    // New location first, then the legacy file (migration fallback).
+    let content = std::fs::read_to_string(app_settings_path())
+        .or_else(|_| std::fs::read_to_string(legacy_app_settings_path()));
+    match content {
+        Ok(s) => AppSettings::from_toml(&s),
+        Err(_) => AppSettings::default(),
+    }
+}
+
 pub(crate) fn load_app_settings_task() -> Task<Message> {
-    Task::perform(
-        async move {
-            // New location first, then the legacy file (migration fallback).
-            let content = std::fs::read_to_string(app_settings_path())
-                .or_else(|_| std::fs::read_to_string(legacy_app_settings_path()));
-            match content {
-                Ok(s) => AppSettings::from_toml(&s),
-                Err(_) => AppSettings::default(),
-            }
-        },
-        Message::AppSettingsLoaded,
-    )
+    Task::perform(async { load_app_settings() }, Message::AppSettingsLoaded)
+}
+
+fn write_app_settings(settings: &AppSettings) -> Result<(), String> {
+    let path = app_settings_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, settings.to_toml()).map_err(|e| e.to_string())
 }
 
 pub(crate) fn save_app_settings_task(settings: AppSettings) -> Task<Message> {
     Task::perform(
-        async move {
-            let path = app_settings_path();
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(&path, settings.to_toml()).map_err(|e| e.to_string())
-        },
+        async move { write_app_settings(&settings) },
         Message::AppSettingsSaved,
+    )
+}
+
+/// Autosave for choices that must survive closing the app without an
+/// explicit "Save settings" press (language, sidebar width).
+pub(crate) fn save_app_settings_silent_task(settings: AppSettings) -> Task<Message> {
+    Task::perform(
+        async move { write_app_settings(&settings) },
+        Message::AppSettingsAutosaved,
     )
 }
 
@@ -531,8 +562,13 @@ pub(crate) fn load_log_task() -> Task<Message> {
             tokio::task::spawn_blocking(|| {
                 let dir = daemon_log_dir();
                 let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
-                let entries = std::fs::read_dir(&dir)
-                    .map_err(|e| format!("не удалось открыть {}: {e}", dir.display()))?;
+                let entries = std::fs::read_dir(&dir).map_err(|e| {
+                    crate::tr_format!(
+                        "не удалось открыть {}: {e}",
+                        "could not open {}: {e}",
+                        dir.display()
+                    )
+                })?;
                 for entry in entries.flatten() {
                     let path = entry.path();
                     let is_log = path
@@ -552,21 +588,36 @@ pub(crate) fn load_log_task() -> Task<Message> {
                     }
                 }
                 let Some((_, path)) = newest else {
-                    return Err(format!("в {} нет файлов flystation.log*", dir.display()));
+                    return Err(crate::tr_format!(
+                        "в {} нет файлов flystation.log*",
+                        "no flystation.log* files in {}",
+                        dir.display()
+                    ));
                 };
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|e| format!("не удалось прочитать {}: {e}", path.display()))?;
+                let text = std::fs::read_to_string(&path).map_err(|e| {
+                    crate::tr_format!(
+                        "не удалось прочитать {}: {e}",
+                        "could not read {}: {e}",
+                        path.display()
+                    )
+                })?;
                 let lines: Vec<&str> = text.lines().collect();
                 let start = lines.len().saturating_sub(40);
-                Ok(format!(
+                Ok(crate::tr_format!(
                     "{} (последние {} строк)\n{}",
+                    "{} (last {} lines)\n{}",
                     path.display(),
                     lines.len() - start,
                     lines[start..].join("\n")
                 ))
             })
             .await
-            .map_err(|e| format!("задача чтения лога прервана: {e}"))?
+            .map_err(|e| {
+                crate::tr_format!(
+                    "задача чтения лога прервана: {e}",
+                    "log reading task interrupted: {e}"
+                )
+            })?
         },
         Message::LogLoaded,
     )

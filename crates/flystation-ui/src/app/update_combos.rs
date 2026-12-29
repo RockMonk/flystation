@@ -33,7 +33,10 @@ pub(crate) fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<
                     }
                 });
             }
-            push_toast(state, format!("клавиша записана: {code}"));
+            push_toast(
+                state,
+                crate::tr_format!("клавиша записана: {code}", "key recorded: {code}"),
+            );
             Task::none()
         }
         CombosMessage::CaptureButton(idx, j) => {
@@ -56,7 +59,11 @@ pub(crate) fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<
             } else {
                 push_toast(
                     state,
-                    "запись кнопки недоступна: устройство не подключено".into(),
+                    crate::i18n::tr(
+                        "запись кнопки недоступна: устройство не подключено",
+                        "button recording unavailable: device not connected",
+                    )
+                    .into(),
                 );
                 Task::none()
             }
@@ -133,8 +140,9 @@ pub(crate) fn update_combos(state: &mut FlyStation, msg: CombosMessage) -> Task<
             if used {
                 push_toast(
                     state,
-                    format!(
-                        "комбо {name} используется в раскладке — сначала уберите действие Combo"
+                    crate::tr_format!(
+                        "комбо {name} используется в раскладке — сначала уберите действие Combo",
+                        "combo {name} is used in the layout — remove the Combo action first"
                     ),
                 );
                 return Task::none();

@@ -60,7 +60,14 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                     .map(|d| d.current().combos.is_empty())
                     .unwrap_or(true)
             {
-                push_toast(state, "в профиле нет комбо — сначала создайте комбо".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "в профиле нет комбо — сначала создайте комбо",
+                        "the profile has no combos — create a combo first",
+                    )
+                    .into(),
+                );
                 return Task::none();
             }
             if kind == ActionKindChoice::Radial
@@ -72,7 +79,11 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
             {
                 push_toast(
                     state,
-                    "в профиле нет radial-меню — сначала создайте radial-меню".into(),
+                    crate::i18n::tr(
+                        "в профиле нет radial-меню — сначала создайте radial-меню",
+                        "the profile has no radial menu — create a radial menu first",
+                    )
+                    .into(),
                 );
                 return Task::none();
             }
@@ -274,7 +285,14 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                 })
                 .unwrap_or(false);
             if !has_action {
-                push_toast(state, "сначала задайте действие для кнопки".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "сначала задайте действие для кнопки",
+                        "set a button action first",
+                    )
+                    .into(),
+                );
                 return Task::none();
             }
             if kind != ActivatorKind::Start
@@ -297,8 +315,9 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
             {
                 push_toast(
                     state,
-                    format!(
+                    crate::tr_format!(
                         "активатор {} уже назначен дополнительным действием",
+                        "activator {} is already assigned as an extra action",
                         layout::activator_label(kind)
                     ),
                 );
@@ -385,7 +404,11 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
         LayoutMessage::CreateLayer => {
             let name = state.layout_new_layer.trim().to_string();
             if name.is_empty() {
-                push_toast(state, "укажите имя нового слоя".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr("укажите имя нового слоя", "enter a name for the new layer")
+                        .into(),
+                );
                 return Task::none();
             }
             if state
@@ -394,7 +417,10 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                 .map(|d| d.current().layers.iter().any(|l| l.name == name))
                 .unwrap_or(false)
             {
-                push_toast(state, format!("слой {name} уже существует"));
+                push_toast(
+                    state,
+                    crate::tr_format!("слой {name} уже существует", "layer {name} already exists"),
+                );
                 return Task::none();
             }
             // t6 (2026-12-19): the engine caps layers at MAX_LAYERS and
@@ -408,8 +434,9 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
             if layer_count >= input_engine::layers::MAX_LAYERS {
                 push_toast(
                     state,
-                    format!(
+                    crate::tr_format!(
                         "слоёв не больше {} — удалите ненужный слой",
+                        "no more than {} layers — delete a layer you do not need",
                         input_engine::layers::MAX_LAYERS
                     ),
                 );
@@ -449,7 +476,14 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                 None => return Task::none(),
             };
             if len <= 1 || is_first {
-                push_toast(state, "базовый слой удалить нельзя".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "базовый слой удалить нельзя",
+                        "the base layer cannot be deleted",
+                    )
+                    .into(),
+                );
                 return Task::none();
             }
             // t6 (2026-12-19): deleting a layer used to leave dangling Shift
@@ -465,7 +499,11 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                     }
                     for (src, action) in &l.map {
                         if matches!(action, Action::Shift { layer } if layer == &layer_name) {
-                            refs.push(format!("{src} (слой {})", l.name));
+                            refs.push(crate::tr_format!(
+                                "{src} (слой {})",
+                                "{src} (layer {})",
+                                l.name
+                            ));
                         }
                     }
                 }
@@ -484,7 +522,11 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                             )
                         });
                         if hit {
-                            refs.push(format!("зона {} ({src_label})", z.name));
+                            refs.push(crate::tr_format!(
+                                "зона {} ({src_label})",
+                                "zone {} ({src_label})",
+                                z.name
+                            ));
                         }
                     }
                 }
@@ -497,8 +539,8 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                 };
                 push_toast(
                     state,
-                    format!(
-                        "слой {layer_name} используется: {shown} — сначала уберите Shift-ссылки на него"
+                    crate::tr_format!(
+                        "слой {layer_name} используется: {shown} — сначала уберите Shift-ссылки на него", "layer {layer_name} is in use: {shown} — remove Shift references to it first"
                     ),
                 );
                 return Task::none();
@@ -510,36 +552,6 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                 profile.layers.retain(|l| l.name != layer_name);
             });
             state.layout_layer = None;
-            Task::none()
-        }
-        LayoutMessage::ApplyPreset(preset_name) => {
-            let Some(preset) = layout::preset_profile(&preset_name) else {
-                push_toast(state, format!("пресет не найден: {preset_name}"));
-                return Task::none();
-            };
-            let layer_name = layout_layer_name(state);
-            let Some(preset_layer) = preset
-                .layers
-                .iter()
-                .find(|l| l.name == layer_name)
-                .or(preset.layers.first())
-                .cloned()
-            else {
-                return Task::none();
-            };
-            let Some(draft) = &mut state.draft else {
-                return Task::none();
-            };
-            draft.edit(|profile| {
-                if let Some(layer) = profile.layers.iter_mut().find(|l| l.name == layer_name) {
-                    layer.map = preset_layer.map.clone();
-                    layer.activators = preset_layer.activators.clone();
-                }
-            });
-            push_toast(
-                state,
-                format!("пресет {preset_name} применён к слою {layer_name} (в черновике)"),
-            );
             Task::none()
         }
         LayoutMessage::ClearBinding => {
@@ -748,7 +760,14 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                 })
                 .unwrap_or((false, Vec::new()));
             if !has_action {
-                push_toast(state, "сначала задайте основное действие кнопки".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "сначала задайте основное действие кнопки",
+                        "set the button's main action first",
+                    )
+                    .into(),
+                );
                 return Task::none();
             }
             let free_kind = [
@@ -762,7 +781,14 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
             .find(|k| !used_kinds.contains(k))
             .copied();
             let Some(kind) = free_kind else {
-                push_toast(state, "все активаторы этой кнопки уже назначены".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "все активаторы этой кнопки уже назначены",
+                        "all activators for this button are already assigned",
+                    )
+                    .into(),
+                );
                 return Task::none();
             };
             let Some(draft) = &mut state.draft else {
@@ -827,8 +853,9 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
             if conflict {
                 push_toast(
                     state,
-                    format!(
+                    crate::tr_format!(
                         "активатор {} уже назначен на эту кнопку",
+                        "activator {} is already assigned to this button",
                         layout::activator_label(kind)
                     ),
                 );
@@ -881,7 +908,11 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
             if kind == ActionKindChoice::Shift {
                 push_toast(
                     state,
-                    "Shift в дополнительном активаторе не поддерживается".into(),
+                    crate::i18n::tr(
+                        "Shift в дополнительном активаторе не поддерживается",
+                        "Shift is not supported in an extra activator",
+                    )
+                    .into(),
                 );
                 return Task::none();
             }
@@ -892,7 +923,14 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                     .map(|d| d.current().combos.is_empty())
                     .unwrap_or(true)
             {
-                push_toast(state, "в профиле нет комбо — сначала создайте комбо".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "в профиле нет комбо — сначала создайте комбо",
+                        "the profile has no combos — create a combo first",
+                    )
+                    .into(),
+                );
                 return Task::none();
             }
             if kind == ActionKindChoice::Radial
@@ -904,7 +942,11 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
             {
                 push_toast(
                     state,
-                    "в профиле нет radial-меню — сначала создайте radial-меню".into(),
+                    crate::i18n::tr(
+                        "в профиле нет radial-меню — сначала создайте radial-меню",
+                        "the profile has no radial menu — create a radial menu first",
+                    )
+                    .into(),
                 );
                 return Task::none();
             }

@@ -6,16 +6,18 @@
 
 use crate::app::Message;
 use crate::theme;
+use crate::widgets::help_tip::help_tip;
 use iced::widget::{column, container, row, text};
 use iced::{Element, Length};
 
 pub fn view<'a>(pad: Element<'a, Message>, profiles: Element<'a, Message>) -> Element<'a, Message> {
     let pad_card = container(
         column![
-            text("Геймпад — живой просмотр").size(15),
-            text("Нажатия подсвечиваются, назначения видны на бейджах. Редактирование — в разделе «Маппинг».")
-                .size(12)
-                .style(theme::muted_style),
+            row![
+                iced::widget::horizontal_space().width(Length::Fill),
+                help_tip(crate::i18n::tr("Нажатия подсвечиваются, назначения видны на бейджах. Редактирование — в разделе «Кнопки».", "Presses light up, and assignments are shown on badges. Editing is in the “Buttons” section.")),
+            ]
+            .width(Length::Fill),
             pad,
         ]
         .spacing(10)
@@ -29,7 +31,7 @@ pub fn view<'a>(pad: Element<'a, Message>, profiles: Element<'a, Message>) -> El
 
     let profiles_card = container(
         column![
-            text("Профили").size(15),
+            text(crate::i18n::tr("Профили", "Profiles")).size(15),
             theme::thin_scrollable(profiles).height(Length::Fill),
         ]
         .spacing(10)

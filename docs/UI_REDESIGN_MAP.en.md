@@ -84,7 +84,7 @@ The UI's single access point to the backend — `adapter::DeviceBackend` (the
 | Global remap pause | P (`SetOutputMute` — temporary mute with protective release by the daemon after 10 s) | Topbar toggle with an honest label "Output pause" + a hotkey from settings |
 | Command palette Ctrl+K | E in the new UI (search over shell actions) | overlay |
 | Gamepad navigation of the UI (D-pad focus, A select, B back) | E in the new UI (LiveState buttons, section focus index) | all screens |
-| i18n RU/EN live | P: the shell dictionary (navigation/topbar/status) switches instantly; page bodies — backend/UI strings, migrating as dictionary coverage grows | Settings → Language |
+| i18n RU/EN live | E for the UI: shell, page bodies, help text, tray, and UI messages switch instantly without a restart; daemon/profile-validation diagnostic errors may remain in Russian | Settings → Language |
 | Dark/light theme, accent | E for the theme; the accent is fixed by the palette | Settings |
 | Tray, app autostart, close behavior, auto-updates | A (autostart exists only for the daemon service, not the app) | Settings: daemon service |
 | Diagnostics: logs, report export | E (log tail in Settings) | "Settings" |

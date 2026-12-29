@@ -54,7 +54,10 @@ pub(crate) fn update_rumble_patterns(
                 return Task::none();
             };
             if let Err(e) = p.validate() {
-                push_toast(state, format!("паттерн не сохранён: {e}"));
+                push_toast(
+                    state,
+                    crate::tr_format!("паттерн не сохранён: {e}", "pattern not saved: {e}"),
+                );
                 return Task::none();
             }
             rumble_save_task(state, p)
@@ -64,7 +67,7 @@ pub(crate) fn update_rumble_patterns(
                 return Task::none();
             };
             if let Err(e) = p.validate() {
-                push_toast(state, format!("превью: {e}"));
+                push_toast(state, crate::tr_format!("превью: {e}", "preview: {e}"));
                 return Task::none();
             }
             rumble_preview_task(state, p.steps, p.looped)
@@ -213,11 +216,24 @@ pub(crate) fn rumble_pattern_saved(
 ) -> Task<Message> {
     match result {
         Ok(()) => {
-            push_toast(state, "паттерн сохранён в библиотеку".into());
+            push_toast(
+                state,
+                crate::i18n::tr(
+                    "паттерн сохранён в библиотеку",
+                    "pattern saved to the library",
+                )
+                .into(),
+            );
             rumble_lib_task(state, true)
         }
         Err(e) => {
-            push_toast(state, format!("не удалось сохранить паттерн: {e}"));
+            push_toast(
+                state,
+                crate::tr_format!(
+                    "не удалось сохранить паттерн: {e}",
+                    "could not save the pattern: {e}"
+                ),
+            );
             Task::none()
         }
     }
@@ -229,11 +245,20 @@ pub(crate) fn rumble_pattern_deleted(
 ) -> Task<Message> {
     match result {
         Ok(()) => {
-            push_toast(state, "паттерн удалён".into());
+            push_toast(
+                state,
+                crate::i18n::tr("паттерн удалён", "pattern deleted").into(),
+            );
             rumble_lib_task(state, true)
         }
         Err(e) => {
-            push_toast(state, format!("не удалось удалить паттерн: {e}"));
+            push_toast(
+                state,
+                crate::tr_format!(
+                    "не удалось удалить паттерн: {e}",
+                    "could not delete the pattern: {e}"
+                ),
+            );
             Task::none()
         }
     }
@@ -244,8 +269,18 @@ pub(crate) fn rumble_preview_done(
     result: Result<(), String>,
 ) -> Task<Message> {
     match result {
-        Ok(()) => push_toast(state, "превью запущено — «Стоп» останавливает".into()),
-        Err(e) => push_toast(state, format!("превью не удалось: {e}")),
+        Ok(()) => push_toast(
+            state,
+            crate::i18n::tr(
+                "превью запущено — «Стоп» останавливает",
+                "preview started — “Stop” stops it",
+            )
+            .into(),
+        ),
+        Err(e) => push_toast(
+            state,
+            crate::tr_format!("превью не удалось: {e}", "preview failed: {e}"),
+        ),
     }
     Task::none()
 }
@@ -255,7 +290,13 @@ pub(crate) fn rumble_preview_stopped(
     result: Result<(), String>,
 ) -> Task<Message> {
     if let Err(e) = result {
-        push_toast(state, format!("не удалось остановить превью: {e}"));
+        push_toast(
+            state,
+            crate::tr_format!(
+                "не удалось остановить превью: {e}",
+                "could not stop the preview: {e}"
+            ),
+        );
     }
     Task::none()
 }

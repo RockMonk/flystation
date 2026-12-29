@@ -19,8 +19,10 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::i18n::Lang;
 use iced::futures::SinkExt;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -36,6 +38,36 @@ pub enum TrayCommand {
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
+/// Language updates for the tray thread, which owns the menu.
+static LANGUAGE_TX: Mutex<Option<mpsc::Sender<Lang>>> = Mutex::new(None);
+
+fn menu_labels(lang: Lang) -> (&'static str, &'static str) {
+    match lang {
+        Lang::Ru => ("Показать FlyStation", "Выход"),
+        Lang::En => ("Show FlyStation", "Exit"),
+    }
+}
+
+fn build_menu(lang: Lang) -> Result<Menu, String> {
+    let (show_label, exit_label) = menu_labels(lang);
+    let menu = Menu::new();
+    let show = MenuItem::with_id("show", show_label, true, None);
+    let exit = MenuItem::with_id("exit", exit_label, true, None);
+    menu.append_items(&[&show, &PredefinedMenuItem::separator(), &exit])
+        .map_err(|e| crate::tr_format!("меню трея: {e}", "tray menu: {e}"))?;
+    Ok(menu)
+}
+
+/// Switch the tray menu language. The tray thread rebuilds the menu, so
+/// the change also reaches the ksni snapshot used on Linux.
+pub fn set_language(lang: Lang) {
+    if let Ok(slot) = LANGUAGE_TX.lock() {
+        if let Some(tx) = slot.as_ref() {
+            let _ = tx.send(lang);
+        }
+    }
+}
+
 /// Menu id → command (pure, unit-tested).
 pub fn command_for_menu_id(id: &str) -> Option<TrayCommand> {
     match id {
@@ -49,27 +81,32 @@ pub fn command_for_menu_id(id: &str) -> Option<TrayCommand> {
 /// headlessly). Same artwork as the AppImage/desktop entry.
 fn load_icon() -> Result<tray_icon::Icon, String> {
     let img = image::load_from_memory(include_bytes!("../../../packaging/flystation-128.png"))
-        .map_err(|e| format!("разбор иконки трея: {e}"))?;
+        .map_err(|e| crate::tr_format!("разбор иконки трея: {e}", "tray icon parsing: {e}"))?;
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
-    tray_icon::Icon::from_rgba(rgba.into_raw(), w, h).map_err(|e| format!("иконка трея: {e}"))
+    tray_icon::Icon::from_rgba(rgba.into_raw(), w, h)
+        .map_err(|e| crate::tr_format!("иконка трея: {e}", "tray icon: {e}"))
 }
 
 /// Create the tray on a dedicated thread; true when the icon is live.
 /// Blocks up to 3 s for the creation result (tray creation is normally
 /// instantaneous). Skipped in mock mode (headless dev/tests).
-pub fn init() -> bool {
-    init_gated(std::env::var_os("FLYSTATION_UI_MOCK").is_some())
+pub fn init(lang: Lang) -> bool {
+    init_gated(std::env::var_os("FLYSTATION_UI_MOCK").is_some(), lang)
 }
 
-fn init_gated(mock: bool) -> bool {
+fn init_gated(mock: bool, lang: Lang) -> bool {
     if mock {
         return false;
     }
     let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+    let (language_tx, language_rx) = mpsc::channel::<Lang>();
+    if let Ok(mut slot) = LANGUAGE_TX.lock() {
+        *slot = Some(language_tx);
+    }
     let spawned = std::thread::Builder::new()
         .name("flystation-tray".into())
-        .spawn(move || tray_thread(ready_tx));
+        .spawn(move || tray_thread(ready_tx, lang, language_rx));
     match spawned {
         Ok(_) => matches!(ready_rx.recv_timeout(Duration::from_secs(3)), Ok(Ok(()))),
         Err(_) => false,
@@ -82,14 +119,14 @@ pub fn request_stop() {
     STOP.store(true, Ordering::Relaxed);
 }
 
-fn tray_thread(ready: mpsc::Sender<Result<(), String>>) {
+fn tray_thread(
+    ready: mpsc::Sender<Result<(), String>>,
+    lang: Lang,
+    language_rx: mpsc::Receiver<Lang>,
+) {
     let built = (|| -> Result<TrayIcon, String> {
         let icon = load_icon()?;
-        let menu = Menu::new();
-        let show = MenuItem::with_id("show", "Показать FlyStation", true, None);
-        let exit = MenuItem::with_id("exit", "Выход", true, None);
-        menu.append_items(&[&show, &PredefinedMenuItem::separator(), &exit])
-            .map_err(|e| format!("меню трея: {e}"))?;
+        let menu = build_menu(lang)?;
         TrayIconBuilder::new()
             .with_icon(icon)
             .with_tooltip("FlyStation")
@@ -98,7 +135,7 @@ fn tray_thread(ready: mpsc::Sender<Result<(), String>>) {
             // right-click only — the owner's requested interaction.
             .with_menu_on_left_click(false)
             .build()
-            .map_err(|e| format!("трей недоступен: {e}"))
+            .map_err(|e| crate::tr_format!("трей недоступен: {e}", "tray unavailable: {e}"))
     })();
     let tray = match built {
         Ok(tray) => {
@@ -111,13 +148,19 @@ fn tray_thread(ready: mpsc::Sender<Result<(), String>>) {
             return;
         }
     };
-    run_loop();
+    run_loop(&tray, &language_rx);
     drop(tray);
+}
+
+fn apply_language(tray: &TrayIcon, lang: Lang) {
+    if let Ok(menu) = build_menu(lang) {
+        tray.set_menu(Some(Box::new(menu)));
+    }
 }
 
 /// Windows: the tray window needs a message pump on its creating thread.
 #[cfg(windows)]
-fn run_loop() {
+fn run_loop(tray: &TrayIcon, language_rx: &mpsc::Receiver<Lang>) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
     };
@@ -129,6 +172,9 @@ fn run_loop() {
                 DispatchMessageW(&msg);
             }
         }
+        while let Ok(lang) = language_rx.try_recv() {
+            apply_language(tray, lang);
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -136,9 +182,15 @@ fn run_loop() {
 /// Linux/other: ksni runs its own D-Bus service thread; this loop only
 /// keeps the icon alive until the app asks to stop.
 #[cfg(not(windows))]
-fn run_loop() {
+fn run_loop(tray: &TrayIcon, language_rx: &mpsc::Receiver<Lang>) {
     while !STOP.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(100));
+        match language_rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(lang) => apply_language(tray, lang),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
     }
 }
 
@@ -204,6 +256,12 @@ mod tests {
         // The smoke/dev mock must stay headless: the gate short-circuits
         // before any thread/native call (no env mutation — adapter tests
         // read the same variable in parallel).
-        assert!(!init_gated(true));
+        assert!(!init_gated(true, Lang::Ru));
+    }
+
+    #[test]
+    fn menu_labels_follow_language() {
+        assert_eq!(menu_labels(Lang::Ru), ("Показать FlyStation", "Выход"));
+        assert_eq!(menu_labels(Lang::En), ("Show FlyStation", "Exit"));
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::widgets::help_tip::help_tip;
 use iced::widget::column;
 
 /// Device hero cards (redesign, "Device" screen):
@@ -37,7 +38,7 @@ pub(crate) fn hero_cards(state: &FlyStation) -> Element<'_, Message> {
         .and_then(|l| l.battery)
         .map(|b| {
             if is_switch_pro(state) && b == 6 {
-                "зарядка".to_string()
+                crate::i18n::tr("зарядка", "charging").to_string()
             } else if is_switch_pro(state) {
                 format!("{b}/5")
             } else {
@@ -46,13 +47,19 @@ pub(crate) fn hero_cards(state: &FlyStation) -> Element<'_, Message> {
         })
         .unwrap_or_else(|| "—".into());
     let battery_sub = if is_xinput(state) {
-        "в XInput-режиме не сообщается".to_string()
+        crate::i18n::tr(
+            "в XInput-режиме не сообщается",
+            "not reported in XInput mode",
+        )
+        .to_string()
     } else {
         state
             .device_info
             .as_ref()
-            .map(|i| format!("код сенсора {}", i.battery))
-            .unwrap_or_else(|| "процент из живого состояния".into())
+            .map(|i| crate::tr_format!("код сенсора {}", "sensor code {}", i.battery))
+            .unwrap_or_else(|| {
+                crate::i18n::tr("процент из живого состояния", "percentage from live state").into()
+            })
     };
     let connected = state
         .status
@@ -68,13 +75,13 @@ pub(crate) fn hero_cards(state: &FlyStation) -> Element<'_, Message> {
     let lat_value = state
         .status
         .as_ref()
-        .map(|s| format!("{} мс", s.latency_p50_us / 1000))
+        .map(|s| crate::tr_format!("{} мс", "{} ms", s.latency_p50_us / 1000))
         .unwrap_or_else(|| "—".into());
     let lat_sub = state
         .status
         .as_ref()
-        .map(|s| format!("p95 {} мс", s.latency_p95_us / 1000))
-        .unwrap_or_else(|| "нет данных демона".into());
+        .map(|s| crate::tr_format!("p95 {} мс", "p95 {} ms", s.latency_p95_us / 1000))
+        .unwrap_or_else(|| crate::i18n::tr("нет данных демона", "no daemon data").into());
     let kind_label = if is_xinput(state) {
         "XInput Controller"
     } else if is_switch_pro(state) {
@@ -88,15 +95,15 @@ pub(crate) fn hero_cards(state: &FlyStation) -> Element<'_, Message> {
         // Onboarding: daemon unavailable / gamepad not connected.
         return container(
             column![
-                text("Подключите геймпад").size(theme::T_HERO),
+                text(crate::i18n::tr("Подключите геймпад", "Connect a gamepad")).size(theme::T_HERO),
                 text(
-                    "USB-кабель, Bluetooth или 2.4G-донгл: после подключения устройство \
+                    crate::i18n::tr("USB-кабель, Bluetooth или 2.4G-донгл: после подключения устройство \
                      появится здесь, а демон подхватит его автоматически. \
-                     Пока устройства нет — онбординг, правки профиля сохраняются локально."
+                     Пока устройства нет — онбординг, правки профиля сохраняются локально.", "USB cable, Bluetooth, or a 2.4G dongle: once connected, the device will appear here and the daemon will pick it up automatically. Until then, this is onboarding and profile edits are saved locally.")
                 )
                 .size(13)
                 .style(theme::muted_style),
-                button(text("Обновить").size(13))
+                button(text(crate::i18n::tr("Обновить", "Refresh")).size(13))
                     .style(theme::primary_style)
                     .padding([6, 14])
                     .on_press(Message::Refresh),
@@ -110,20 +117,28 @@ pub(crate) fn hero_cards(state: &FlyStation) -> Element<'_, Message> {
     }
     column![
         row![
-            card("Батарея", battery_value, battery_sub),
             card(
-                "Подключение",
+                crate::i18n::tr("Батарея", "Battery"),
+                battery_value,
+                battery_sub
+            ),
+            card(
+                crate::i18n::tr("Подключение", "Connection"),
                 kind_label.to_string(),
                 if connected {
-                    "подключено".to_string()
+                    crate::i18n::tr("подключено", "connected").to_string()
                 } else {
-                    "не подключено".into()
+                    crate::i18n::tr("не подключено", "not connected").into()
                 },
             ),
             card(
-                "Прошивка",
+                crate::i18n::tr("Прошивка", "Firmware"),
                 fw_value,
-                "обновление — отдельной командой, IPC нет".into()
+                crate::i18n::tr(
+                    "обновление — отдельной командой, IPC нет",
+                    "updates use a separate command; no IPC"
+                )
+                .into()
             ),
             card(
                 "Polling",
@@ -134,9 +149,13 @@ pub(crate) fn hero_cards(state: &FlyStation) -> Element<'_, Message> {
                     .map(|s| s.polling_rate_hz)
                     .filter(|v| *v > 0)
                 {
-                    format!("цель {target} Гц (хост-опрос)")
+                    crate::tr_format!(
+                        "цель {target} Гц (хост-опрос)",
+                        "target {target} Hz (host polling)"
+                    )
                 } else {
-                    "авто · измерено демоном".into()
+                    crate::i18n::tr("авто · измерено демоном", "auto · measured by the daemon")
+                        .into()
                 },
             ),
             card("Latency", lat_value, lat_sub),
@@ -144,15 +163,15 @@ pub(crate) fn hero_cards(state: &FlyStation) -> Element<'_, Message> {
         .spacing(10)
         .wrap(),
         row![
-            button(text("Калибровка").size(theme::T_MEDIUM))
+            button(text(crate::i18n::tr("Калибровка", "Calibration")).size(theme::T_MEDIUM))
                 .style(theme::secondary_style)
                 .padding([7, 14])
                 .on_press(Message::ActivateSection(NavSection::Sticks)),
-            button(text("Тестер ввода").size(theme::T_MEDIUM))
+            button(text(crate::i18n::tr("Тестер ввода", "Input tester")).size(theme::T_MEDIUM))
                 .style(theme::secondary_style)
                 .padding([7, 14])
                 .on_press(Message::ActivateSection(NavSection::Tester)),
-            button(text("Переподключить").size(theme::T_MEDIUM))
+            button(text(crate::i18n::tr("Переподключить", "Reconnect")).size(theme::T_MEDIUM))
                 .style(theme::ghost_style)
                 .padding([7, 14])
                 .on_press(Message::Refresh),
@@ -203,7 +222,7 @@ pub(crate) fn overview_view(state: &FlyStation) -> Element<'_, Message> {
         .into();
     let pad_canvas = pad_canvas.map(|name| Message::Layout(LayoutMessage::SelectButton(name)));
     let mut view_row = row![app_chip(
-        "Сверху".to_string(),
+        crate::i18n::tr("Сверху", "Top").to_string(),
         pad_view == PadView::Top,
         Message::Layout(LayoutMessage::SetView(PadView::Top)),
     )]
@@ -211,23 +230,17 @@ pub(crate) fn overview_view(state: &FlyStation) -> Element<'_, Message> {
     .align_y(Alignment::Center);
     if !xinput && !switch_pro && !(sony && !sony_edge) {
         view_row = view_row.push(app_chip(
-            "Сзади (M1–M4)".to_string(),
+            crate::i18n::tr("Сзади (M1–M4)", "Back (M1–M4)").to_string(),
             pad_view == PadView::Back,
             Message::Layout(LayoutMessage::SetView(PadView::Back)),
         ));
     }
+    view_row = view_row.push(help_tip(crate::i18n::tr("Нажатия и отклонение стиков — в реальном времени. Назначения кнопок — в разделе «Кнопки», профили и слои — в разделе «Профили».", "Button presses and stick deflection are live. Button assignments are in “Buttons”; profiles and layers are in “Profiles”.")));
     let pad_card = container(
-        column![
-            text("Геймпад — живой просмотр").size(15),
-            text("Нажатия и отклонение стиков — в реальном времени. Назначения кнопок — в разделе «Кнопки», профили и слои — в разделе «Профили».")
-                .size(12)
-                .style(theme::muted_style),
-            view_row.wrap(),
-            pad_canvas,
-        ]
-        .spacing(10)
-        .align_x(Alignment::Center)
-        .height(Length::Fill),
+        column![view_row.wrap(), pad_canvas,]
+            .spacing(10)
+            .align_x(Alignment::Center)
+            .height(Length::Fill),
     )
     .style(theme::card_style)
     .padding(14)

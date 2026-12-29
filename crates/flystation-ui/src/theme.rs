@@ -28,12 +28,22 @@ pub const TEXT: Color = hex(0xE8, 0xED, 0xF5);
 pub const TEXT_DIM: Color = hex(0x9A, 0xA7, 0xB8);
 pub const TEXT_MUTED: Color = hex(0x5C, 0x6B, 0x7F);
 
-/// Light theme: the same cyan but deeper (AA on white), darker semantics.
-pub const ACCENT_LIGHT: Color = hex(0x0E, 0x74, 0x90);
+/// Light theme: crisp white cards on a cooler canvas, explicit dark ink
+/// for AA contrast, visible borders and deeper semantic colors.
+pub const BG_LIGHT: Color = hex(0xE9, 0xEE, 0xF6);
+pub const CARD_LIGHT: Color = hex(0xFF, 0xFF, 0xFF);
+pub const SURFACE2_LIGHT: Color = hex(0xF3, 0xF6, 0xFB);
+pub const OVERLAY_LIGHT: Color = hex(0xFF, 0xFF, 0xFF);
+pub const BORDER_LIGHT: Color = hex(0xB4, 0xC1, 0xD2);
+pub const BORDER_HOVER_LIGHT: Color = hex(0x7F, 0x91, 0xA8);
+pub const TEXT_LIGHT: Color = hex(0x0B, 0x12, 0x20);
+pub const TEXT_DIM_LIGHT: Color = hex(0x3A, 0x46, 0x57);
+pub const TEXT_MUTED_LIGHT: Color = hex(0x52, 0x60, 0x75);
+pub const ACCENT_LIGHT: Color = hex(0x0B, 0x6A, 0x84);
 pub const SUCCESS_LIGHT: Color = hex(0x04, 0x78, 0x57);
-pub const WARNING_LIGHT: Color = hex(0xB4, 0x53, 0x09);
-pub const DANGER_LIGHT: Color = hex(0xDC, 0x26, 0x26);
-pub const INFO_LIGHT: Color = hex(0x25, 0x63, 0xEB);
+pub const WARNING_LIGHT: Color = hex(0xA9, 0x4E, 0x08);
+pub const DANGER_LIGHT: Color = hex(0xC8, 0x1E, 0x1E);
+pub const INFO_LIGHT: Color = hex(0x1D, 0x4E, 0xD8);
 
 /// Compatibility names (some widgets take them directly).
 #[allow(dead_code)] // compatibility alias for widgets
@@ -77,13 +87,14 @@ pub const T_HINT: f32 = 11.0;
 pub const T_SMALL: f32 = 12.0;
 pub const T_BODY: f32 = 13.0;
 pub const T_MEDIUM: f32 = 15.0;
-pub const T_TITLE: f32 = 18.0;
 pub const T_HEADING: f32 = 22.0;
 pub const T_HERO: f32 = 28.0;
 
-/// Grid/frame: sidebar 232, topbar 56, statusbar 28, rail 64.
+/// Grid/frame: sidebar is user-resizable 76..=232 px (labels from
+/// 212 px, below that icons + help marks only), topbar 56, statusbar 28.
 pub const SIDEBAR_W: f32 = 232.0;
-pub const RAIL_W: f32 = 64.0;
+pub const SIDEBAR_MIN_W: f32 = 76.0;
+pub const SIDEBAR_LABEL_MIN_W: f32 = 212.0;
 pub const TOPBAR_H: f32 = 56.0;
 pub const STATUSBAR_H: f32 = 28.0;
 pub const RADIUS_S: f32 = 8.0;
@@ -101,8 +112,8 @@ pub fn app_theme(dark: bool) -> Theme {
         }
     } else {
         iced::theme::Palette {
-            background: hex(0xF4, 0xF6, 0xFA),
-            text: hex(0x10, 0x15, 0x1F),
+            background: BG_LIGHT,
+            text: TEXT_LIGHT,
             primary: ACCENT_LIGHT,
             success: SUCCESS_LIGHT,
             danger: DANGER_LIGHT,
@@ -122,21 +133,82 @@ fn dark_flag(theme: &Theme) -> bool {
     palette_is_dark(&theme.palette())
 }
 
+/// Semantic colors picked for the active theme (the bright dark-theme
+/// variants are unreadable on white, so views should use these helpers).
+pub fn success_color(theme: &Theme) -> Color {
+    if dark_flag(theme) {
+        SUCCESS
+    } else {
+        SUCCESS_LIGHT
+    }
+}
+
+pub fn warning_color(theme: &Theme) -> Color {
+    if dark_flag(theme) {
+        WARNING
+    } else {
+        WARNING_LIGHT
+    }
+}
+
+pub fn danger_color(theme: &Theme) -> Color {
+    if dark_flag(theme) {
+        DANGER
+    } else {
+        DANGER_LIGHT
+    }
+}
+
+/// Semantic color when only the dark/light flag is available (canvas
+/// widgets built before a `Theme` exists in the view function).
+pub fn success_for(dark: bool) -> Color {
+    if dark {
+        SUCCESS
+    } else {
+        SUCCESS_LIGHT
+    }
+}
+
+pub fn warning_for(dark: bool) -> Color {
+    if dark {
+        WARNING
+    } else {
+        WARNING_LIGHT
+    }
+}
+
+pub fn danger_for(dark: bool) -> Color {
+    if dark {
+        DANGER
+    } else {
+        DANGER_LIGHT
+    }
+}
+
+pub fn info_for(dark: bool) -> Color {
+    if dark {
+        INFO
+    } else {
+        INFO_LIGHT
+    }
+}
+
+pub fn muted_for(dark: bool) -> Color {
+    if dark {
+        TEXT_MUTED
+    } else {
+        TEXT_MUTED_LIGHT
+    }
+}
+
 /// Card surface: in dark — SURFACE (#12161F ≈ mix 0.032),
-/// border BORDER (mix 0.14); radius 12.
+/// border BORDER (mix 0.14); radius 12. In light — pure white cards
+/// on the cooler canvas with a clearly visible border.
 pub fn card_style(theme: &Theme) -> container::Style {
     let p = theme.palette();
     let dark = palette_is_dark(&p);
-    let bg = if dark {
-        SURFACE
-    } else {
-        mix(p.background, p.text, 0.05)
-    };
-    let border = if dark {
-        BORDER
-    } else {
-        mix(p.background, p.text, 0.20)
-    };
+    let bg = if dark { SURFACE } else { CARD_LIGHT };
+    let border = if dark { BORDER } else { BORDER_LIGHT };
     container::Style {
         background: Some(Background::Color(bg)),
         text_color: Some(p.text),
@@ -145,7 +217,15 @@ pub fn card_style(theme: &Theme) -> container::Style {
             width: 1.0,
             radius: RADIUS_M.into(),
         },
-        ..container::Style::default()
+        shadow: if dark {
+            iced::Shadow::default()
+        } else {
+            iced::Shadow {
+                color: Color::from_rgba(0.06, 0.10, 0.18, 0.08),
+                offset: iced::Vector::new(0.0, 2.0),
+                blur_radius: 8.0,
+            }
+        },
     }
 }
 
@@ -153,16 +233,8 @@ pub fn card_style(theme: &Theme) -> container::Style {
 pub fn surface2_style(theme: &Theme) -> container::Style {
     let p = theme.palette();
     let dark = palette_is_dark(&p);
-    let bg = if dark {
-        SURFACE2
-    } else {
-        mix(p.background, p.text, 0.09)
-    };
-    let border = if dark {
-        BORDER
-    } else {
-        mix(p.background, p.text, 0.20)
-    };
+    let bg = if dark { SURFACE2 } else { SURFACE2_LIGHT };
+    let border = if dark { BORDER } else { BORDER_LIGHT };
     container::Style {
         background: Some(Background::Color(bg)),
         text_color: Some(p.text),
@@ -179,40 +251,61 @@ pub fn surface2_style(theme: &Theme) -> container::Style {
 pub fn overlay_style(theme: &Theme) -> container::Style {
     let p = theme.palette();
     let dark = palette_is_dark(&p);
-    let bg = if dark {
-        OVERLAY
-    } else {
-        mix(p.background, p.text, 0.12)
-    };
+    let bg = if dark { OVERLAY } else { OVERLAY_LIGHT };
     let border = if dark {
         BORDER_HOVER
     } else {
-        mix(p.background, p.text, 0.30)
+        BORDER_HOVER_LIGHT
     };
     container::Style {
         background: Some(Background::Color(bg)),
         text_color: Some(p.text),
         border: Border {
             color: border,
-            width: 1.0,
+            width: if dark { 1.0 } else { 1.5 },
             radius: RADIUS_L.into(),
         },
         shadow: iced::Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if dark { 0.45 } else { 0.18 }),
+            color: Color::from_rgba(0.02, 0.05, 0.12, if dark { 0.45 } else { 0.22 }),
             offset: iced::Vector::new(0.0, 8.0),
             blur_radius: 24.0,
         },
     }
 }
 
-/// Muted text (captions, explanations): TEXT_DIM in dark.
+/// Compact status-bar notification pill: kind-tinted OVERLAY surface with
+/// a matching border; designed to fit inside the 28px bottom bar.
+pub fn status_toast_style(accent: Color) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let p = theme.palette();
+        let dark = palette_is_dark(&p);
+        let bg = if dark {
+            mix(OVERLAY, accent, 0.14)
+        } else {
+            mix(OVERLAY_LIGHT, accent, 0.12)
+        };
+        let border = mix(bg, accent, if dark { 0.55 } else { 0.70 });
+        container::Style {
+            background: Some(Background::Color(bg)),
+            text_color: Some(p.text),
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..container::Style::default()
+        }
+    }
+}
+
+/// Muted text (captions, explanations): TEXT_DIM in dark, dark slate in light.
 pub fn muted_style(theme: &Theme) -> text::Style {
     let p = theme.palette();
     text::Style {
         color: Some(if palette_is_dark(&p) {
             TEXT_DIM
         } else {
-            mix(p.background, p.text, 0.52)
+            TEXT_DIM_LIGHT
         }),
     }
 }
@@ -224,7 +317,7 @@ pub fn faint_style(theme: &Theme) -> text::Style {
         color: Some(if palette_is_dark(&p) {
             TEXT_MUTED
         } else {
-            mix(p.background, p.text, 0.40)
+            TEXT_MUTED_LIGHT
         }),
     }
 }
@@ -238,23 +331,19 @@ pub fn accent_style(theme: &Theme) -> text::Style {
 
 pub fn danger_style(theme: &Theme) -> text::Style {
     text::Style {
-        color: Some(theme.palette().danger),
+        color: Some(danger_color(theme)),
     }
 }
 
 pub fn success_style(theme: &Theme) -> text::Style {
     text::Style {
-        color: Some(theme.palette().success),
+        color: Some(success_color(theme)),
     }
 }
 
 pub fn warning_style(theme: &Theme) -> text::Style {
     text::Style {
-        color: Some(if palette_is_dark(&theme.palette()) {
-            WARNING
-        } else {
-            WARNING_LIGHT
-        }),
+        color: Some(warning_color(theme)),
     }
 }
 
@@ -297,12 +386,12 @@ pub fn ghost_style(theme: &Theme, status: button::Status) -> button::Style {
     let p = theme.palette();
     let dark = palette_is_dark(&p);
     let bg = match status {
-        button::Status::Hovered => mix(p.background, p.text, 0.068),
-        button::Status::Pressed => mix(p.background, p.text, 0.10),
+        button::Status::Hovered => mix(p.background, p.text, if dark { 0.068 } else { 0.08 }),
+        button::Status::Pressed => mix(p.background, p.text, if dark { 0.10 } else { 0.13 }),
         _ => Color::TRANSPARENT,
     };
     let border_c = match status {
-        button::Status::Hovered => mix(p.background, p.text, 0.21),
+        button::Status::Hovered => mix(p.background, p.text, if dark { 0.21 } else { 0.32 }),
         _ => Color::TRANSPARENT,
     };
     button::Style {
@@ -311,7 +400,7 @@ pub fn ghost_style(theme: &Theme, status: button::Status) -> button::Style {
         } else {
             None
         },
-        text_color: mix(p.background, p.text, if dark { 0.85 } else { 0.80 }),
+        text_color: mix(p.background, p.text, if dark { 0.85 } else { 0.95 }),
         border: Border {
             color: border_c,
             width: 1.0,
@@ -337,21 +426,29 @@ pub fn nav_style_focused(
         let dark = palette_is_dark(&p);
         let (bg, fg, border_c, border_w) = if active {
             (
-                mix(p.background, p.primary, if dark { 0.16 } else { 0.12 }),
+                mix(p.background, p.primary, 0.16),
                 p.primary,
                 p.primary,
                 1.0,
             )
         } else {
             let bg = match status {
-                button::Status::Hovered => mix(p.background, p.text, 0.06),
-                button::Status::Pressed => mix(p.background, p.text, 0.10),
+                button::Status::Hovered => {
+                    mix(p.background, p.text, if dark { 0.06 } else { 0.09 })
+                }
+                button::Status::Pressed => {
+                    mix(p.background, p.text, if dark { 0.10 } else { 0.14 })
+                }
                 _ => p.background,
             };
             (
                 bg,
-                mix(p.background, p.text, if dark { 0.75 } else { 0.62 }),
-                mix(p.background, p.text, if dark { 0.14 } else { 0.20 }),
+                mix(p.background, p.text, if dark { 0.75 } else { 0.84 }),
+                if dark {
+                    mix(p.background, p.text, 0.14)
+                } else {
+                    BORDER_LIGHT
+                },
                 if focused { 2.0 } else { 1.0 },
             )
         };
@@ -381,20 +478,23 @@ pub fn chip_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::St
         let dark = palette_is_dark(&p);
         let border_color = if active {
             p.primary
+        } else if dark {
+            mix(p.background, p.text, 0.14)
         } else {
-            mix(p.background, p.text, if dark { 0.14 } else { 0.20 })
+            BORDER_LIGHT
         };
         let bg = match status {
-            button::Status::Hovered => mix(p.background, p.text, 0.068),
-            button::Status::Pressed => mix(p.background, p.text, 0.10),
-            _ => mix(p.background, p.text, if active { 0.05 } else { 0.032 }),
+            button::Status::Hovered => mix(p.background, p.text, if dark { 0.068 } else { 0.09 }),
+            button::Status::Pressed => mix(p.background, p.text, if dark { 0.10 } else { 0.14 }),
+            _ if active => mix(p.background, p.primary, if dark { 0.05 } else { 0.14 }),
+            _ => mix(p.background, p.text, if dark { 0.032 } else { 0.05 }),
         };
         button::Style {
             background: Some(Background::Color(bg)),
             text_color: if active {
                 p.primary
             } else {
-                mix(p.background, p.text, if dark { 0.8 } else { 0.7 })
+                mix(p.background, p.text, if dark { 0.8 } else { 0.9 })
             },
             border: Border {
                 color: border_color,
@@ -411,20 +511,24 @@ pub fn secondary_style(theme: &Theme, status: button::Status) -> button::Style {
     let p = theme.palette();
     let dark = palette_is_dark(&p);
     let bg = match status {
-        button::Status::Hovered => mix(p.background, p.text, 0.068),
-        button::Status::Pressed => mix(p.background, p.text, 0.10),
-        button::Status::Disabled => mix(p.background, p.text, 0.03),
-        _ => mix(p.background, p.text, 0.045),
+        button::Status::Hovered => mix(p.background, p.text, if dark { 0.068 } else { 0.10 }),
+        button::Status::Pressed => mix(p.background, p.text, if dark { 0.10 } else { 0.14 }),
+        button::Status::Disabled => mix(p.background, p.text, if dark { 0.03 } else { 0.04 }),
+        _ => mix(p.background, p.text, if dark { 0.045 } else { 0.075 }),
     };
     button::Style {
         background: Some(Background::Color(bg)),
         text_color: if status == button::Status::Disabled {
-            mix(p.background, p.text, 0.35)
+            mix(p.background, p.text, if dark { 0.35 } else { 0.46 })
         } else {
             p.text
         },
         border: Border {
-            color: mix(p.background, p.text, if dark { 0.14 } else { 0.22 }),
+            color: if dark {
+                mix(p.background, p.text, 0.14)
+            } else {
+                BORDER_LIGHT
+            },
             width: 1.0,
             radius: RADIUS_S.into(),
         },
@@ -435,16 +539,17 @@ pub fn secondary_style(theme: &Theme, status: button::Status) -> button::Style {
 /// Dangerous action (delete, confirm deletion).
 pub fn danger_style_button(theme: &Theme, status: button::Status) -> button::Style {
     let p = theme.palette();
+    let dark = palette_is_dark(&p);
     let bg = match status {
-        button::Status::Hovered => mix(p.background, p.danger, 0.22),
-        button::Status::Pressed => mix(p.background, p.danger, 0.30),
-        _ => mix(p.background, p.danger, 0.12),
+        button::Status::Hovered => mix(p.background, p.danger, if dark { 0.22 } else { 0.20 }),
+        button::Status::Pressed => mix(p.background, p.danger, if dark { 0.30 } else { 0.28 }),
+        _ => mix(p.background, p.danger, if dark { 0.12 } else { 0.10 }),
     };
     button::Style {
         background: Some(Background::Color(bg)),
         text_color: p.danger,
         border: Border {
-            color: mix(p.background, p.danger, 0.4),
+            color: mix(p.background, p.danger, if dark { 0.4 } else { 0.65 }),
             width: 1.0,
             radius: RADIUS_S.into(),
         },
@@ -459,7 +564,7 @@ pub fn scrollable_style(theme: &Theme, status: scrollable::Status) -> scrollable
     let p = theme.palette();
     let dark = dark_flag(theme);
     let thumb = match status {
-        scrollable::Status::Active => mix(p.background, p.text, 0.14),
+        scrollable::Status::Active => mix(p.background, p.text, if dark { 0.14 } else { 0.30 }),
         scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. } => p.primary,
     };
     let rail = |color: Color| scrollable::Rail {
@@ -516,7 +621,7 @@ pub fn slider_style(theme: &Theme, status: slider::Status) -> slider::Style {
     let empty = if dark {
         BORDER
     } else {
-        mix(p.background, p.text, 0.18)
+        mix(p.background, p.text, 0.32)
     };
     let border_w = if status == slider::Status::Dragged {
         2.0
@@ -548,15 +653,23 @@ pub fn text_input_style(theme: &Theme, status: text_input::Status) -> text_input
     let dark = dark_flag(theme);
     let border_c = match status {
         text_input::Status::Focused => p.primary,
-        text_input::Status::Hovered => mix(p.background, p.text, 0.21),
-        _ => mix(p.background, p.text, 0.14),
+        text_input::Status::Hovered => {
+            if dark {
+                mix(p.background, p.text, 0.21)
+            } else {
+                BORDER_HOVER_LIGHT
+            }
+        }
+        _ => {
+            if dark {
+                mix(p.background, p.text, 0.14)
+            } else {
+                BORDER_LIGHT
+            }
+        }
     };
     text_input::Style {
-        background: Background::Color(if dark {
-            SURFACE
-        } else {
-            mix(p.background, p.text, 0.06)
-        }),
+        background: Background::Color(if dark { SURFACE } else { CARD_LIGHT }),
         border: Border {
             color: border_c,
             width: if status == text_input::Status::Focused {
@@ -566,8 +679,16 @@ pub fn text_input_style(theme: &Theme, status: text_input::Status) -> text_input
             },
             radius: RADIUS_S.into(),
         },
-        icon: mix(p.background, p.text, 0.6),
-        placeholder: mix(p.background, p.text, 0.38),
+        icon: if dark {
+            mix(p.background, p.text, 0.6)
+        } else {
+            TEXT_DIM_LIGHT
+        },
+        placeholder: if dark {
+            mix(p.background, p.text, 0.38)
+        } else {
+            TEXT_MUTED_LIGHT
+        },
         value: p.text,
         selection: p.primary,
     }
@@ -602,6 +723,44 @@ mod tests {
     fn themes_have_opposite_darkness() {
         assert!(palette_is_dark(&app_theme(true).palette()));
         assert!(!palette_is_dark(&app_theme(false).palette()));
+    }
+
+    fn linear_channel(c: f32) -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn luminance(c: Color) -> f32 {
+        0.2126 * linear_channel(c.r) + 0.7152 * linear_channel(c.g) + 0.0722 * linear_channel(c.b)
+    }
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (la, lb) = (luminance(a), luminance(b));
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn light_theme_has_strong_contrast() {
+        assert!(contrast(TEXT_LIGHT, CARD_LIGHT) >= 12.0);
+        assert!(contrast(TEXT_DIM_LIGHT, CARD_LIGHT) >= 7.0);
+        assert!(contrast(TEXT_MUTED_LIGHT, BG_LIGHT) >= 4.5);
+        assert!(contrast(BORDER_LIGHT, CARD_LIGHT) >= 1.5);
+        for (name, color) in [
+            ("accent", ACCENT_LIGHT),
+            ("success", SUCCESS_LIGHT),
+            ("warning", WARNING_LIGHT),
+            ("danger", DANGER_LIGHT),
+            ("info", INFO_LIGHT),
+        ] {
+            assert!(
+                contrast(color, CARD_LIGHT) >= 4.5,
+                "{name} contrast on white is too low"
+            );
+        }
     }
 
     #[test]

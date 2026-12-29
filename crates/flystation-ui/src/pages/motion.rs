@@ -6,6 +6,7 @@
 
 use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::theme;
+use crate::widgets::help_tip::help_tip;
 use crate::widgets::number_field::number_field;
 use flystation_ipc::MotionSettings;
 use iced::widget::{button, checkbox, column, row, text, text_input};
@@ -50,7 +51,6 @@ pub enum MotionMessage {
     MouseStickInvertY(bool),
     MouseStickSensitivity(String),
     MouseStickDecay(String),
-    ResetVader4Pro,
     /// Slider release: commit the transient series as one undo step.
     SliderReleased,
     /// Manual number entry (sliders): clicking the number opens a field,
@@ -117,33 +117,33 @@ pub fn view<'a>(
         };
         column![
             row![
-                text("Стик gyro").size(13).style(theme::muted_style),
+                text(crate::i18n::tr("Стик gyro", "Gyro stick")).size(13).style(theme::muted_style),
                 stick_chip(
-                    "левый",
+                    crate::i18n::tr("левый", "left"),
                     m.gyro.stick_side == StickSide::Left,
                     MotionMessage::GyroStickSide(StickSide::Left),
                 ),
                 stick_chip(
-                    "правый",
+                    crate::i18n::tr("правый", "right"),
                     m.gyro.stick_side == StickSide::Right,
                     MotionMessage::GyroStickSide(StickSide::Right),
                 ),
-                text("Слияние").size(13).style(theme::muted_style),
+                text(crate::i18n::tr("Слияние", "Merge")).size(13).style(theme::muted_style),
                 stick_chip(
-                    "заменить",
+                    crate::i18n::tr("заменить", "replace"),
                     m.gyro.stick_merge == GyroStickMerge::Replace,
                     MotionMessage::GyroStickMerge(GyroStickMerge::Replace),
                 ),
                 stick_chip(
-                    "добавить",
+                    crate::i18n::tr("добавить", "add"),
                     m.gyro.stick_merge == GyroStickMerge::Add,
                     MotionMessage::GyroStickMerge(GyroStickMerge::Add),
                 ),
             ]
             .spacing(8),
             row![
-                text(format!(
-                    "Фильтр стика (jitter↔smooth): {:.2}",
+                text(crate::tr_format!(
+                    "Фильтр стика (jitter↔smooth): {:.2}", "Stick filter (jitter↔smooth): {:.2}",
                     m.gyro.stick_filter
                 )),
                 iced::widget::slider(
@@ -162,7 +162,7 @@ pub fn view<'a>(
             ]
             .spacing(8),
             row![
-                text(format!("Зона отклонения стика: {:.2}", m.gyro.stick_deadzone)),
+                text(crate::tr_format!("Зона отклонения стика: {:.2}", "Stick deflection deadzone: {:.2}", m.gyro.stick_deadzone)),
                 iced::widget::slider(
                     0.0..=0.3,
                     m.gyro.stick_deadzone,
@@ -179,7 +179,7 @@ pub fn view<'a>(
             ]
             .spacing(8),
             row![
-                text(format!("Кривая отклика стика: {:.1}", m.gyro.stick_curve)),
+                text(crate::tr_format!("Кривая отклика стика: {:.1}", "Stick response curve: {:.1}", m.gyro.stick_curve)),
                 iced::widget::slider(
                     0.3..=3.0,
                     m.gyro.stick_curve,
@@ -196,8 +196,8 @@ pub fn view<'a>(
             ]
             .spacing(8),
             row![
-                text(format!(
-                    "Точность мелких движений: {:.2}",
+                text(crate::tr_format!(
+                    "Точность мелких движений: {:.2}", "Fine movement precision: {:.2}",
                     m.gyro.stick_precision
                 )),
                 iced::widget::slider(
@@ -216,7 +216,7 @@ pub fn view<'a>(
             ]
             .spacing(8),
             row![
-                text(format!("Мёртвая зона игры: {:.2}", m.gyro.game_deadzone)),
+                text(crate::tr_format!("Мёртвая зона игры: {:.2}", "Game deadzone: {:.2}", m.gyro.game_deadzone)),
                 iced::widget::slider(
                     0.0..=0.5,
                     m.gyro.game_deadzone,
@@ -233,7 +233,7 @@ pub fn view<'a>(
             ]
             .spacing(8),
             row![
-                text(format!("Кривая игры: {:.1}", m.gyro.game_curve)),
+                text(crate::tr_format!("Кривая игры: {:.1}", "Game curve: {:.1}", m.gyro.game_curve)),
                 iced::widget::slider(
                     1.0..=3.0,
                     m.gyro.game_curve,
@@ -250,33 +250,26 @@ pub fn view<'a>(
             ]
             .spacing(8),
             row![
-                text("Компенсация игры").size(13).style(theme::muted_style),
+                text(crate::i18n::tr("Компенсация игры", "Game compensation")).size(13).style(theme::muted_style),
                 stick_chip(
-                    "выкл",
+                    crate::i18n::tr("выкл", "off"),
                     preset_active(0.0, 1.0),
                     MotionMessage::GyroGamePreset(0.0, 1.0),
                 ),
                 stick_chip(
-                    "консольная",
+                    crate::i18n::tr("консольная", "console"),
                     preset_active(0.15, 2.0),
                     MotionMessage::GyroGamePreset(0.15, 2.0),
                 ),
                 stick_chip(
-                    "линейная",
+                    crate::i18n::tr("линейная", "linear"),
                     preset_active(0.05, 1.0),
                     MotionMessage::GyroGamePreset(0.05, 1.0),
                 ),
+                help_tip(crate::i18n::tr("«Точность мелких движений» (0–1) действует по всей цепочке и заметна во всём диапазоне: входная мёртвая зона гироскопа снижается до 90% и смягчается в плавный вход, мелкие отклонения стика дополнительно усиливаются до 4× (крупные движения не затрагиваются), зона отклонения стика тоже снижается. Сенсор квантует ~2.2 °/с, а зона по умолчанию 3 °/с съедает самый мелкий шаг — на 1.0 он проходит почти полностью. Цена высоких значений — больший шум покоя (усредняется сглаживанием/фильтром). Для самого тонкого прицела снижайте «Мёртвую зону gyro» вместе с этим. Компенсация гасит мёртвую зону и кривую стика В ИГРЕ, чтобы мелкое движение гироскопа не терялось. «консольная» ≈ зона 0.15 / кривая 2, «линейная» ≈ зона 0.05 / кривая 1. Зону отклонения стика выше держите 0, иначе они конфликтуют. Сглаживание 0 — raw/минимальная задержка. «Добавить» — гироскоп поверх физического стика; flick stick идёт в тот же стик. Полное отклонение ( °/с) — в расширенных настройках аналогов.", "“Fine movement precision” (0–1) affects the whole chain across the full range: the gyro input deadzone is reduced by up to 90% and softened into a gradual onset, small stick deflections get up to 4× extra gain (large movements are unaffected), and the stick deflection deadzone is reduced too. The sensor quantizes at ~2.2 °/s, while the default 3 °/s deadzone swallows the smallest step — at 1.0 it passes almost completely. Higher values cost more resting noise (averaged by smoothing/filtering). For the finest aiming, lower “Gyro deadzone” along with this. Compensation cancels the stick deadzone and curve IN THE GAME so small gyro movement is not lost. “console” ≈ deadzone 0.15 / curve 2, “linear” ≈ deadzone 0.05 / curve 1. Keep the stick deflection deadzone above at 0, otherwise they conflict. Smoothing 0 means raw/minimal latency. “add” puts gyro on top of the physical stick; flick stick goes to the same stick. Full deflection (°/s) is in the advanced analog settings.")),
             ]
-            .spacing(8),
-            text("«Точность мелких движений» (0–1) действует по всей цепочке и заметна во всём диапазоне: входная мёртвая зона гироскопа снижается до 90% и смягчается в плавный вход, мелкие отклонения стика дополнительно усиливаются до 4× (крупные движения не затрагиваются), зона отклонения стика тоже снижается. Сенсор квантует ~2.2 °/с, а зона по умолчанию 3 °/с съедает самый мелкий шаг — на 1.0 он проходит почти полностью. Цена высоких значений — больший шум покоя (усредняется сглаживанием/фильтром). Для самого тонкого прицела снижайте «Мёртвую зону gyro» вместе с этим.")
-                .size(12)
-                .style(theme::muted_style),
-            text("Компенсация гасит мёртвую зону и кривую стика В ИГРЕ, чтобы мелкое движение гироскопа не терялось. «консольная» ≈ зона 0.15 / кривая 2, «линейная» ≈ зона 0.05 / кривая 1. Зону отклонения стика выше держите 0, иначе они конфликтуют. Сглаживание 0 — raw/минимальная задержка.")
-                .size(12)
-                .style(theme::muted_style),
-            text("«Добавить» — гироскоп поверх физического стика; flick stick идёт в тот же стик. Полное отклонение ( °/с) — в расширенных настройках аналогов.")
-                .size(12)
-                .style(theme::muted_style),
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
         ]
         .spacing(8)
         .into()
@@ -285,26 +278,39 @@ pub fn view<'a>(
     };
     column![
         text("Gyro").size(14),
-        checkbox("Gyro включён", m.gyro.enabled).on_toggle(MotionMessage::GyroEnabled),
+        checkbox(
+            crate::i18n::tr("Gyro включён", "Gyro enabled"),
+            m.gyro.enabled
+        )
+        .on_toggle(MotionMessage::GyroEnabled),
         row![
-            text("Цель gyro").size(13).style(theme::muted_style),
+            text(crate::i18n::tr("Цель gyro", "Gyro target"))
+                .size(13)
+                .style(theme::muted_style),
             target_chip(
-                "мышь",
+                crate::i18n::tr("мышь", "mouse"),
                 m.gyro.target == GyroTarget::Mouse,
                 GyroTarget::Mouse
             ),
             target_chip(
-                "стик",
+                crate::i18n::tr("стик", "stick"),
                 m.gyro.target == GyroTarget::Stick,
                 GyroTarget::Stick
             ),
         ]
         .spacing(8),
-        checkbox("Инверсия X", m.gyro.invert_x).on_toggle(MotionMessage::GyroInvertX),
-        checkbox("Инверсия Y", m.gyro.invert_y).on_toggle(MotionMessage::GyroInvertY),
-        checkbox("Инверсия Z", m.gyro.invert_z).on_toggle(MotionMessage::GyroInvertZ),
+        checkbox(crate::i18n::tr("Инверсия X", "Invert X"), m.gyro.invert_x)
+            .on_toggle(MotionMessage::GyroInvertX),
+        checkbox(crate::i18n::tr("Инверсия Y", "Invert Y"), m.gyro.invert_y)
+            .on_toggle(MotionMessage::GyroInvertY),
+        checkbox(crate::i18n::tr("Инверсия Z", "Invert Z"), m.gyro.invert_z)
+            .on_toggle(MotionMessage::GyroInvertZ),
         row![
-            text(format!("Чувствительность X: {:.1}", m.gyro.sensitivity_x)),
+            text(crate::tr_format!(
+                "Чувствительность X: {:.1}",
+                "Sensitivity X: {:.1}",
+                m.gyro.sensitivity_x
+            )),
             iced::widget::slider(
                 0.0..=20.0,
                 m.gyro.sensitivity_x,
@@ -321,7 +327,11 @@ pub fn view<'a>(
         ]
         .spacing(8),
         row![
-            text(format!("Чувствительность Y: {:.1}", m.gyro.sensitivity_y)),
+            text(crate::tr_format!(
+                "Чувствительность Y: {:.1}",
+                "Sensitivity Y: {:.1}",
+                m.gyro.sensitivity_y
+            )),
             iced::widget::slider(
                 0.0..=20.0,
                 m.gyro.sensitivity_y,
@@ -338,7 +348,11 @@ pub fn view<'a>(
         ]
         .spacing(8),
         row![
-            text(format!("Мёртвая зона: {:.1} °/с", m.gyro.deadzone_dps)),
+            text(crate::tr_format!(
+                "Мёртвая зона: {:.1} °/с",
+                "Deadzone: {:.1} °/s",
+                m.gyro.deadzone_dps
+            )),
             iced::widget::slider(0.0..=20.0, m.gyro.deadzone_dps, MotionMessage::GyroDeadzone)
                 .style(theme::slider_style)
                 .step(0.5_f32)
@@ -351,7 +365,11 @@ pub fn view<'a>(
         ]
         .spacing(8),
         row![
-            text(format!("Сглаживание: {:.2}", m.gyro.smoothing)),
+            text(crate::tr_format!(
+                "Сглаживание: {:.2}",
+                "Smoothing: {:.2}",
+                m.gyro.smoothing
+            )),
             iced::widget::slider(0.0..=0.95, m.gyro.smoothing, MotionMessage::GyroSmoothing)
                 .style(theme::slider_style)
                 .step(0.05_f32)
@@ -364,39 +382,39 @@ pub fn view<'a>(
         ]
         .spacing(8),
         stick_block,
-        text("Мышь в стик").size(14),
-        checkbox("Мышь в стик включён", m.mouse_to_stick.enabled)
-            .on_toggle(MotionMessage::MouseStickEnabled),
-        checkbox("Инверсия X", m.mouse_to_stick.invert_x)
-            .on_toggle(MotionMessage::MouseStickInvertX),
-        checkbox("Инверсия Y", m.mouse_to_stick.invert_y)
-            .on_toggle(MotionMessage::MouseStickInvertY),
+        text(crate::i18n::tr("Мышь в стик", "Mouse to stick")).size(14),
+        checkbox(
+            crate::i18n::tr("Мышь в стик включён", "Mouse to stick enabled"),
+            m.mouse_to_stick.enabled
+        )
+        .on_toggle(MotionMessage::MouseStickEnabled),
+        checkbox(
+            crate::i18n::tr("Инверсия X", "Invert X"),
+            m.mouse_to_stick.invert_x
+        )
+        .on_toggle(MotionMessage::MouseStickInvertX),
+        checkbox(
+            crate::i18n::tr("Инверсия Y", "Invert Y"),
+            m.mouse_to_stick.invert_y
+        )
+        .on_toggle(MotionMessage::MouseStickInvertY),
         row![
-            text("Чувствительность:"),
+            text(crate::i18n::tr("Чувствительность:", "Sensitivity:")),
             text_input("0.005", mouse_sensitivity_text)
                 .style(theme::text_input_style)
                 .on_input(MotionMessage::MouseStickSensitivity),
         ]
         .spacing(8),
         row![
-            text("Возврат к центру, мс:"),
+            text(crate::i18n::tr(
+                "Возврат к центру, мс:",
+                "Return to center, ms:"
+            )),
             text_input("300", decay_text)
                 .style(theme::text_input_style)
                 .on_input(MotionMessage::MouseStickDecay),
         ]
         .spacing(8),
-        row![
-            button(text("Сброс к Vader 4 Pro").size(13))
-                .style(theme::secondary_style)
-                .padding([5, 12])
-                .on_press(MotionMessage::ResetVader4Pro),
-            text("Применение — кнопкой «Применить» в шапке")
-                .size(12)
-                .style(theme::muted_style),
-        ]
-        .spacing(8)
-        .align_y(iced::Alignment::Center)
-        .wrap(),
     ]
     .spacing(8)
     .into()

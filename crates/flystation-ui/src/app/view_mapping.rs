@@ -1,4 +1,5 @@
 use super::*;
+use crate::widgets::help_tip::help_tip;
 use iced::widget::column;
 
 /// Compact device chip for the top bar: name, connection kind,
@@ -28,9 +29,9 @@ pub(crate) fn device_chip_text(state: &FlyStation) -> String {
         .map(|b| {
             if is_switch_pro(state) {
                 if b == 6 {
-                    "зарядка".to_string()
+                    crate::i18n::tr("зарядка", "charging").to_string()
                 } else {
-                    format!("уровень {b}/5")
+                    crate::tr_format!("уровень {b}/5", "level {b}/5")
                 }
             } else {
                 format!("{b}%")
@@ -51,7 +52,6 @@ pub(crate) fn device_chip_text(state: &FlyStation) -> String {
 /// gyro as numbers (mono), polling Hz and latency from DaemonStatus, recording
 /// 10 s → CSV. Sticking/drift is highlighted with a warning.
 pub(crate) fn tester_view(state: &FlyStation) -> Element<'_, Message> {
-    let lang = state.app_settings.lang;
     let live = state.live_state.as_ref();
     let pressed: Vec<String> = live.map(|l| l.buttons.clone()).unwrap_or_default();
     let mut grid = row![].spacing(6);
@@ -67,8 +67,8 @@ pub(crate) fn tester_view(state: &FlyStation) -> Element<'_, Message> {
         grid = grid.push(btn);
     }
     let raw = match live {
-        Some(l) => format!(
-            "LX {:>6}  LY {:>6}   RX {:>6}  RY {:>6}\nLT {:>3}  RT {:>3}   hat {}\ngyro {:.2} {:.2} {:.2} °/s\naccel {:.2} {:.2} {:.2}\nбатарея {} · слой {}",
+        Some(l) => crate::tr_format!(
+            "LX {:>6}  LY {:>6}   RX {:>6}  RY {:>6}\nLT {:>3}  RT {:>3}   hat {}\ngyro {:.2} {:.2} {:.2} °/s\naccel {:.2} {:.2} {:.2}\nбатарея {} · слой {}", "LX {:>6}  LY {:>6}   RX {:>6}  RY {:>6}\nLT {:>3}  RT {:>3}   hat {}\ngyro {:.2} {:.2} {:.2} °/s\naccel {:.2} {:.2} {:.2}\nbattery {} · layer {}",
             l.lx,
             l.ly,
             l.rx,
@@ -85,7 +85,7 @@ pub(crate) fn tester_view(state: &FlyStation) -> Element<'_, Message> {
             l.battery.map(|b| format!("{b}%")).unwrap_or_else(|| "—".into()),
             l.active_layer
         ),
-        None => "нет живого состояния — включён ли живой монитор и подключён ли геймпад?"
+        None => crate::i18n::tr("нет живого состояния — включён ли живой монитор и подключён ли геймпад?", "no live state — is live monitoring on and the gamepad connected?")
             .to_string(),
     };
     // Stick drift at rest: nonzero deflection while the sticks are released.
@@ -96,22 +96,24 @@ pub(crate) fn tester_view(state: &FlyStation) -> Element<'_, Message> {
     let status = state.status.as_ref();
     let hz = status.map(|s| s.frames_hz).unwrap_or(0);
     let lat = status
-        .map(|s| format!("p50 {} мс", s.latency_p50_us / 1000))
+        .map(|s| crate::tr_format!("p50 {} мс", "p50 {} ms", s.latency_p50_us / 1000))
         .unwrap_or_else(|| "—".into());
     let mut col = column![
-        text(i18n::t(lang, "nav_tester")).size(theme::T_TITLE),
-        text(format!("Опрос: {hz} Hz · latency {lat}"))
-            .size(12)
-            .font(theme::MONO)
-            .style(theme::muted_style),
+        text(crate::tr_format!(
+            "Опрос: {hz} Hz · latency {lat}",
+            "Polling: {hz} Hz · latency {lat}"
+        ))
+        .size(12)
+        .font(theme::MONO)
+        .style(theme::muted_style),
         grid.wrap(),
         text(raw).size(12).font(theme::MONO),
     ]
     .spacing(10);
     if let Some(l) = drift {
         col = col.push(
-            text(format!(
-                "Стик дрейфует в покое (LX {} LY {} RX {} RY {}) — запустите калибровку: проверьте мёртвую зону в «Стиках»",
+            text(crate::tr_format!(
+                "Стик дрейфует в покое (LX {} LY {} RX {} RY {}) — запустите калибровку: проверьте мёртвую зону в «Стиках»", "Stick drifts at rest (LX {} LY {} RX {} RY {}) — run calibration: check the dead zone in “Sticks”",
                 l.lx, l.ly, l.rx, l.ry
             ))
             .size(12)
@@ -119,9 +121,13 @@ pub(crate) fn tester_view(state: &FlyStation) -> Element<'_, Message> {
         );
     }
     let mut rec = button(text(if state.tester_recording {
-        format!("Остановить запись… ({})", state.tester_samples.len())
+        crate::tr_format!(
+            "Остановить запись… ({})",
+            "Stop recording… ({})",
+            state.tester_samples.len()
+        )
     } else {
-        "Запись 10 с → экспорт CSV".to_string()
+        crate::i18n::tr("Запись 10 с → экспорт CSV", "Record 10 s → export CSV").to_string()
     }))
     .style(theme::primary_style)
     .padding([6, 14]);
@@ -129,8 +135,8 @@ pub(crate) fn tester_view(state: &FlyStation) -> Element<'_, Message> {
     col = col.push(rec);
     col.push(
         text(
-            "CSV пишется в файл из поля экспорта профилей (или flystation-tester.csv в рабочей папке). \
-             Во время записи навигация геймпадом по UI отключена.",
+            crate::i18n::tr("CSV пишется в файл из поля экспорта профилей (или flystation-tester.csv в рабочей папке). \
+             Во время записи навигация геймпадом по UI отключена.", "The CSV is written to the file from the profile export field (or flystation-tester.csv in the working folder). Gamepad navigation in the UI is disabled while recording."),
         )
         .size(12)
         .style(theme::muted_style),
@@ -139,18 +145,15 @@ pub(crate) fn tester_view(state: &FlyStation) -> Element<'_, Message> {
 }
 
 /// Mapping: pad card with profile and layer on the left, contextual
-/// inspector on the right; the section switcher is in the window header.
+/// inspector on the right; sections are switched in the sidebar.
 pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
     let Some(draft) = &state.draft else {
         return column![
-            text(
-                state
-                    .draft_error
-                    .clone()
-                    .unwrap_or_else(|| "профиль загружается…".to_string())
-            )
+            text(state.draft_error.clone().unwrap_or_else(|| {
+                crate::i18n::tr("профиль загружается…", "loading profile…").to_string()
+            }))
             .size(14),
-            button(text("Обновить").size(13))
+            button(text(crate::i18n::tr("Обновить", "Refresh")).size(13))
                 .style(theme::secondary_style)
                 .padding([5, 12])
                 .on_press(Message::Refresh),
@@ -231,27 +234,59 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         .into();
     let pad_canvas = pad_canvas.map(|name| Message::Layout(LayoutMessage::SelectButton(name)));
 
-    let mut view_row = row![app_chip(
-        "Сверху".to_string(),
-        pad_view == PadView::Top,
-        Message::Layout(LayoutMessage::SetView(PadView::Top)),
-    )]
-    .spacing(6)
-    .align_y(Alignment::Center);
-    if !xinput && !switch_pro && !(sony && !sony_edge) {
-        view_row = view_row.push(app_chip(
-            "Сзади (M1–M4)".to_string(),
-            pad_view == PadView::Back,
-            Message::Layout(LayoutMessage::SetView(PadView::Back)),
-        ));
-    }
-    let view_row = view_row
-        .push(
-            text("Нажмите кнопку на геймпаде — она подсветится")
-                .size(12)
-                .style(theme::muted_style),
+    let back_available = !xinput && !switch_pro && !(sony && !sony_edge);
+    let pad_tab = |label: &'static str, kind: Icon, view: PadView| {
+        button(
+            container(
+                row![
+                    icon::icon(
+                        kind,
+                        18.0,
+                        if pad_view == view {
+                            Tone::Accent
+                        } else {
+                            Tone::Muted
+                        },
+                    ),
+                    text(label).size(13),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
         )
-        .wrap();
+        .width(Length::Fill)
+        .height(Length::Fixed(40.0))
+        .style(theme::chip_style(pad_view == view))
+        .padding([0, 12])
+        .on_press(Message::Layout(LayoutMessage::SetView(view)))
+    };
+    let view_tabs: Element<'_, Message> = if back_available {
+        row![
+            pad_tab(
+                crate::i18n::tr("Сверху", "Top"),
+                Icon::PadFront,
+                PadView::Top
+            ),
+            pad_tab(
+                crate::i18n::tr("Сзади (M1–M4)", "Back (M1–M4)"),
+                Icon::PadBack,
+                PadView::Back
+            ),
+        ]
+        .spacing(8)
+        .into()
+    } else {
+        row![pad_tab(
+            crate::i18n::tr("Сверху", "Top"),
+            Icon::PadFront,
+            PadView::Top
+        )]
+        .into()
+    };
 
     let panel = match state.mapping_panel {
         MappingPanel::Gyro if xinput => MappingPanel::Button,
@@ -262,38 +297,83 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
         MappingPanel::Radial => MappingPanel::Radial,
         MappingPanel::Rumble => MappingPanel::Rumble,
         MappingPanel::RumblePatterns => MappingPanel::RumblePatterns,
-        MappingPanel::Bindings => MappingPanel::Bindings,
         MappingPanel::Tester => MappingPanel::Tester,
     };
-    let left = column![container(
-        column![
-            // Native (прямой) output semantics (user request 2026-12-20):
-            // the physical pad reaches games unmodified, so pad→pad
-            // mappings and stick processing cannot take effect — only
-            // keyboard/mouse side effects do. Say it at the mapping page
-            // instead of leaving it to TROUBLESHOOTING.md.
-            if profile.output_device == "native" {
-                text("Прямой вывод: физический пад идёт в игру напрямую. Назначения на кнопки геймпада и обработка стиков не работают — работают клавиши, мышь и макросы из клавиш/мыши.")
-                    .size(12)
-                    .style(|_| iced::widget::text::Style {
-                        color: Some(theme::WARNING),
-                    })
-            } else {
-                text("")
-            },
-            view_row,
-            pad_canvas
+    let mut pad_col = column![view_tabs].spacing(10).height(Length::Fill);
+    if profile.output_device == "native" {
+        pad_col = pad_col.push(
+            text(crate::i18n::tr("Прямой вывод: физический пад идёт в игру напрямую. Назначения на кнопки геймпада и обработка стиков не работают — работают клавиши, мышь и макросы из клавиш/мыши.", "Direct output: the physical pad goes straight to the game. Gamepad button assignments and stick processing do not work — keys, mouse, and key/mouse macros work."))
+                .size(12)
+                .style(theme::warning_style),
+        );
+    }
+    pad_col = pad_col.push(pad_canvas);
+    let pad_card = container(pad_col)
+        .style(theme::card_style)
+        .padding(14)
+        .width(Length::Fill)
+        .height(if state.bindings_open {
+            Length::FillPortion(6)
+        } else {
+            Length::Fill
+        });
+    let bindings_toggle = button(
+        row![
+            text(crate::i18n::tr("Список биндов", "Bindings list")).size(13),
+            iced::widget::horizontal_space().width(Length::Fill),
+            icon::icon(
+                if state.bindings_open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                12.0,
+                if state.bindings_open {
+                    Tone::Accent
+                } else {
+                    Tone::Text
+                },
+            ),
         ]
-            .spacing(10)
-            .height(Length::Fill),
+        .spacing(6)
+        .align_y(Alignment::Center),
     )
-    .style(theme::card_style)
-    .padding(14)
     .width(Length::Fill)
-    .height(Length::Fill),]
+    .style(theme::chip_style(state.bindings_open))
+    .padding([7, 12])
+    .on_press(Message::ToggleBindings);
+    let mut left = column![
+        pad_card,
+        row![
+            bindings_toggle,
+            help_tip(crate::i18n::tr("Нажмите кнопку на геймпаде — она подсветится на схеме. Список биндов показывает назначения текущего слоя; клик по строке открывает настройки выбранной кнопки.", "Press a button on the gamepad and it lights up on the diagram. The bindings list shows assignments for the current layer; clicking a row opens settings for that button.")),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    ]
     .spacing(12)
     .width(Length::FillPortion(9))
     .height(Length::Fill);
+    if state.bindings_open {
+        left = left.push(
+            container(
+                theme::thin_scrollable(
+                    layout::bindings_list(
+                        profile,
+                        &layer_name,
+                        &state.layout_search,
+                        caps.hidden_buttons,
+                    )
+                    .map(Message::Layout),
+                )
+                .height(Length::Fill),
+            )
+            .style(theme::card_style)
+            .padding(12)
+            .width(Length::Fill)
+            .height(Length::FillPortion(4)),
+        );
+    }
 
     let recording_view = state
         .macro_recording
@@ -371,7 +451,11 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
                 None => {
                     col = col.push(
                         text(state.motion_error.clone().unwrap_or_else(|| {
-                            "настройки движения недоступны — примените профиль".to_string()
+                            crate::i18n::tr(
+                                "настройки движения недоступны — примените профиль",
+                                "motion settings are unavailable — apply the profile",
+                            )
+                            .to_string()
                         }))
                         .size(13)
                         .style(theme::muted_style),
@@ -379,7 +463,10 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
                 }
             }
             col = col.push(disclosure_chip(
-                "Дополнительно: цель, flick, virtual gyro",
+                crate::i18n::tr(
+                    "Дополнительно: цель, flick, virtual gyro",
+                    "Advanced: target, flick, virtual gyro",
+                ),
                 state.gyro_advanced_open,
                 Message::ToggleGyroAdvanced,
             ));
@@ -427,16 +514,6 @@ pub(crate) fn mapping_view(state: &FlyStation) -> Element<'_, Message> {
                 number_edit: state.number_edit.as_ref(),
             })
             .map(Message::RumblePatterns)
-        }
-        MappingPanel::Bindings => {
-            let caps = capabilities(state);
-            layout::bindings_list(
-                profile,
-                &layer_name,
-                &state.layout_search,
-                caps.hidden_buttons,
-            )
-            .map(Message::Layout)
         }
         MappingPanel::Tester => tester_view(state),
     };

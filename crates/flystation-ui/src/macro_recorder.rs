@@ -185,18 +185,25 @@ pub fn recent_lines(events: &[InputEvent], start_wall_ms: u64, n: usize) -> Vec<
         .map(|e| {
             let t = e.timestamp_ms.saturating_sub(start_wall_ms) as f64 / 1000.0;
             if let Some(a) = e.analog {
-                format!(
+                crate::tr_format!(
                     "{t:.2} с — аналог L({}, {}) R({}, {}) LT {} RT {}",
-                    a.lx, a.ly, a.rx, a.ry, a.lt, a.rt
+                    "{t:.2} s — analog L({}, {}) R({}, {}) LT {} RT {}",
+                    a.lx,
+                    a.ly,
+                    a.rx,
+                    a.ry,
+                    a.lt,
+                    a.rt
                 )
             } else {
-                format!(
+                crate::tr_format!(
                     "{t:.2} с — {} {}",
+                    "{t:.2} s — {} {}",
                     e.button,
                     if e.pressed {
-                        "нажать"
+                        crate::i18n::tr("нажать", "press")
                     } else {
-                        "отпустить"
+                        crate::i18n::tr("отпустить", "release")
                     }
                 )
             }

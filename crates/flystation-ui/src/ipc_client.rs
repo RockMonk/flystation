@@ -29,8 +29,8 @@ pub struct DaemonSnapshot {
 async fn req(request: Request, timeout: Duration) -> Result<Response, String> {
     tokio::task::spawn_blocking(move || flystation_ipc::request(&request, timeout))
         .await
-        .map_err(|e| format!("IPC-задача прервана: {e}"))?
-        .map_err(|e| format!("сервис недоступен: {e}"))
+        .map_err(|e| crate::tr_format!("IPC-задача прервана: {e}", "IPC task interrupted: {e}"))?
+        .map_err(|e| crate::tr_format!("сервис недоступен: {e}", "service unavailable: {e}"))
 }
 
 pub async fn load_snapshot() -> DaemonSnapshot {
@@ -39,10 +39,9 @@ pub async fn load_snapshot() -> DaemonSnapshot {
     match req(Request::Status, timeout).await {
         Ok(resp) if resp.ok => snap.status = resp.status,
         Ok(resp) => {
-            snap.error = Some(
-                resp.error
-                    .unwrap_or_else(|| "сервис ответил ошибкой".into()),
-            );
+            snap.error = Some(resp.error.unwrap_or_else(|| {
+                crate::i18n::tr("сервис ответил ошибкой", "the service returned an error").into()
+            }));
             return snap;
         }
         Err(e) => {
@@ -58,20 +57,26 @@ pub async fn load_snapshot() -> DaemonSnapshot {
             snap.profile_stem = resp.profile_stem;
         }
         Ok(resp) => {
-            snap.profile_error = Some(
-                resp.error
-                    .unwrap_or_else(|| "сервис не вернул активный профиль".into()),
-            );
+            snap.profile_error = Some(resp.error.unwrap_or_else(|| {
+                crate::i18n::tr(
+                    "сервис не вернул активный профиль",
+                    "the service did not return the active profile",
+                )
+                .into()
+            }));
         }
         Err(e) => snap.profile_error = Some(e),
     }
     match req(Request::DeviceInfo, timeout).await {
         Ok(resp) if resp.ok => snap.device_info = resp.device_info,
         Ok(resp) => {
-            snap.device_info_error = Some(
-                resp.error
-                    .unwrap_or_else(|| "сервис не вернул информацию об устройстве".into()),
-            );
+            snap.device_info_error = Some(resp.error.unwrap_or_else(|| {
+                crate::i18n::tr(
+                    "сервис не вернул информацию об устройстве",
+                    "the service did not return device information",
+                )
+                .into()
+            }));
         }
         Err(e) => snap.device_info_error = Some(e),
     }
@@ -85,12 +90,16 @@ pub async fn load_snapshot() -> DaemonSnapshot {
 
 pub async fn load_live_state() -> Result<LiveState, String> {
     match req(Request::GetLiveState, Duration::from_millis(200)).await {
-        Ok(resp) if resp.ok => resp
-            .live_state
-            .ok_or_else(|| "сервис не вернул живое состояние".to_string()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "живое состояние недоступно".into())),
+        Ok(resp) if resp.ok => resp.live_state.ok_or_else(|| {
+            crate::i18n::tr(
+                "сервис не вернул живое состояние",
+                "the service did not return live state",
+            )
+            .to_string()
+        }),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr("живое состояние недоступно", "live state unavailable").into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -103,12 +112,16 @@ pub async fn load_input_events(since_seq: u64) -> Result<Vec<InputEvent>, String
     )
     .await
     {
-        Ok(resp) if resp.ok => resp
-            .input_events
-            .ok_or_else(|| "сервис не вернул события кнопок".to_string()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
+        Ok(resp) if resp.ok => resp.input_events.ok_or_else(|| {
+            crate::i18n::tr(
+                "сервис не вернул события кнопок",
+                "the service did not return button events",
+            )
+            .to_string()
+        }),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr("сервис ответил ошибкой", "the service returned an error").into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -118,9 +131,13 @@ pub async fn load_input_events(since_seq: u64) -> Result<Vec<InputEvent>, String
 pub async fn set_output_mute(muted: bool) -> Result<(), String> {
     match req(Request::SetOutputMute { muted }, Duration::from_millis(500)).await {
         Ok(resp) if resp.ok => Ok(()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил mute вывода".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr(
+                "сервис отклонил mute вывода",
+                "the service rejected output mute",
+            )
+            .into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -129,9 +146,13 @@ pub async fn set_output_mute(muted: bool) -> Result<(), String> {
 pub async fn set_polling_rate(hz: u16) -> Result<(), String> {
     match req(Request::SetPollingRate { hz }, Duration::from_secs(2)).await {
         Ok(resp) if resp.ok => Ok(()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил частоту опроса".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr(
+                "сервис отклонил частоту опроса",
+                "the service rejected the polling rate",
+            )
+            .into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -159,38 +180,25 @@ pub async fn send_rumble(
     .await
     {
         Ok(resp) if resp.ok => Ok(()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил вибрацию".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr("сервис отклонил вибрацию", "the service rejected rumble").into()
+        })),
         Err(e) => Err(e),
     }
 }
 
 pub async fn load_motion() -> Result<MotionSettings, String> {
     match req(Request::GetMotionSettings, Duration::from_millis(500)).await {
-        Ok(resp) if resp.ok => resp
-            .motion_settings
-            .ok_or_else(|| "сервис не вернул настройки".to_string()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
-        Err(e) => Err(e),
-    }
-}
-
-pub async fn save_motion(settings: MotionSettings) -> Result<MotionSettings, String> {
-    match req(
-        Request::SetMotionSettings {
-            settings: settings.clone(),
-        },
-        Duration::from_secs(2),
-    )
-    .await
-    {
-        Ok(resp) if resp.ok => Ok(resp.motion_settings.unwrap_or(settings)),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил настройки".into())),
+        Ok(resp) if resp.ok => resp.motion_settings.ok_or_else(|| {
+            crate::i18n::tr(
+                "сервис не вернул настройки",
+                "the service did not return settings",
+            )
+            .to_string()
+        }),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr("сервис ответил ошибкой", "the service returned an error").into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -199,23 +207,35 @@ pub async fn load_profile() -> Result<(String, String, Option<String>), String> 
     match req(Request::GetProfile, Duration::from_millis(500)).await {
         Ok(resp) if resp.ok => match (resp.profile_name, resp.profile_toml) {
             (Some(name), Some(toml)) => Ok((name, toml, resp.profile_stem)),
-            _ => Err("сервис не вернул полный профиль".to_string()),
+            _ => Err(crate::i18n::tr(
+                "сервис не вернул полный профиль",
+                "the service did not return a complete profile",
+            )
+            .to_string()),
         },
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr("сервис ответил ошибкой", "the service returned an error").into()
+        })),
         Err(e) => Err(e),
     }
 }
 
 pub async fn apply_profile(toml: String, stem: Option<String>) -> Result<String, String> {
     match req(Request::ApplyProfile { toml, stem }, Duration::from_secs(2)).await {
-        Ok(resp) if resp.ok => resp
-            .profile_name
-            .ok_or_else(|| "сервис не вернул имя применённого профиля".to_string()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил профиль".into())),
+        Ok(resp) if resp.ok => resp.profile_name.ok_or_else(|| {
+            crate::i18n::tr(
+                "сервис не вернул имя применённого профиля",
+                "the service did not return the applied profile name",
+            )
+            .to_string()
+        }),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr(
+                "сервис отклонил профиль",
+                "the service rejected the profile",
+            )
+            .into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -225,22 +245,32 @@ pub async fn save_profile_file(toml: String) -> Result<(String, Option<String>),
         Ok(resp) if resp.ok => resp
             .profile_name
             .map(|name| (name, resp.profile_stem))
-            .ok_or_else(|| "сервис не вернул имя сохранённого профиля".to_string()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил сохранение".into())),
+            .ok_or_else(|| {
+                crate::i18n::tr(
+                    "сервис не вернул имя сохранённого профиля",
+                    "the service did not return the saved profile name",
+                )
+                .to_string()
+            }),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr("сервис отклонил сохранение", "the service rejected saving").into()
+        })),
         Err(e) => Err(e),
     }
 }
 
 pub async fn list_profiles() -> Result<Vec<flystation_ipc::ProfileSummary>, String> {
     match req(Request::ListProfiles, Duration::from_millis(500)).await {
-        Ok(resp) if resp.ok => resp
-            .profile_summaries
-            .ok_or_else(|| "сервис не вернул список профилей".to_string()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
+        Ok(resp) if resp.ok => resp.profile_summaries.ok_or_else(|| {
+            crate::i18n::tr(
+                "сервис не вернул список профилей",
+                "the service did not return the profile list",
+            )
+            .to_string()
+        }),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr("сервис ответил ошибкой", "the service returned an error").into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -250,9 +280,9 @@ pub async fn list_devices() -> Result<(Vec<flystation_ipc::DeviceSummary>, Optio
 {
     match req(Request::ListDevices, Duration::from_millis(500)).await {
         Ok(resp) if resp.ok => Ok((resp.devices.unwrap_or_default(), resp.selected_device)),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr("сервис ответил ошибкой", "the service returned an error").into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -261,9 +291,13 @@ pub async fn list_devices() -> Result<(Vec<flystation_ipc::DeviceSummary>, Optio
 pub async fn select_device(id: Option<String>) -> Result<(), String> {
     match req(Request::SelectDevice { id }, Duration::from_secs(2)).await {
         Ok(resp) if resp.ok => Ok(()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил выбор устройства".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr(
+                "сервис отклонил выбор устройства",
+                "the service rejected device selection",
+            )
+            .into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -277,37 +311,63 @@ pub async fn load_named_profile(name: String) -> Result<(String, String), String
     {
         Ok(resp) if resp.ok => match (resp.profile_name, resp.profile_toml) {
             (Some(name), Some(toml)) => Ok((name, toml)),
-            _ => Err("сервис не вернул полный профиль".to_string()),
+            _ => Err(crate::i18n::tr(
+                "сервис не вернул полный профиль",
+                "the service did not return a complete profile",
+            )
+            .to_string()),
         },
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr("сервис ответил ошибкой", "the service returned an error").into()
+        })),
         Err(e) => Err(e),
     }
 }
 
 pub async fn export_profile_file(path: String, toml: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        std::fs::write(&path, toml)
-            .map_err(|e| format!("не удалось записать файл экспорта: {e}"))?;
+        std::fs::write(&path, toml).map_err(|e| {
+            crate::tr_format!(
+                "не удалось записать файл экспорта: {e}",
+                "could not write the export file: {e}"
+            )
+        })?;
         Ok(path)
     })
     .await
-    .map_err(|e| format!("задача экспорта прервана: {e}"))?
+    .map_err(|e| {
+        crate::tr_format!(
+            "задача экспорта прервана: {e}",
+            "export task interrupted: {e}"
+        )
+    })?
 }
 
 pub async fn import_profile_file(path: String) -> Result<(String, String), String> {
     let toml = tokio::task::spawn_blocking(move || {
-        std::fs::read_to_string(&path)
-            .map_err(|e| format!("не удалось прочитать файл импорта: {e}"))
+        std::fs::read_to_string(&path).map_err(|e| {
+            crate::tr_format!(
+                "не удалось прочитать файл импорта: {e}",
+                "could not read the import file: {e}"
+            )
+        })
     })
     .await
-    .map_err(|e| format!("задача импорта прервана: {e}"))??;
+    .map_err(|e| {
+        crate::tr_format!(
+            "задача импорта прервана: {e}",
+            "import task interrupted: {e}"
+        )
+    })??;
     // parse without validation → allow references to the pattern library →
     // validate: importing a profile that references a library pattern must not
     // be rejected as "pattern not found".
-    let mut profile = input_engine::profile::Profile::parse_toml(&toml)
-        .map_err(|e| format!("неверный профиль в файле: {e}"))?;
+    let mut profile = input_engine::profile::Profile::parse_toml(&toml).map_err(|e| {
+        crate::tr_format!(
+            "неверный профиль в файле: {e}",
+            "invalid profile in file: {e}"
+        )
+    })?;
     let lib = list_rumble_patterns().await.unwrap_or_default();
     profile.resolve_rumble_library(&lib);
     profile.validate()?;
@@ -317,9 +377,9 @@ pub async fn import_profile_file(path: String) -> Result<(String, String), Strin
 pub async fn delete_profile(name: String) -> Result<(), String> {
     match req(Request::DeleteProfile { name }, Duration::from_secs(2)).await {
         Ok(resp) if resp.ok => Ok(()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил удаление".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr("сервис отклонил удаление", "the service rejected deletion").into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -328,9 +388,9 @@ pub async fn delete_profile(name: String) -> Result<(), String> {
 pub async fn list_rumble_patterns() -> Result<Vec<input_engine::rumble::RumblePattern>, String> {
     match req(Request::ListRumblePatterns, Duration::from_millis(500)).await {
         Ok(resp) if resp.ok => Ok(resp.rumble_patterns.unwrap_or_default()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис ответил ошибкой".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr("сервис ответил ошибкой", "the service returned an error").into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -345,9 +405,13 @@ pub async fn save_rumble_pattern(
     .await
     {
         Ok(resp) if resp.ok => Ok(()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил паттерн".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr(
+                "сервис отклонил паттерн",
+                "the service rejected the pattern",
+            )
+            .into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -360,9 +424,9 @@ pub async fn delete_rumble_pattern(name: String) -> Result<(), String> {
     .await
     {
         Ok(resp) if resp.ok => Ok(()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил удаление".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr("сервис отклонил удаление", "the service rejected deletion").into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -378,9 +442,9 @@ pub async fn test_rumble_pattern(
     .await
     {
         Ok(resp) if resp.ok => Ok(()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил превью".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr("сервис отклонил превью", "the service rejected the preview").into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -388,9 +452,9 @@ pub async fn test_rumble_pattern(
 pub async fn stop_rumble_preview() -> Result<(), String> {
     match req(Request::StopRumblePreview, Duration::from_secs(2)).await {
         Ok(resp) if resp.ok => Ok(()),
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил остановку".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr("сервис отклонил остановку", "the service rejected stopping").into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -436,7 +500,11 @@ where
             Err(e) => return Err(e),
         }
     }
-    Err("превышено время ожидания чтения конфига из устройства (180 с)".into())
+    Err(crate::i18n::tr(
+        "превышено время ожидания чтения конфига из устройства (180 с)",
+        "timed out waiting to read the config from the device (180 s)",
+    )
+    .into())
 }
 
 /// Device LED config summary, waiting for the daemon's queued read.
@@ -447,12 +515,17 @@ pub async fn load_led_config(force: bool) -> Result<String, String> {
         CONFIG_POLL_INTERVAL,
         |force| async move {
             match req(Request::GetLedConfig { force }, Duration::from_secs(2)).await {
-                Ok(resp) if resp.ok => resp
-                    .led_summary
-                    .ok_or_else(|| "сервис не вернул LED-конфиг".to_string()),
-                Ok(resp) => Err(resp
-                    .error
-                    .unwrap_or_else(|| "сервис ответил ошибкой".into())),
+                Ok(resp) if resp.ok => resp.led_summary.ok_or_else(|| {
+                    crate::i18n::tr(
+                        "сервис не вернул LED-конфиг",
+                        "the service did not return the LED config",
+                    )
+                    .to_string()
+                }),
+                Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+                    crate::i18n::tr("сервис ответил ошибкой", "the service returned an error")
+                        .into()
+                })),
                 Err(e) => Err(e),
             }
         },
@@ -468,12 +541,17 @@ pub async fn load_device_config(force: bool) -> Result<String, String> {
         CONFIG_POLL_INTERVAL,
         |force| async move {
             match req(Request::GetDeviceConfig { force }, Duration::from_secs(2)).await {
-                Ok(resp) if resp.ok => resp
-                    .device_summary
-                    .ok_or_else(|| "сервис не вернул конфиг устройства".to_string()),
-                Ok(resp) => Err(resp
-                    .error
-                    .unwrap_or_else(|| "сервис ответил ошибкой".into())),
+                Ok(resp) if resp.ok => resp.device_summary.ok_or_else(|| {
+                    crate::i18n::tr(
+                        "сервис не вернул конфиг устройства",
+                        "the service did not return the device config",
+                    )
+                    .to_string()
+                }),
+                Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+                    crate::i18n::tr("сервис ответил ошибкой", "the service returned an error")
+                        .into()
+                })),
                 Err(e) => Err(e),
             }
         },
@@ -489,14 +567,19 @@ async fn poll_sleep_timeout(force: bool) -> Result<u8, String> {
         let resp = req(Request::GetSleepTimeout { force }, Duration::from_secs(2)).await;
         match resp {
             Ok(resp) if resp.ok => {
-                return resp
-                    .sleep_timeout_minutes
-                    .ok_or_else(|| "сервис не вернул значение таймера сна".to_string());
+                return resp.sleep_timeout_minutes.ok_or_else(|| {
+                    crate::i18n::tr(
+                        "сервис не вернул значение таймера сна",
+                        "the service did not return the sleep timer value",
+                    )
+                    .to_string()
+                });
             }
             Ok(resp) => {
-                let e = resp
-                    .error
-                    .unwrap_or_else(|| "сервис ответил ошибкой".into());
+                let e = resp.error.unwrap_or_else(|| {
+                    crate::i18n::tr("сервис ответил ошибкой", "the service returned an error")
+                        .into()
+                });
                 if is_being_read_error(&e) {
                     if poll + 1 >= CONFIG_READ_POLLS {
                         break;
@@ -510,7 +593,11 @@ async fn poll_sleep_timeout(force: bool) -> Result<u8, String> {
             Err(e) => return Err(e),
         }
     }
-    Err("превышено время ожидания чтения таймера сна из устройства (180 с)".into())
+    Err(crate::i18n::tr(
+        "превышено время ожидания чтения таймера сна из устройства (180 с)",
+        "timed out waiting to read the sleep timer from the device (180 s)",
+    )
+    .into())
 }
 
 /// DInput auto-sleep timeout (minutes; 0 = never) of the controller,
@@ -525,9 +612,13 @@ pub async fn load_sleep_timeout(force: bool) -> Result<u8, String> {
 pub async fn set_sleep_timeout(minutes: u8) -> Result<u8, String> {
     match req(Request::SetSleepTimeout { minutes }, Duration::from_secs(2)).await {
         Ok(resp) if resp.ok => poll_sleep_timeout(false).await,
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил запись таймера сна".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr(
+                "сервис отклонил запись таймера сна",
+                "the service rejected writing the sleep timer",
+            )
+            .into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -554,9 +645,10 @@ async fn wait_led_write_done() -> Result<(), String> {
             Ok(resp) if resp.ok => return Ok(()),
             Ok(resp) => {
                 transport_errors = 0;
-                let e = resp
-                    .error
-                    .unwrap_or_else(|| "сервис ответил ошибкой".into());
+                let e = resp.error.unwrap_or_else(|| {
+                    crate::i18n::tr("сервис ответил ошибкой", "the service returned an error")
+                        .into()
+                });
                 if is_being_read_error(&e) {
                     continue;
                 }
@@ -565,14 +657,19 @@ async fn wait_led_write_done() -> Result<(), String> {
             Err(e) => {
                 transport_errors += 1;
                 if transport_errors >= 4 {
-                    return Err(format!(
-                        "сервис недоступен во время ожидания записи LED: {e}"
+                    return Err(crate::tr_format!(
+                        "сервис недоступен во время ожидания записи LED: {e}",
+                        "service unavailable while waiting for the LED write: {e}"
                     ));
                 }
             }
         }
     }
-    Err("превышено время ожидания записи LED (180 с)".into())
+    Err(crate::i18n::tr(
+        "превышено время ожидания записи LED (180 с)",
+        "timed out waiting for the LED write (180 s)",
+    )
+    .into())
 }
 
 /// Writing LED steady via the daemon (safety model: backup → write →
@@ -587,9 +684,13 @@ pub async fn set_led_steady(rgb: [u8; 3], brightness: Option<u8>) -> Result<(), 
     .await
     {
         Ok(resp) if resp.ok => wait_led_write_done().await,
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил запись LED".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr(
+                "сервис отклонил запись LED",
+                "the service rejected writing LED settings",
+            )
+            .into()
+        })),
         Err(e) => Err(e),
     }
 }
@@ -604,9 +705,13 @@ pub async fn set_led_streamlined(speed: u8, brightness: Option<u8>) -> Result<()
     .await
     {
         Ok(resp) if resp.ok => wait_led_write_done().await,
-        Ok(resp) => Err(resp
-            .error
-            .unwrap_or_else(|| "сервис отклонил запись LED".into())),
+        Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+            crate::i18n::tr(
+                "сервис отклонил запись LED",
+                "the service rejected writing LED settings",
+            )
+            .into()
+        })),
         Err(e) => Err(e),
     }
 }

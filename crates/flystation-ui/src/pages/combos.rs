@@ -7,6 +7,7 @@
 use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::pages::layout::{mouse_choices, options_with_current, short_button_name};
 use crate::theme;
+use crate::widgets::help_tip::help_tip;
 use crate::widgets::icon;
 use crate::widgets::number_field::number_field;
 use iced::widget::{button, column, pick_list, row, slider, text, text_input};
@@ -131,29 +132,41 @@ pub fn default_step(kind: StepKindChoice) -> ComboStep {
 /// Short step description for the list.
 pub fn step_summary(step: &ComboStep) -> String {
     match step {
-        ComboStep::PressButton { code } => format!("нажать кнопку {code}"),
-        ComboStep::ReleaseButton { code } => format!("отпустить кнопку {code}"),
-        ComboStep::PressKey { code } => format!("нажать клавишу {code}"),
-        ComboStep::ReleaseKey { code } => format!("отпустить клавишу {code}"),
+        ComboStep::PressButton { code } => {
+            crate::tr_format!("нажать кнопку {code}", "press button {code}")
+        }
+        ComboStep::ReleaseButton { code } => {
+            crate::tr_format!("отпустить кнопку {code}", "release button {code}")
+        }
+        ComboStep::PressKey { code } => {
+            crate::tr_format!("нажать клавишу {code}", "press key {code}")
+        }
+        ComboStep::ReleaseKey { code } => {
+            crate::tr_format!("отпустить клавишу {code}", "release key {code}")
+        }
         ComboStep::PressMouse { button } => {
-            format!(
+            crate::tr_format!(
                 "нажать мышь: {}",
+                "press mouse: {}",
                 crate::pages::layout::mouse_button_label(button)
             )
         }
         ComboStep::ReleaseMouse { button } => {
-            format!(
+            crate::tr_format!(
                 "отпустить мышь: {}",
+                "release mouse: {}",
                 crate::pages::layout::mouse_button_label(button)
             )
         }
-        ComboStep::Pause { ms } => format!("пауза {ms} мс"),
-        ComboStep::Stick { side, x, y } => format!(
+        ComboStep::Pause { ms } => crate::tr_format!("пауза {ms} мс", "pause {ms} ms"),
+        ComboStep::Stick { side, x, y } => crate::tr_format!(
             "стик {}: ({x}, {y})",
+            "stick {}: ({x}, {y})",
             if *side == Side::Left { "L" } else { "R" }
         ),
-        ComboStep::Trigger { side, value } => format!(
+        ComboStep::Trigger { side, value } => crate::tr_format!(
             "триггер {}: {value}",
+            "trigger {}: {value}",
             if *side == Side::Left { "L" } else { "R" }
         ),
         ComboStep::Rumble {
@@ -162,10 +175,11 @@ pub fn step_summary(step: &ComboStep) -> String {
             left_trigger,
             right_trigger,
             duration_ms,
-        } => format!(
-            "вибрация L={left} R={right} LT={left_trigger} RT={right_trigger}, {duration_ms} мс"
+        } => crate::tr_format!(
+            "вибрация L={left} R={right} LT={left_trigger} RT={right_trigger}, {duration_ms} мс",
+            "rumble L={left} R={right} LT={left_trigger} RT={right_trigger}, {duration_ms} ms"
         ),
-        ComboStep::Break => "стоп (break)".to_string(),
+        ComboStep::Break => crate::i18n::tr("стоп (break)", "stop (break)").to_string(),
     }
 }
 
@@ -208,37 +222,40 @@ pub struct RecordingView {
 /// so the element does not borrow the recording state ('static).
 fn recorder_block(recording: Option<&RecordingView>) -> Element<'static, CombosMessage> {
     match recording {
-        None => button(text("Записать макрос").size(13))
+        None => button(text(crate::i18n::tr("Записать макрос", "Record macro")).size(13))
             .style(theme::primary_style)
             .padding([6, 14])
             .on_press(CombosMessage::StartRecording)
             .into(),
-        Some(rec) if rec.finishing => text("завершение записи…")
-            .size(13)
-            .style(theme::muted_style)
-            .into(),
+        Some(rec) if rec.finishing => text(crate::i18n::tr(
+            "завершение записи…",
+            "finishing recording…",
+        ))
+        .size(13)
+        .style(theme::muted_style)
+        .into(),
         Some(rec) => {
             let mut col = column![
                 row![
-                    button(text("Остановить запись").size(13))
+                    button(text(crate::i18n::tr("Остановить запись", "Stop recording")).size(13))
                         .style(theme::danger_style_button)
                         .padding([6, 14])
                         .on_press(CombosMessage::StopRecording),
-                    button(text("Отмена").size(13))
+                    button(text(crate::i18n::tr("Отмена", "Cancel")).size(13))
                         .style(theme::secondary_style)
                         .padding([6, 12])
                         .on_press(CombosMessage::CancelRecording),
                 ]
                 .spacing(8),
-                text(format!(
-                    "запись… {:.1} с · событий: {}",
+                text(crate::tr_format!(
+                    "запись… {:.1} с · событий: {}", "recording… {:.1} s · events: {}",
                     rec.elapsed_ms as f64 / 1000.0,
                     rec.event_count
                 ))
                 .size(13),
                 text(
-                    "Нажимайте кнопки геймпада — вывод в систему временно \
-                     заглушён. Остановите запись, чтобы получить макрос."
+                    crate::i18n::tr("Нажимайте кнопки геймпада — вывод в систему временно \
+                     заглушён. Остановите запись, чтобы получить макрос.", "Press gamepad buttons — system output is temporarily muted. Stop recording to get the macro.")
                 )
                 .size(12)
                 .style(theme::muted_style),
@@ -262,36 +279,31 @@ pub fn view<'a>(
     kind: &str,
 ) -> Element<'a, CombosMessage> {
     let mut col = column![
-        text("Макросы").size(16),
         recorder_block(recording),
-        text(
-            "Макрос — последовательность шагов, запускается кнопкой геймпада: \
-             запишите его с геймпада («Записать макрос») или соберите вручную, \
-             затем на схеме выберите кнопку → действие «Макрос» → «Применить». \
-             Шаги идут сверху вниз; нажатие и отпускание добавляйте парой. \
-             Клавиши записываются кнопкой «Записать клавишу», кнопки геймпада — \
-             «Записать кнопку». Числа (повторы, паузы) можно вбить вручную: \
-             кликните по числу, введите и нажмите Enter. Повторов 0 — бесконечно, \
-             break прерывает повтор."
-        )
-        .size(12)
-        .style(theme::muted_style),
-        button(text("Добавить вручную").size(13))
-            .style(theme::secondary_style)
-            .padding([5, 12])
-            .on_press(CombosMessage::AddCombo),
+        row![
+            button(text(crate::i18n::tr("Добавить вручную", "Add manually")).size(13))
+                .style(theme::secondary_style)
+                .padding([5, 12])
+                .on_press(CombosMessage::AddCombo),
+            help_tip(crate::i18n::tr("Макрос — последовательность шагов, запускается кнопкой геймпада: запишите его с геймпада («Записать макрос») или соберите вручную, затем на схеме выберите кнопку → действие «Макрос» → «Применить». Шаги идут сверху вниз; нажатие и отпускание добавляйте парой. Клавиши записываются кнопкой «Записать клавишу», кнопки геймпада — «Записать кнопку». Числа (повторы, паузы) можно вбить вручную: кликните по числу, введите и нажмите Enter. Повторов 0 — бесконечно, break прерывает повтор.", "A macro is a sequence of steps launched by a gamepad button: record it from the gamepad (“Record macro”) or build it manually, then select a button on the diagram → “Macro” action → “Apply”. Steps run top to bottom; add press and release as a pair. Keys are recorded with “Record key”, gamepad buttons with “Record button”. Numbers (repeats, pauses) can be entered manually: click the number, type, and press Enter. Repeats 0 means infinite; break stops the repeat.")),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
     ]
     .spacing(8);
     if profile.combos.is_empty() {
         col = col.push(
-            text("В профиле пока нет макросов — запишите с геймпада или создайте вручную")
-                .size(13)
-                .style(theme::muted_style),
+            text(crate::i18n::tr(
+                "В профиле пока нет макросов — запишите с геймпада или создайте вручную",
+                "No macros in the profile yet — record one from the gamepad or create one manually",
+            ))
+            .size(13)
+            .style(theme::muted_style),
         );
     }
     for (i, combo) in profile.combos.iter().enumerate() {
         let title = if combo.name.trim().is_empty() {
-            format!("комбо {}", i + 1)
+            crate::tr_format!("комбо {}", "combo {}", i + 1)
         } else {
             combo.name.clone()
         };
@@ -301,12 +313,13 @@ pub fn view<'a>(
                     .style(theme::chip_style(selected == Some(i)))
                     .padding([4, 12])
                     .on_press(CombosMessage::Select(i)),
-                button(text("Удалить").size(12))
+                button(text(crate::i18n::tr("Удалить", "Delete")).size(12))
                     .style(theme::danger_style_button)
                     .padding([4, 10])
                     .on_press(CombosMessage::Delete(i)),
-                text(format!(
+                text(crate::tr_format!(
                     "шагов: {} · повторов: {}",
+                    "steps: {} · repeats: {}",
                     combo.steps.len(),
                     combo.repeat
                 ))
@@ -327,8 +340,8 @@ pub fn view<'a>(
                 kind,
             ));
             let status = match combo.validate() {
-                Ok(()) => "комбо валидно".to_string(),
-                Err(e) => format!("ошибка комбо: {e}"),
+                Ok(()) => crate::i18n::tr("комбо валидно", "combo is valid").to_string(),
+                Err(e) => crate::tr_format!("ошибка комбо: {e}", "combo error: {e}"),
             };
             col = col.push(text(status));
         }
@@ -362,9 +375,9 @@ fn step_target_picker<'a>(
                     }),
                     button(
                         text(if capturing {
-                            "Нажмите кнопку…"
+                            crate::i18n::tr("Нажмите кнопку…", "Press a button…")
                         } else {
-                            "Записать кнопку"
+                            crate::i18n::tr("Записать кнопку", "Record button")
                         })
                         .size(12),
                     )
@@ -395,9 +408,9 @@ fn step_target_picker<'a>(
                         .width(iced::Length::Fixed(110.0)),
                     button(
                         text(if capturing {
-                            "Нажмите клавишу…"
+                            crate::i18n::tr("Нажмите клавишу…", "Press a key…")
                         } else {
-                            "Записать клавишу"
+                            crate::i18n::tr("Записать клавишу", "Record key")
                         })
                         .size(12),
                     )
@@ -451,14 +464,18 @@ fn combo_editor<'a>(
 ) -> Element<'a, CombosMessage> {
     let mut col = column![
         row![
-            text("Имя:"),
+            text(crate::i18n::tr("Имя:", "Name:")),
             text_input("combo-name", &combo.name)
                 .style(theme::text_input_style)
                 .on_input(move |s| CombosMessage::NameChanged(idx, s)),
         ]
         .spacing(8),
         row![
-            text(format!("Повторов: {} (0 — бесконечно)", combo.repeat)),
+            text(crate::tr_format!(
+                "Повторов: {} (0 — бесконечно)",
+                "Repeats: {} (0 — infinite)",
+                combo.repeat
+            )),
             slider(0.0..=100.0, (combo.repeat as f32).min(100.0), move |v| {
                 CombosMessage::RepeatChanged(idx, v as u32)
             })
@@ -520,24 +537,32 @@ fn combo_editor<'a>(
             }
             _ => {}
         }
-        r = r.push(button("Вверх").on_press(CombosMessage::MoveStepUp(idx, j)));
-        r = r.push(button("Вниз").on_press(CombosMessage::MoveStepDown(idx, j)));
-        r = r.push(button("Удалить").on_press(CombosMessage::DeleteStep(idx, j)));
+        r = r.push(
+            button(crate::i18n::tr("Вверх", "Up")).on_press(CombosMessage::MoveStepUp(idx, j)),
+        );
+        r = r.push(
+            button(crate::i18n::tr("Вниз", "Down")).on_press(CombosMessage::MoveStepDown(idx, j)),
+        );
+        r = r.push(
+            button(crate::i18n::tr("Удалить", "Delete"))
+                .on_press(CombosMessage::DeleteStep(idx, j)),
+        );
         col = col.push(r.wrap());
     }
-    col = col.push(text("Добавить шаг:"));
+    col = col.push(text(crate::i18n::tr("Добавить шаг:", "Add step:")));
     col = col.push(
         row![
-            button("Нажать кнопку")
+            button(crate::i18n::tr("Нажать кнопку", "Press button"))
                 .on_press(CombosMessage::AddStep(idx, StepKindChoice::PressButton)),
-            button("Отпустить кнопку")
+            button(crate::i18n::tr("Отпустить кнопку", "Release button"))
                 .on_press(CombosMessage::AddStep(idx, StepKindChoice::ReleaseButton)),
-            button("Нажать клавишу")
+            button(crate::i18n::tr("Нажать клавишу", "Press key"))
                 .on_press(CombosMessage::AddStep(idx, StepKindChoice::PressKey)),
-            button("Отпустить клавишу")
+            button(crate::i18n::tr("Отпустить клавишу", "Release key"))
                 .on_press(CombosMessage::AddStep(idx, StepKindChoice::ReleaseKey)),
-            button("Нажать мышь").on_press(CombosMessage::AddStep(idx, StepKindChoice::PressMouse)),
-            button("Отпустить мышь")
+            button(crate::i18n::tr("Нажать мышь", "Press mouse"))
+                .on_press(CombosMessage::AddStep(idx, StepKindChoice::PressMouse)),
+            button(crate::i18n::tr("Отпустить мышь", "Release mouse"))
                 .on_press(CombosMessage::AddStep(idx, StepKindChoice::ReleaseMouse)),
         ]
         .spacing(8)
@@ -545,8 +570,10 @@ fn combo_editor<'a>(
     );
     col = col.push(
         row![
-            button("пауза").on_press(CombosMessage::AddStep(idx, StepKindChoice::Pause)),
-            button("вибрация").on_press(CombosMessage::AddStep(idx, StepKindChoice::Rumble)),
+            button(crate::i18n::tr("пауза", "pause"))
+                .on_press(CombosMessage::AddStep(idx, StepKindChoice::Pause)),
+            button(crate::i18n::tr("вибрация", "rumble"))
+                .on_press(CombosMessage::AddStep(idx, StepKindChoice::Rumble)),
             button("break").on_press(CombosMessage::AddStep(idx, StepKindChoice::Break)),
         ]
         .spacing(8)
@@ -554,10 +581,14 @@ fn combo_editor<'a>(
     );
     col = col.push(
         row![
-            button("стик L").on_press(CombosMessage::AddStep(idx, StepKindChoice::LeftStick)),
-            button("стик R").on_press(CombosMessage::AddStep(idx, StepKindChoice::RightStick)),
-            button("триггер L").on_press(CombosMessage::AddStep(idx, StepKindChoice::LeftTrigger)),
-            button("триггер R").on_press(CombosMessage::AddStep(idx, StepKindChoice::RightTrigger)),
+            button(crate::i18n::tr("стик L", "stick L"))
+                .on_press(CombosMessage::AddStep(idx, StepKindChoice::LeftStick)),
+            button(crate::i18n::tr("стик R", "stick R"))
+                .on_press(CombosMessage::AddStep(idx, StepKindChoice::RightStick)),
+            button(crate::i18n::tr("триггер L", "trigger L"))
+                .on_press(CombosMessage::AddStep(idx, StepKindChoice::LeftTrigger)),
+            button(crate::i18n::tr("триггер R", "trigger R"))
+                .on_press(CombosMessage::AddStep(idx, StepKindChoice::RightTrigger)),
         ]
         .spacing(8)
         .wrap(),

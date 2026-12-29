@@ -119,23 +119,60 @@ pub(crate) fn profiles_view(state: &FlyStation) -> Element<'_, Message> {
         .height(Length::Fill)
         .into();
     let pad_canvas = pad_canvas.map(|name| Message::Layout(LayoutMessage::SelectButton(name)));
-    let mut view_row = row![app_chip(
-        "Сверху".to_string(),
-        pad_view == PadView::Top,
-        Message::Layout(LayoutMessage::SetView(PadView::Top)),
-    )]
-    .spacing(6)
-    .align_y(Alignment::Center);
-    if !xinput && !switch_pro && !(sony && !sony_edge) {
-        view_row = view_row.push(app_chip(
-            "Сзади (M1–M4)".to_string(),
-            pad_view == PadView::Back,
-            Message::Layout(LayoutMessage::SetView(PadView::Back)),
-        ));
-    }
+    let back_available = !xinput && !switch_pro && !(sony && !sony_edge);
+    let pad_tab = |label: &'static str, kind: Icon, view: PadView| {
+        button(
+            container(
+                row![
+                    icon::icon(
+                        kind,
+                        18.0,
+                        if pad_view == view {
+                            Tone::Accent
+                        } else {
+                            Tone::Muted
+                        },
+                    ),
+                    text(label).size(13),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(40.0))
+        .style(theme::chip_style(pad_view == view))
+        .padding([0, 12])
+        .on_press(Message::Layout(LayoutMessage::SetView(view)))
+    };
+    let mut view_row = if back_available {
+        row![
+            pad_tab(
+                crate::i18n::tr("Сверху", "Top"),
+                Icon::PadFront,
+                PadView::Top
+            ),
+            pad_tab(
+                crate::i18n::tr("Сзади (M1–M4)", "Back (M1–M4)"),
+                Icon::PadBack,
+                PadView::Back
+            ),
+        ]
+        .spacing(8)
+    } else {
+        row![pad_tab(
+            crate::i18n::tr("Сверху", "Top"),
+            Icon::PadFront,
+            PadView::Top
+        )]
+    };
     if preview.is_some() {
         view_row = view_row.push(app_chip(
-            "Назад".to_string(),
+            crate::i18n::tr("Назад", "Back").to_string(),
             false,
             Message::Profiles(ProfilesMessage::ClosePreview),
         ));
@@ -153,13 +190,20 @@ pub(crate) fn profiles_view(state: &FlyStation) -> Element<'_, Message> {
         let kind = connected_kind(state);
         let matches = input_engine::profile::profile_matches_connected(&profile.device, kind);
         let note = if !matches {
-            "только просмотр, применить нельзя"
+            crate::i18n::tr(
+                "только просмотр, применить нельзя",
+                "preview only, cannot apply",
+            )
         } else {
-            "применённый профиль не изменён"
+            crate::i18n::tr(
+                "применённый профиль не изменён",
+                "applied profile unchanged",
+            )
         };
         profiles_head = profiles_head.push(
-            text(format!(
+            text(crate::tr_format!(
                 "Просмотр профиля «{}» ({}) — {}",
+                "Profile preview “{}” ({}) — {}",
                 profile.name,
                 input_engine::profile::device_label(&profile.device),
                 note
@@ -174,8 +218,9 @@ pub(crate) fn profiles_view(state: &FlyStation) -> Element<'_, Message> {
         if !matches && !kind.is_empty() {
             profiles_head = profiles_head.push(
                 button(
-                    text(format!(
+                    text(crate::tr_format!(
                         "Привязать к подключённому ({})",
+                        "Bind to connected ({})",
                         connected_model_label(state)
                     ))
                     .size(12),
@@ -185,9 +230,11 @@ pub(crate) fn profiles_view(state: &FlyStation) -> Element<'_, Message> {
                 .on_press(Message::Profiles(ProfilesMessage::RetargetPreview)),
             );
         }
-        let mut layer_row = row![text("Слой").size(13).style(theme::muted_style)]
-            .spacing(6)
-            .align_y(Alignment::Center);
+        let mut layer_row = row![text(crate::i18n::tr("Слой", "Layer"))
+            .size(13)
+            .style(theme::muted_style)]
+        .spacing(6)
+        .align_y(Alignment::Center);
         for l in &profile.layers {
             layer_row = layer_row.push(app_chip(
                 l.name.clone(),
@@ -220,9 +267,12 @@ pub(crate) fn profiles_view(state: &FlyStation) -> Element<'_, Message> {
     .spacing(8);
     if let Some(err) = &state.profiles_error {
         profiles_col = profiles_col.push(
-            text(format!("ошибка списка профилей: {err}"))
-                .size(13)
-                .style(theme::danger_style),
+            text(crate::tr_format!(
+                "ошибка списка профилей: {err}",
+                "profile list error: {err}"
+            ))
+            .size(13)
+            .style(theme::danger_style),
         );
     }
     overview::view(pad.into(), profiles_col.into())

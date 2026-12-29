@@ -23,19 +23,19 @@ pub(crate) fn update_radial(state: &mut FlyStation, msg: RadialMessage) -> Task<
                     name,
                     sectors: vec![
                         input_engine::profile::RadialSector {
-                            label: "Вверх".into(),
+                            label: crate::i18n::tr("Вверх", "Up").into(),
                             target: "key:KEY_W".into(),
                         },
                         input_engine::profile::RadialSector {
-                            label: "Вправо".into(),
+                            label: crate::i18n::tr("Вправо", "Right").into(),
                             target: "key:KEY_D".into(),
                         },
                         input_engine::profile::RadialSector {
-                            label: "Вниз".into(),
+                            label: crate::i18n::tr("Вниз", "Down").into(),
                             target: "key:KEY_S".into(),
                         },
                         input_engine::profile::RadialSector {
-                            label: "Влево".into(),
+                            label: crate::i18n::tr("Влево", "Left").into(),
                             target: "key:KEY_A".into(),
                         },
                     ],
@@ -60,8 +60,8 @@ pub(crate) fn update_radial(state: &mut FlyStation, msg: RadialMessage) -> Task<
             if used {
                 push_toast(
                     state,
-                    format!(
-                        "radial-меню {name} используется в раскладке — сначала уберите действие Radial"
+                    crate::tr_format!(
+                        "radial-меню {name} используется в раскладке — сначала уберите действие Radial", "radial menu {name} is used in the layout — remove the Radial action first"
                     ),
                 );
                 return Task::none();
@@ -109,8 +109,9 @@ pub(crate) fn update_radial(state: &mut FlyStation, msg: RadialMessage) -> Task<
             if full {
                 push_toast(
                     state,
-                    format!(
+                    crate::tr_format!(
                         "секторов не больше {}",
+                        "no more than {} sectors",
                         input_engine::profile::MAX_RADIAL_SECTORS
                     ),
                 );
@@ -136,8 +137,9 @@ pub(crate) fn update_radial(state: &mut FlyStation, msg: RadialMessage) -> Task<
             if minimal {
                 push_toast(
                     state,
-                    format!(
+                    crate::tr_format!(
                         "секторов не меньше {}",
+                        "no fewer than {} sectors",
                         input_engine::profile::MIN_RADIAL_SECTORS
                     ),
                 );
@@ -202,7 +204,11 @@ pub(crate) fn update_radial(state: &mut FlyStation, msg: RadialMessage) -> Task<
             {
                 push_toast(
                     state,
-                    "в профиле нет макросов — сначала создайте макрос".into(),
+                    crate::i18n::tr(
+                        "в профиле нет макросов — сначала создайте макрос",
+                        "the profile has no macros — create a macro first",
+                    )
+                    .into(),
                 );
                 return Task::none();
             }

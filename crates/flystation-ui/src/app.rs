@@ -35,9 +35,7 @@ use crate::theme;
 use crate::widgets::icon::{self, Icon, Tone};
 use crate::widgets::pad_diagram::{PadDiagram, PadLive, PadView};
 use flystation_ipc::{DaemonStatus, DeviceInfo, InputEvent, LiveState, MotionSettings};
-use iced::widget::{
-    button, canvas, column, container, pick_list, row, text, text_input, vertical_space,
-};
+use iced::widget::{button, canvas, column, container, pick_list, row, text, text_input};
 use iced::{Alignment, Element, Length, Subscription, Task};
 use input_engine::activators::{ActivatorConfig, ActivatorKind};
 use input_engine::analog::Curve;
@@ -61,11 +59,10 @@ pub enum ToastAction {
     UnmuteOutput,
 }
 
-/// Toast notification: text + appearance time for auto-dismiss.
+/// Toast notification: text, visual kind, hold duration and optional action.
 #[derive(Debug, Clone)]
 pub struct Toast {
     pub text: String,
-    pub born_ms: u64,
     pub kind: ToastKind,
     pub ttl_ms: u64,
     pub action: Option<ToastAction>,
@@ -75,6 +72,26 @@ pub struct Toast {
 /// so there is time to undo. Regular toasts live 5 s (mockup: 4–6 s).
 const TOAST_TTL_MS: u64 = 10_000;
 const TOAST_TTL_DEFAULT_MS: u64 = 5_000;
+
+/// Status-bar notification animation phases. A new notification slides up
+/// from below; it leaves upward either after its hold time or immediately
+/// when another notification arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ToastPhase {
+    #[default]
+    Idle,
+    Entering,
+    Holding,
+    Leaving,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ToastAnim {
+    pub phase: ToastPhase,
+    pub since_ms: u64,
+    /// Vertical offset fraction when leaving starts (1 = below, 0 = visible).
+    pub from_y: f32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Page {
@@ -100,7 +117,6 @@ pub enum MappingPanel {
     Rumble,
     /// Rumble patterns: global library + step builder.
     RumblePatterns,
-    Bindings,
     /// Input tester: raw values from LiveState + CSV recording.
     Tester,
 }
@@ -126,6 +142,7 @@ pub struct FlyStation {
     draft: Option<ProfileDraft>,
     draft_error: Option<String>,
     toasts: Vec<Toast>,
+    toast_anim: ToastAnim,
     profiles: Vec<flystation_ipc::ProfileSummary>,
     profiles_error: Option<String>,
     /// Viewing someone else's profile in "Profiles": the profile and the file stem.
@@ -139,6 +156,7 @@ pub struct FlyStation {
     layout_selected: Option<String>,
     layout_layer: Option<String>,
     layout_search: String,
+    bindings_open: bool,
     layout_new_layer: String,
     layout_view: PadView,
     layout_key_capture: bool,
@@ -164,6 +182,9 @@ pub struct FlyStation {
     radial_selected: Option<usize>,
     app_settings: AppSettings,
     app_settings_loaded: bool,
+    /// Language chosen before the asynchronous settings load finished.
+    /// The loaded file must not overwrite this explicit user choice.
+    pending_language: Option<Lang>,
     app_log: Option<String>,
     app_log_error: Option<String>,
     daemon_starting: bool,
@@ -236,7 +257,7 @@ pub struct FlyStation {
     // --- Redesign 2026-12-11: adapter, responsiveness, palette, tester ---
     /// Unified access to the backend (DaemonBackend or MockBackend).
     backend: std::sync::Arc<dyn DeviceBackend>,
-    /// Window width (responsive: <1200 inspector moves down, <900 rail 64px).
+    /// Window width (responsive: <1200 inspector moves down, <900 compact sidebar).
     window_width: f32,
     /// Gamepad navigation focus: index in the sidebar section list.
     nav_focus: usize,
@@ -270,6 +291,7 @@ impl Default for FlyStation {
             draft: None,
             draft_error: None,
             toasts: Vec::new(),
+            toast_anim: ToastAnim::default(),
             profiles: Vec::new(),
             profiles_error: None,
             preview_profile: None,
@@ -281,6 +303,7 @@ impl Default for FlyStation {
             layout_selected: None,
             layout_layer: None,
             layout_search: String::new(),
+            bindings_open: false,
             layout_new_layer: String::new(),
             layout_view: PadView::default(),
             layout_key_capture: false,
@@ -305,6 +328,7 @@ impl Default for FlyStation {
             radial_selected: None,
             app_settings: AppSettings::default(),
             app_settings_loaded: false,
+            pending_language: None,
             app_log: None,
             app_log_error: None,
             daemon_starting: false,
@@ -359,7 +383,8 @@ impl Default for FlyStation {
             snapshot_device_info_error: None,
             backend: adapter::default_backend(),
             window_width: 1440.0,
-            nav_focus: 0,
+            // The landing section is Buttons, the second sidebar entry.
+            nav_focus: 1,
             prev_nav_buttons: Vec::new(),
             palette_open: false,
             palette_query: String::new(),
@@ -381,10 +406,6 @@ pub enum Message {
     MotionLoaded(u64, Result<MotionSettings, String>),
     ProfileLoaded(u64, Result<(String, String, Option<String>), String>),
     Motion(MotionMessage),
-    MotionSaved {
-        result: Result<MotionSettings, String>,
-        notice: String,
-    },
     DraftApply,
     DraftSave,
     DraftRevert,
@@ -396,9 +417,13 @@ pub enum Message {
     DraftRetarget,
     SetOutputDevice(String),
     FocusLayoutSearch,
+    ToggleBindings,
+    SidebarHandle(crate::widgets::sidebar_handle::SidebarHandleMessage),
     ProfileApplied(Result<String, String>),
     ProfileSaved(Result<(String, Option<String>), String>),
     DismissToast(usize),
+    /// Animation/auto-dismiss timer for the status-bar notification.
+    ToastTick,
     LiveTick,
     LiveStateLoaded(u64, Result<LiveState, String>),
     ProfilesLoaded(u64, Result<Vec<flystation_ipc::ProfileSummary>, String>),
@@ -446,6 +471,8 @@ pub enum Message {
     Settings(SettingsMessage),
     AppSettingsLoaded(AppSettings),
     AppSettingsSaved(Result<(), String>),
+    /// Silent autosave result (language, sidebar width): only errors toast.
+    AppSettingsAutosaved(Result<(), String>),
     LogLoaded(Result<String, String>),
     LedLoaded(u64, Result<String, String>),
     DeviceConfigLoaded(u64, Result<String, String>),
@@ -508,6 +535,7 @@ pub enum PaletteAction {
     GoTriggers,
     GoGyro,
     GoMacros,
+    GoRadial,
     GoRumble,
     GoRumblePatterns,
     GoLight,
@@ -540,6 +568,16 @@ pub fn main_window_settings() -> iced::window::Settings {
         exit_on_close_request: false,
         ..iced::window::Settings::default()
     }
+}
+
+/// Boot state with settings already read from disk, so the first frame
+/// and the tray menu use the saved language instead of the default.
+pub fn with_loaded_app_settings(mut state: FlyStation, settings: AppSettings) -> FlyStation {
+    i18n::set_current(settings.lang);
+    state.app_settings = settings;
+    state.app_settings_loaded = true;
+    state.pending_language = None;
+    state
 }
 
 // Splitting the monolith (audit 2026-12-13, stage C): section handlers,
@@ -596,6 +634,7 @@ pub enum NavSection {
     Triggers,
     Gyro,
     Macros,
+    Radial,
     Rumble,
     RumblePatterns,
     Light,
@@ -605,6 +644,7 @@ pub enum NavSection {
 }
 
 pub fn view(state: &FlyStation) -> Element<'_, Message> {
+    i18n::set_current(state.app_settings.lang);
     let diagnostics = diagnostics_text(state);
     let page_content: Element<'_, Message> = match state.page {
         Page::Overview => overview_view(state),
@@ -614,13 +654,12 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
             if is_xinput(state) || is_switch_pro(state) || is_sony(state) {
                 container(
                     column![
-                        text("Подсветка").size(16),
                         text(if is_switch_pro(state) {
-                            "У Switch Pro Controller нет конфига Flydigi и LED-подсветки: демон включает только светодиод игрока P1. Настройки подсветки доступны для Vader 4 Pro в DInput-режиме."
+                            crate::i18n::tr("У Switch Pro Controller нет конфига Flydigi и LED-подсветки: демон включает только светодиод игрока P1. Настройки подсветки доступны для Vader 4 Pro в DInput-режиме.", "Switch Pro Controller has no Flydigi config or LED lighting: the daemon only enables the P1 player LED. Lighting settings are available for Vader 4 Pro in DInput mode.")
                         } else if is_sony(state) {
-                            "У Sony-контроллеров нет Flydigi-конфига: подсветка (lightbar) пока не управляется, доступна только вибрация моторов ручек. Настройки подсветки Flydigi — для Vader в DInput-режиме."
+                            crate::i18n::tr("У Sony-контроллеров нет Flydigi-конфига: подсветка (lightbar) пока не управляется, доступна только вибрация моторов ручек. Настройки подсветки Flydigi — для Vader в DInput-режиме.", "Sony controllers have no Flydigi config: the lightbar is not controlled yet; only grip motor rumble is available. Flydigi lighting settings are for Vader in DInput mode.")
                         } else {
-                            "В XInput-режиме подсветка и конфиг устройства недоступны: геймпад работает как Xbox 360 без HID-конфига Flydigi. Переключите геймпад в DInput, чтобы управлять LED."
+                            crate::i18n::tr("В XInput-режиме подсветка и конфиг устройства недоступны: геймпад работает как Xbox 360 без HID-конфига Flydigi. Переключите геймпад в DInput, чтобы управлять LED.", "Lighting and device config are unavailable in XInput mode: the gamepad works as an Xbox 360 controller without the Flydigi HID config. Switch the gamepad to DInput to control the LEDs.")
                         })
                             .size(13)
                             .style(theme::muted_style),
@@ -701,7 +740,10 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
     // the selected sector in a card under the header, so selection with the right
     // stick is visible without going into the editor. Selection and triggering
     // go through the engine/daemon, the overlay does not intercept in-game input.
-    let mut main_col = column![section_header(state), header(state)].spacing(10);
+    let mut main_col = column![].spacing(10);
+    if let Some(banner) = offline_banner(state) {
+        main_col = main_col.push(banner);
+    }
     if let Some(live) = state
         .live_state
         .as_ref()
@@ -716,15 +758,6 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
         main_col = main_col.push(overlay);
     }
     main_col = main_col.push(content);
-    // Draft actions live in the left sidebar (user request 2026-12-20). On a
-    // narrow window (<900px, icon rail) the sidebar has no room, so the
-    // horizontal bar falls back to the main column.
-    if state.window_width < 900.0 {
-        main_col = main_col.push(apply_bar(state, false));
-    }
-    if !state.toasts.is_empty() {
-        main_col = main_col.push(toasts_view(state));
-    }
     main_col = main_col.push(status_bar(state));
     let body = row![
         sidebar(state),

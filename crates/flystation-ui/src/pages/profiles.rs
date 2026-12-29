@@ -64,9 +64,12 @@ pub fn view<'a>(params: ProfilesView<'a>) -> Element<'a, ProfilesMessage> {
     let mut col = column![].spacing(10);
     if profiles.is_empty() {
         col = col.push(
-            text("Профилей нет — создайте новый или импортируйте файл")
-                .size(13)
-                .style(theme::muted_style),
+            text(crate::i18n::tr(
+                "Профилей нет — создайте новый или импортируйте файл",
+                "No profiles — create a new one or import a file",
+            ))
+            .size(13)
+            .style(theme::muted_style),
         );
     }
     for summary in profiles {
@@ -88,18 +91,30 @@ pub fn view<'a>(params: ProfilesView<'a>) -> Element<'a, ProfilesMessage> {
         .spacing(8)
         .align_y(iced::Alignment::Center);
         if is_active {
-            title_row = title_row.push(text("активный").size(11).style(theme::accent_style));
+            title_row = title_row.push(
+                text(crate::i18n::tr("активный", "active"))
+                    .size(11)
+                    .style(theme::accent_style),
+            );
         }
         if is_preview {
-            title_row = title_row.push(text("просмотр").size(11).style(theme::accent_style));
+            title_row = title_row.push(
+                text(crate::i18n::tr("просмотр", "preview"))
+                    .size(11)
+                    .style(theme::accent_style),
+            );
         }
         if !compatible {
-            title_row = title_row.push(text("только просмотр").size(11).style(theme::muted_style));
+            title_row = title_row.push(
+                text(crate::i18n::tr("только просмотр", "preview only"))
+                    .size(11)
+                    .style(theme::muted_style),
+            );
         }
         let mut actions = row![].spacing(6);
         if !is_active && compatible {
             actions = actions.push(
-                button(text("Применить").size(13))
+                button(text(crate::i18n::tr("Применить", "Apply")).size(13))
                     .style(theme::primary_style)
                     .padding([4, 12])
                     .on_press(ProfilesMessage::Apply(stem.clone())),
@@ -107,41 +122,41 @@ pub fn view<'a>(params: ProfilesView<'a>) -> Element<'a, ProfilesMessage> {
         }
         if is_preview {
             actions = actions.push(
-                button(text("Назад").size(13))
+                button(text(crate::i18n::tr("Назад", "Back")).size(13))
                     .style(theme::secondary_style)
                     .padding([4, 12])
                     .on_press(ProfilesMessage::ClosePreview),
             );
         } else {
             actions = actions.push(
-                button(text("Просмотреть").size(13))
+                button(text(crate::i18n::tr("Просмотреть", "Preview")).size(13))
                     .style(theme::secondary_style)
                     .padding([4, 12])
                     .on_press(ProfilesMessage::View(stem.clone())),
             );
         }
         actions = actions.push(
-            button(text("Дублировать").size(13))
+            button(text(crate::i18n::tr("Дублировать", "Duplicate")).size(13))
                 .style(theme::secondary_style)
                 .padding([4, 12])
                 .on_press(ProfilesMessage::Duplicate(stem.clone())),
         );
         if Some(stem.as_str()) == confirm_delete {
             actions = actions.push(
-                button(text("Подтвердить удаление").size(13))
+                button(text(crate::i18n::tr("Подтвердить удаление", "Confirm deletion")).size(13))
                     .style(theme::danger_style_button)
                     .padding([4, 12])
                     .on_press(ProfilesMessage::Delete(stem.clone())),
             );
             actions = actions.push(
-                button(text("Отмена").size(13))
+                button(text(crate::i18n::tr("Отмена", "Cancel")).size(13))
                     .style(theme::secondary_style)
                     .padding([4, 12])
                     .on_press(ProfilesMessage::CancelDelete),
             );
         } else if !is_active {
             actions = actions.push(
-                button(text("Удалить").size(13))
+                button(text(crate::i18n::tr("Удалить", "Delete")).size(13))
                     .style(theme::danger_style_button)
                     .padding([4, 12])
                     .on_press(ProfilesMessage::ConfirmDelete(stem.clone())),
@@ -159,7 +174,7 @@ pub fn view<'a>(params: ProfilesView<'a>) -> Element<'a, ProfilesMessage> {
         );
     }
     col = col.push(
-        button(text("Обновить список").size(13))
+        button(text(crate::i18n::tr("Обновить список", "Refresh list")).size(13))
             .style(theme::secondary_style)
             .padding([5, 12])
             .on_press(ProfilesMessage::Refresh),
@@ -167,34 +182,41 @@ pub fn view<'a>(params: ProfilesView<'a>) -> Element<'a, ProfilesMessage> {
 
     let io_card = container(
         column![
-            text("Новый профиль").size(14),
+            text(crate::i18n::tr("Новый профиль", "New profile")).size(14),
             row![
-                text_input("имя нового профиля", new_name)
-                    .style(theme::text_input_style)
-                    .on_input(ProfilesMessage::NewNameChanged),
-                button(text("Создать").size(13))
+                text_input(
+                    crate::i18n::tr("имя нового профиля", "new profile name"),
+                    new_name
+                )
+                .style(theme::text_input_style)
+                .on_input(ProfilesMessage::NewNameChanged),
+                button(text(crate::i18n::tr("Создать", "Create")).size(13))
                     .style(theme::primary_style)
                     .padding([5, 12])
                     .on_press(ProfilesMessage::CreateNew),
             ]
             .spacing(8),
-            text("Экспорт активного профиля").size(14),
+            text(crate::i18n::tr(
+                "Экспорт активного профиля",
+                "Export active profile"
+            ))
+            .size(14),
             row![
                 text_input("/path/to/profile.toml", export_path)
                     .style(theme::text_input_style)
                     .on_input(ProfilesMessage::ExportPathChanged),
-                button(text("Экспортировать").size(13))
+                button(text(crate::i18n::tr("Экспортировать", "Export")).size(13))
                     .style(theme::secondary_style)
                     .padding([5, 12])
                     .on_press(ProfilesMessage::Export),
             ]
             .spacing(8),
-            text("Импорт профиля").size(14),
+            text(crate::i18n::tr("Импорт профиля", "Import profile")).size(14),
             row![
                 text_input("/path/to/profile.toml", import_path)
                     .style(theme::text_input_style)
                     .on_input(ProfilesMessage::ImportPathChanged),
-                button(text("Импортировать").size(13))
+                button(text(crate::i18n::tr("Импортировать", "Import")).size(13))
                     .style(theme::secondary_style)
                     .padding([5, 12])
                     .on_press(ProfilesMessage::Import),

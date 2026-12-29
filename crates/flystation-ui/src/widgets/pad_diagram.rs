@@ -322,14 +322,15 @@ impl canvas::Program<String> for PadDiagram {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let p = theme.palette();
-        let body = theme::mix(p.background, p.text, 0.10);
-        let body_edge = theme::mix(p.background, p.text, 0.24);
-        let cap = theme::mix(p.background, p.text, 0.17);
-        let cap_edge = theme::mix(p.background, p.text, 0.30);
-        let glyph = theme::mix(p.background, p.text, 0.88);
-        let muted = theme::mix(p.background, p.text, 0.55);
+        let dark = theme::palette_is_dark(&p);
+        let body = theme::mix(p.background, p.text, if dark { 0.10 } else { 0.12 });
+        let body_edge = theme::mix(p.background, p.text, if dark { 0.24 } else { 0.36 });
+        let cap = theme::mix(p.background, p.text, if dark { 0.17 } else { 0.21 });
+        let cap_edge = theme::mix(p.background, p.text, if dark { 0.30 } else { 0.44 });
+        let glyph = theme::mix(p.background, p.text, if dark { 0.88 } else { 0.94 });
+        let muted = theme::mix(p.background, p.text, if dark { 0.55 } else { 0.68 });
         let accent = p.primary;
-        let on_accent = if theme::palette_is_dark(&p) {
+        let on_accent = if dark {
             theme::ON_ACCENT_DARK
         } else {
             theme::ON_ACCENT_LIGHT
@@ -426,7 +427,7 @@ impl canvas::Program<String> for PadDiagram {
             muted,
             accent,
             on_accent,
-            dark: theme::palette_is_dark(&p),
+            dark,
         };
         if self.view == PadView::Top {
             self.draw_top(&mut frame, state, &colors);
@@ -538,7 +539,10 @@ impl PadDiagram {
             let r = if name == "LS" { 30.0 } else { 28.0 };
             let center = Point::new(ax, ay);
             let outer = Path::circle(center, r);
-            frame.fill(&outer, theme::mix(c.bg, c.text, 0.07));
+            frame.fill(
+                &outer,
+                theme::mix(c.bg, c.text, if c.dark { 0.07 } else { 0.11 }),
+            );
             frame.stroke(
                 &outer,
                 canvas::Stroke::default()

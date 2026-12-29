@@ -1,13 +1,9 @@
 use super::*;
 
 pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
+    i18n::set_current(state.app_settings.lang);
     match message {
         Message::Tick => {
-            // Toasts live 10 seconds and disappear on their own (the cross — sooner).
-            let now = macro_recorder::now_wall_ms();
-            state
-                .toasts
-                .retain(|t| now.saturating_sub(t.born_ms) < t.ttl_ms);
             let mut tasks = vec![snapshot_task(state, false)];
             if state.motion.is_none() && state.motion_error.is_none() {
                 tasks.push(motion_task(state, false));
@@ -244,7 +240,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 if state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false) {
                     push_toast(
                         state,
-                        "устройство сменилось, но в черновике несохранённые правки — профиль не перезагружен".into(),
+                        crate::i18n::tr("устройство сменилось, но в черновике несохранённые правки — профиль не перезагружен", "the device changed, but the draft has unsaved edits — the profile was not reloaded").into(),
                     );
                 } else {
                     return Task::batch([profile_task(state, true), motion_task(state, true)]);
@@ -265,7 +261,13 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     reload_after_service_task(state)
                 }
                 Err(e) => {
-                    push_toast(state, format!("ошибка операции с сервисом: {e}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!(
+                            "ошибка операции с сервисом: {e}",
+                            "service operation error: {e}"
+                        ),
+                    );
                     snapshot_task(state, false)
                 }
             }
@@ -275,7 +277,10 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             match result {
                 Ok(spawned) => {
                     if spawned {
-                        push_toast(state, "сервис запущен".into());
+                        push_toast(
+                            state,
+                            crate::i18n::tr("сервис запущен", "service started").into(),
+                        );
                     }
                     state.draft_error = None;
                     state.profiles_error = None;
@@ -283,7 +288,13 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     reload_after_service_task(state)
                 }
                 Err(e) => {
-                    push_toast(state, format!("не удалось запустить сервис: {e}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!(
+                            "не удалось запустить сервис: {e}",
+                            "could not start the service: {e}"
+                        ),
+                    );
                     snapshot_task(state, false)
                 }
             }
@@ -294,7 +305,11 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 push_toast_kind(
                     state,
                     ToastKind::Success,
-                    "Частота опроса геймпада обновлена".to_string(),
+                    crate::i18n::tr(
+                        "Частота опроса геймпада обновлена",
+                        "Gamepad polling rate updated",
+                    )
+                    .to_string(),
                     TOAST_TTL_DEFAULT_MS,
                     None,
                 );
@@ -304,7 +319,10 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 push_toast_kind(
                     state,
                     ToastKind::Error,
-                    format!("Частота опроса не изменилась: {e}"),
+                    crate::tr_format!(
+                        "Частота опроса не изменилась: {e}",
+                        "Polling rate did not change: {e}"
+                    ),
                     TOAST_TTL_DEFAULT_MS,
                     None,
                 );
@@ -331,11 +349,15 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             state.palette_query.clear();
             run_palette_action(state, action)
         }
+        Message::ToastTick => {
+            toast_tick(state);
+            Task::none()
+        }
         Message::ToastActionPressed(idx) => {
             let Some(toast) = state.toasts.get(idx).cloned() else {
                 return Task::none();
             };
-            state.toasts.remove(idx);
+            remove_toast_now(state, idx);
             match toast.action {
                 Some(ToastAction::RestoreProfile(toml)) => {
                     Task::perform(state.backend.save_profile_file(toml), Message::ProfileSaved)
@@ -350,7 +372,11 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 push_toast_kind(
                     state,
                     ToastKind::Warning,
-                    "Пауза вывода включена: демон защитно снимет её через 10 с".to_string(),
+                    crate::i18n::tr(
+                        "Пауза вывода включена: демон защитно снимет её через 10 с",
+                        "Output mute is on: the daemon will release it automatically after 10 s",
+                    )
+                    .to_string(),
                     TOAST_TTL_DEFAULT_MS,
                     Some(ToastAction::UnmuteOutput),
                 );
@@ -388,7 +414,11 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 push_toast_kind(
                     state,
                     ToastKind::Info,
-                    "Запись тестера: 10 с живого ввода, затем экспорт CSV".to_string(),
+                    crate::i18n::tr(
+                        "Запись тестера: 10 с живого ввода, затем экспорт CSV",
+                        "Tester recording: 10 s of live input, then CSV export",
+                    )
+                    .to_string(),
                     TOAST_TTL_DEFAULT_MS,
                     None,
                 );
@@ -400,14 +430,20 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 Ok(path) => push_toast_kind(
                     state,
                     ToastKind::Success,
-                    format!("Тестер: CSV записан в {path}"),
+                    crate::tr_format!(
+                        "Тестер: CSV записан в {path}",
+                        "Tester: CSV written to {path}"
+                    ),
                     TOAST_TTL_DEFAULT_MS,
                     None,
                 ),
                 Err(e) => push_toast_kind(
                     state,
                     ToastKind::Error,
-                    format!("Тестер: экспорт CSV не удался: {e}"),
+                    crate::tr_format!(
+                        "Тестер: экспорт CSV не удался: {e}",
+                        "Tester: CSV export failed: {e}"
+                    ),
                     TOAST_TTL_DEFAULT_MS,
                     None,
                 ),
@@ -432,7 +468,11 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 }
                 push_toast(
                     state,
-                    "запись остановлена по лимиту длительности (2 минуты)".into(),
+                    crate::i18n::tr(
+                        "запись остановлена по лимиту длительности (2 минуты)",
+                        "recording stopped at the duration limit (2 minutes)",
+                    )
+                    .into(),
                 );
                 return macro_events_task(state, seq, true);
             }
@@ -467,7 +507,10 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 }
                 Err(e) => {
                     state.macro_recording = None;
-                    push_toast(state, format!("запись прервана: {e}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!("запись прервана: {e}", "recording interrupted: {e}"),
+                    );
                     macro_mute_task(&state.backend, false)
                 }
             }
@@ -475,7 +518,10 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         Message::MacroMuteSet { muted, result } => {
             match result {
                 Ok(()) => state.output_muted = muted,
-                Err(e) => push_toast(state, format!("mute вывода: {e}")),
+                Err(e) => push_toast(
+                    state,
+                    crate::tr_format!("mute вывода: {e}", "output mute: {e}"),
+                ),
             }
             Task::none()
         }
@@ -519,7 +565,13 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 Err(e) => {
                     state.combo_button_capture = None;
                     state.combo_button_armed = false;
-                    push_toast(state, format!("запись кнопки прервана: {e}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!(
+                            "запись кнопки прервана: {e}",
+                            "button recording interrupted: {e}"
+                        ),
+                    );
                     macro_mute_task(&state.backend, false)
                 }
             }
@@ -551,7 +603,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                             state.profile_name = Some(name);
                             push_toast(
                                 state,
-                                "профиль сервиса не перезагружен в черновик: несохранённые правки сохранены".into(),
+                                crate::i18n::tr("профиль сервиса не перезагружен в черновик: несохранённые правки сохранены", "the service profile was not reloaded into the draft: unsaved edits were kept").into(),
                             );
                             return Task::none();
                         }
@@ -565,39 +617,35 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                         sync_motion_from_draft(state);
                     }
                     Err(e) => {
-                        state.draft_error = Some(format!("активный профиль не парсится: {e}"));
+                        state.draft_error = Some(crate::tr_format!(
+                            "активный профиль не парсится: {e}",
+                            "active profile does not parse: {e}"
+                        ));
                     }
                 },
                 Err(e) => state.draft_error = Some(e),
             }
             Task::none()
         }
-        Message::MotionSaved { result, notice } => {
-            match result {
-                Ok(settings) => {
-                    apply_motion(state, settings);
-                    push_toast(state, notice);
-                    return profile_task(state, true);
-                }
-                Err(e) => {
-                    state.motion_error = Some(e.clone());
-                    push_toast(state, format!("ошибка сохранения: {e}"));
-                }
-            }
-            Task::none()
-        }
         Message::Motion(msg) => update_motion(state, msg),
         Message::DraftApply => {
             let Some(draft) = &state.draft else {
-                push_toast(state, "нет загруженного профиля для применения".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "нет загруженного профиля для применения",
+                        "no loaded profile to apply",
+                    )
+                    .into(),
+                );
                 return Task::none();
             };
             let kind = connected_kind(state);
             if !input_engine::profile::profile_matches_connected(&draft.current().device, kind) {
                 push_toast(
                     state,
-                    format!(
-                        "профиль '{}' создан для {} и не подходит для подключённого геймпада — нажмите «Привязать к подключённому», чтобы сменить устройство профиля",
+                    crate::tr_format!(
+                        "профиль '{}' создан для {} и не подходит для подключённого геймпада — нажмите «Привязать к подключённому», чтобы сменить устройство профиля", "profile '{}' was created for {} and does not match the connected gamepad — click “Bind to connected” to change the profile device",
                         draft.current().name,
                         input_engine::profile::device_label(&draft.current().device)
                     ),
@@ -607,20 +655,39 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             match resolved_profile(state, draft.current()).to_toml() {
                 Ok(toml) => apply_profile_task(&state.backend, toml, state.draft_stem.clone()),
                 Err(e) => {
-                    push_toast(state, format!("не удалось сериализовать профиль: {e}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!(
+                            "не удалось сериализовать профиль: {e}",
+                            "could not serialize the profile: {e}"
+                        ),
+                    );
                     Task::none()
                 }
             }
         }
         Message::DraftSave => {
             let Some(draft) = &state.draft else {
-                push_toast(state, "нет загруженного профиля для сохранения".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "нет загруженного профиля для сохранения",
+                        "no loaded profile to save",
+                    )
+                    .into(),
+                );
                 return Task::none();
             };
             match resolved_profile(state, draft.current()).to_toml() {
                 Ok(toml) => save_profile_task(&state.backend, toml),
                 Err(e) => {
-                    push_toast(state, format!("не удалось сериализовать профиль: {e}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!(
+                            "не удалось сериализовать профиль: {e}",
+                            "could not serialize the profile: {e}"
+                        ),
+                    );
                     Task::none()
                 }
             }
@@ -632,7 +699,11 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             sync_motion_from_draft(state);
             push_toast(
                 state,
-                "изменения отменены, возвращён сохранённый профиль".into(),
+                crate::i18n::tr(
+                    "изменения отменены, возвращён сохранённый профиль",
+                    "changes discarded; the saved profile was restored",
+                )
+                .into(),
             );
             Task::none()
         }
@@ -655,7 +726,14 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         Message::DraftRetarget => {
             let kind = connected_kind(state);
             if kind.is_empty() {
-                push_toast(state, "геймпад не подключён — привязывать не к чему".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "геймпад не подключён — привязывать не к чему",
+                        "gamepad not connected — nothing to bind to",
+                    )
+                    .into(),
+                );
                 return Task::none();
             }
             if state.draft.is_none() {
@@ -673,10 +751,13 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 draft.edit(|p| p.device = device);
             }
             sync_motion_from_draft(state);
-            let mut notice = format!("профиль привязан к {label} — сохраните и примените");
+            let mut notice = crate::tr_format!(
+                "профиль привязан к {label} — сохраните и примените",
+                "profile bound to {label} — save and apply it"
+            );
             if inactive > 0 {
-                notice.push_str(&format!(
-                    "; {inactive} назначений на кнопки, которых нет на этом устройстве, останутся неактивными"
+                notice.push_str(&crate::tr_format!(
+                    "; {inactive} назначений на кнопки, которых нет на этом устройстве, останутся неактивными", "; {inactive} assignments to buttons this device does not have will stay inactive"
                 ));
             }
             push_toast(state, notice);
@@ -690,9 +771,42 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::ToggleBindings => {
+            state.bindings_open = !state.bindings_open;
+            Task::none()
+        }
+        Message::SidebarHandle(msg) => match msg {
+            crate::widgets::sidebar_handle::SidebarHandleMessage::Resize(width) => {
+                state.app_settings.sidebar_width_px = width
+                    .clamp(crate::theme::SIDEBAR_MIN_W, crate::theme::SIDEBAR_W)
+                    .round() as u16;
+                Task::none()
+            }
+            crate::widgets::sidebar_handle::SidebarHandleMessage::Released => {
+                if state.app_settings_loaded {
+                    save_app_settings_silent_task(state.app_settings.clone())
+                } else {
+                    Task::none()
+                }
+            }
+            crate::widgets::sidebar_handle::SidebarHandleMessage::Toggle => {
+                state.app_settings.sidebar_width_px = if state.app_settings.sidebar_width_px
+                    >= crate::theme::SIDEBAR_LABEL_MIN_W as u16
+                {
+                    crate::theme::SIDEBAR_MIN_W as u16
+                } else {
+                    crate::theme::SIDEBAR_W as u16
+                };
+                if state.app_settings_loaded {
+                    save_app_settings_silent_task(state.app_settings.clone())
+                } else {
+                    Task::none()
+                }
+            }
+        },
         Message::FocusLayoutSearch => {
             state.page = Page::Mapping;
-            state.mapping_panel = MappingPanel::Bindings;
+            state.bindings_open = true;
             let focus =
                 iced::widget::text_input::focus(iced::widget::text_input::Id::new("layout-search"));
             if state.draft.is_none() && state.draft_error.is_none() {
@@ -715,7 +829,10 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                         draft.mark_applied();
                     }
                     sync_motion_from_draft(state);
-                    push_toast(state, format!("профиль применён: {name}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!("профиль применён: {name}", "profile applied: {name}"),
+                    );
                     // Native mode on Vader (DInput): the daemon returns
                     // the game interface to the system automatically, but an already
                     // running game will not re-enumerate the device.
@@ -728,7 +845,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                         && !is_switch_pro(state)
                         && !is_sony(state);
                     if native_v1 {
-                        push_toast(state, "родной режим: игровой интерфейс возвращён системе; если игра уже запущена, перезапустите её; если игра не видит геймпад — проверьте environment.d (SDL ignore)".into());
+                        push_toast(state, crate::i18n::tr("родной режим: игровой интерфейс возвращён системе; если игра уже запущена, перезапустите её; если игра не видит геймпад — проверьте environment.d (SDL ignore)", "native mode: the game interface was returned to the system; if the game is already running, restart it; if the game does not see the gamepad, check environment.d (SDL ignore)").into());
                     }
                     // Native semantics made explicit at apply time (user
                     // request 2026-12-20): pad→pad bindings cannot take
@@ -762,13 +879,19 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     if ignored_pad > 0 {
                         push_toast(
                             state,
-                            format!(
-                                "прямой вывод: {ignored_pad} назначений на кнопки геймпада не работают (физический пад напрямую); клавиши/мышь работают"
+                            crate::tr_format!(
+                                "прямой вывод: {ignored_pad} назначений на кнопки геймпада не работают (физический пад напрямую); клавиши/мышь работают", "direct output: {ignored_pad} gamepad-button assignments do not work (the physical pad is direct); keyboard/mouse assignments work"
                             ),
                         );
                     }
                 }
-                Err(e) => push_toast(state, format!("сервис отклонил профиль: {e}")),
+                Err(e) => push_toast(
+                    state,
+                    crate::tr_format!(
+                        "сервис отклонил профиль: {e}",
+                        "the service rejected the profile: {e}"
+                    ),
+                ),
             }
             Task::none()
         }
@@ -793,13 +916,25 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                         }
                         state.draft_stem = stem;
                     }
-                    push_toast(state, format!("профиль сохранён в файл: {name}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!(
+                            "профиль сохранён в файл: {name}",
+                            "profile saved to file: {name}"
+                        ),
+                    );
                     // A new/duplicated/imported profile appears
                     // in the list immediately — without "Refresh list".
                     return profiles_task(state, true);
                 }
                 Err(e) => {
-                    push_toast(state, format!("не удалось сохранить профиль: {e}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!(
+                            "не удалось сохранить профиль: {e}",
+                            "could not save the profile: {e}"
+                        ),
+                    );
                 }
             }
             Task::none()
@@ -838,13 +973,23 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         Message::DeviceSelected(result) => {
             match result {
                 Ok(()) => {
-                    push_toast(state, "активный геймпад переключён".into());
+                    push_toast(
+                        state,
+                        crate::i18n::tr("активный геймпад переключён", "active gamepad switched")
+                            .into(),
+                    );
                     // The daemon tears down the old session and starts the chosen
                     // pad; refresh the list and the snapshot (which also follows
                     // the device-kind change into the draft, Phase 1 auto-switch).
                     return Task::batch([devices_task(state, true), snapshot_task(state, true)]);
                 }
-                Err(e) => push_toast(state, format!("не удалось переключить геймпад: {e}")),
+                Err(e) => push_toast(
+                    state,
+                    crate::tr_format!(
+                        "не удалось переключить геймпад: {e}",
+                        "could not switch the gamepad: {e}"
+                    ),
+                ),
             }
             Task::none()
         }
@@ -863,14 +1008,59 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         | Message::TrayExitReady
         | Message::WindowCloseRequested(_)) => update_tray(state, m),
         Message::AppSettingsLoaded(settings) => {
+            // Several loads can be in flight from consecutive ticks; a late
+            // stale result must not overwrite choices made after the first.
+            if state.app_settings_loaded {
+                return Task::none();
+            }
             state.app_settings = settings;
             state.app_settings_loaded = true;
+            if let Some(lang) = state.pending_language.take() {
+                state.app_settings.lang = lang;
+                i18n::set_current(lang);
+                crate::tray::set_language(lang);
+                return save_app_settings_silent_task(state.app_settings.clone());
+            }
+            i18n::set_current(state.app_settings.lang);
+            crate::tray::set_language(state.app_settings.lang);
+            Task::none()
+        }
+        Message::AppSettingsAutosaved(result) => {
+            if let Err(e) = result {
+                let prefix = i18n::pick(
+                    state.app_settings.lang,
+                    crate::i18n::tr("не удалось сохранить настройки", "could not save settings"),
+                    "failed to save settings",
+                );
+                push_toast(state, format!("{prefix}: {e}"));
+            }
             Task::none()
         }
         Message::AppSettingsSaved(result) => {
             match result {
-                Ok(()) => push_toast(state, "настройки приложения сохранены".into()),
-                Err(e) => push_toast(state, format!("не удалось сохранить настройки: {e}")),
+                Ok(()) => push_toast(
+                    state,
+                    i18n::pick(
+                        state.app_settings.lang,
+                        crate::i18n::tr(
+                            "настройки приложения сохранены",
+                            "application settings saved",
+                        ),
+                        "application settings saved",
+                    )
+                    .into(),
+                ),
+                Err(e) => {
+                    let prefix = i18n::pick(
+                        state.app_settings.lang,
+                        crate::i18n::tr(
+                            "не удалось сохранить настройки",
+                            "could not save settings",
+                        ),
+                        "failed to save settings",
+                    );
+                    push_toast(state, format!("{prefix}: {e}"));
+                }
             }
             Task::none()
         }
@@ -940,8 +1130,9 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     state.sleep_error = None;
                     push_toast(
                         state,
-                        format!(
+                        crate::tr_format!(
                             "таймер сна установлен и подтверждён: {}",
+                            "sleep timer set and confirmed: {}",
                             settings_page::sleep_label(minutes)
                         ),
                     );
@@ -950,7 +1141,13 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     state.sleep_minutes = None;
                     state.sleep_draft = None;
                     state.sleep_error = Some(e.clone());
-                    push_toast(state, format!("запись таймера сна не удалась: {e}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!(
+                            "запись таймера сна не удалась: {e}",
+                            "could not write the sleep timer: {e}"
+                        ),
+                    );
                 }
             }
             Task::none()
@@ -961,7 +1158,11 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 Ok(()) => {
                     push_toast(
                         state,
-                        "LED записан: бэкап, запись и read-back выполнены сервисом".into(),
+                        crate::i18n::tr(
+                            "LED записан: бэкап, запись и read-back выполнены сервисом",
+                            "LED written: the service completed backup, write, and read-back",
+                        )
+                        .into(),
                     );
                     state.led_summary = None;
                     state.led_error = None;
@@ -974,18 +1175,34 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     }
                 }
                 Err(e) => {
-                    push_toast(state, format!("запись LED не удалась: {e}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!(
+                            "запись LED не удалась: {e}",
+                            "could not write LED settings: {e}"
+                        ),
+                    );
                     Task::none()
                 }
             }
         }
         Message::RumbleTestDone(result) => match result {
             Ok(()) => {
-                push_toast(state, "вибрация отправлена на геймпад".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "вибрация отправлена на геймпад",
+                        "rumble sent to the gamepad",
+                    )
+                    .into(),
+                );
                 Task::none()
             }
             Err(e) => {
-                push_toast(state, format!("вибрация не удалась: {e}"));
+                push_toast(
+                    state,
+                    crate::tr_format!("вибрация не удалась: {e}", "rumble failed: {e}"),
+                );
                 Task::none()
             }
         },
@@ -1001,7 +1218,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 if state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false) {
                     push_toast(
                         state,
-                        "в черновике несохранённые правки — сохраните или отмените их перед применением другого профиля".into(),
+                        crate::i18n::tr("в черновике несохранённые правки — сохраните или отмените их перед применением другого профиля", "the draft has unsaved edits — save or discard them before applying another profile").into(),
                     );
                     return Task::none();
                 }
@@ -1019,14 +1236,26 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                         sync_motion_from_draft(state);
                     }
                     Err(e) => {
-                        push_toast(state, format!("профиль не парсится: {e}"));
+                        push_toast(
+                            state,
+                            crate::tr_format!(
+                                "профиль не парсится: {e}",
+                                "profile does not parse: {e}"
+                            ),
+                        );
                         return Task::none();
                     }
                 }
                 apply_profile_task(&state.backend, toml, Some(stem))
             }
             Err(e) => {
-                push_toast(state, format!("не удалось загрузить профиль: {e}"));
+                push_toast(
+                    state,
+                    crate::tr_format!(
+                        "не удалось загрузить профиль: {e}",
+                        "could not load the profile: {e}"
+                    ),
+                );
                 Task::none()
             }
         },
@@ -1041,12 +1270,24 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     Task::none()
                 }
                 Err(e) => {
-                    push_toast(state, format!("профиль не парсится: {e}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!(
+                            "профиль не парсится: {e}",
+                            "profile does not parse: {e}"
+                        ),
+                    );
                     Task::none()
                 }
             },
             Err(e) => {
-                push_toast(state, format!("не удалось загрузить профиль: {e}"));
+                push_toast(
+                    state,
+                    crate::tr_format!(
+                        "не удалось загрузить профиль: {e}",
+                        "could not load the profile: {e}"
+                    ),
+                );
                 Task::none()
             }
         },
@@ -1063,36 +1304,52 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                             Message::ProfileSaved,
                         ),
                         Err(e) => {
-                            push_toast(state, format!("не удалось сериализовать копию: {e}"));
+                            push_toast(
+                                state,
+                                crate::tr_format!(
+                                    "не удалось сериализовать копию: {e}",
+                                    "could not serialize the copy: {e}"
+                                ),
+                            );
                             Task::none()
                         }
                     }
                 }
                 Err(e) => {
-                    push_toast(state, format!("профиль {source_stem} не парсится: {e}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!(
+                            "профиль {source_stem} не парсится: {e}",
+                            "profile {source_stem} does not parse: {e}"
+                        ),
+                    );
                     Task::none()
                 }
             },
             Err(e) => {
-                push_toast(state, format!("не удалось загрузить профиль: {e}"));
+                push_toast(
+                    state,
+                    crate::tr_format!(
+                        "не удалось загрузить профиль: {e}",
+                        "could not load the profile: {e}"
+                    ),
+                );
                 Task::none()
             }
         },
-        Message::ProfileForDelete { stem, result } => {
-            match result {
-                Ok((_name, toml)) => delete_profile_task(&state.backend, stem, Some(toml)),
-                Err(e) => {
-                    push_toast_kind(
+        Message::ProfileForDelete { stem, result } => match result {
+            Ok((_name, toml)) => delete_profile_task(&state.backend, stem, Some(toml)),
+            Err(e) => {
+                push_toast_kind(
                     state,
                     ToastKind::Warning,
-                    format!("профиль не прочитан перед удалением ({e}) — удаление без отмены доступно"),
+                    crate::tr_format!("профиль не прочитан перед удалением ({e}) — удаление без отмены доступно", "the profile could not be read before deletion ({e}) — deletion without undo is available"),
                     TOAST_TTL_DEFAULT_MS,
                     None,
                 );
-                    delete_profile_task(&state.backend, stem, None)
-                }
+                delete_profile_task(&state.backend, stem, None)
             }
-        }
+        },
         Message::ProfileDeleted { stem, toml, result } => {
             state.confirm_delete = None;
             match result {
@@ -1100,16 +1357,22 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     Some(toml) => push_toast_kind(
                         state,
                         ToastKind::Success,
-                        format!("профиль удалён: {stem}"),
+                        crate::tr_format!("профиль удалён: {stem}", "profile deleted: {stem}"),
                         TOAST_TTL_MS,
                         Some(ToastAction::RestoreProfile(toml)),
                     ),
-                    None => push_toast(state, format!("профиль удалён: {stem}")),
+                    None => push_toast(
+                        state,
+                        crate::tr_format!("профиль удалён: {stem}", "profile deleted: {stem}"),
+                    ),
                 },
                 Err(e) => push_toast_kind(
                     state,
                     ToastKind::Error,
-                    format!("не удалось удалить профиль: {e}"),
+                    crate::tr_format!(
+                        "не удалось удалить профиль: {e}",
+                        "could not delete the profile: {e}"
+                    ),
                     TOAST_TTL_DEFAULT_MS,
                     None,
                 ),
@@ -1118,8 +1381,14 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
         }
         Message::ProfileExported(result) => {
             match result {
-                Ok(path) => push_toast(state, format!("профиль экспортирован: {path}")),
-                Err(e) => push_toast(state, format!("экспорт не удался: {e}")),
+                Ok(path) => push_toast(
+                    state,
+                    crate::tr_format!("профиль экспортирован: {path}", "profile exported: {path}"),
+                ),
+                Err(e) => push_toast(
+                    state,
+                    crate::tr_format!("экспорт не удался: {e}", "export failed: {e}"),
+                ),
             }
             Task::none()
         }
@@ -1128,14 +1397,15 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                 Task::perform(state.backend.save_profile_file(toml), Message::ProfileSaved)
             }
             Err(e) => {
-                push_toast(state, format!("импорт не удался: {e}"));
+                push_toast(
+                    state,
+                    crate::tr_format!("импорт не удался: {e}", "import failed: {e}"),
+                );
                 Task::none()
             }
         },
         Message::DismissToast(index) => {
-            if index < state.toasts.len() {
-                state.toasts.remove(index);
-            }
+            dismiss_toast(state, index);
             Task::none()
         }
     }

@@ -95,6 +95,23 @@ pub fn key_code(physical: Physical) -> Option<&'static str> {
         Code::Delete => "KEY_DELETE",
         Code::SuperLeft => "KEY_LEFTMETA",
         Code::SuperRight => "KEY_RIGHTMETA",
+        Code::Numpad0 => "KEY_KP0",
+        Code::Numpad1 => "KEY_KP1",
+        Code::Numpad2 => "KEY_KP2",
+        Code::Numpad3 => "KEY_KP3",
+        Code::Numpad4 => "KEY_KP4",
+        Code::Numpad5 => "KEY_KP5",
+        Code::Numpad6 => "KEY_KP6",
+        Code::Numpad7 => "KEY_KP7",
+        Code::Numpad8 => "KEY_KP8",
+        Code::Numpad9 => "KEY_KP9",
+        Code::NumpadDecimal => "KEY_KPDOT",
+        Code::NumpadAdd => "KEY_KPPLUS",
+        Code::NumpadSubtract => "KEY_KPMINUS",
+        Code::NumpadMultiply => "KEY_KPASTERISK",
+        Code::NumpadDivide => "KEY_KPSLASH",
+        Code::NumpadEnter => "KEY_KPENTER",
+        Code::NumLock => "KEY_NUMLOCK",
         _ => return None,
     })
 }
@@ -112,7 +129,38 @@ mod tests {
     }
 
     #[test]
+    fn maps_numpad_keys() {
+        assert_eq!(key_code(Physical::Code(Code::Numpad0)), Some("KEY_KP0"));
+        assert_eq!(key_code(Physical::Code(Code::Numpad9)), Some("KEY_KP9"));
+        assert_eq!(
+            key_code(Physical::Code(Code::NumpadDecimal)),
+            Some("KEY_KPDOT")
+        );
+        assert_eq!(
+            key_code(Physical::Code(Code::NumpadAdd)),
+            Some("KEY_KPPLUS")
+        );
+        assert_eq!(
+            key_code(Physical::Code(Code::NumpadSubtract)),
+            Some("KEY_KPMINUS")
+        );
+        assert_eq!(
+            key_code(Physical::Code(Code::NumpadMultiply)),
+            Some("KEY_KPASTERISK")
+        );
+        assert_eq!(
+            key_code(Physical::Code(Code::NumpadDivide)),
+            Some("KEY_KPSLASH")
+        );
+        assert_eq!(
+            key_code(Physical::Code(Code::NumpadEnter)),
+            Some("KEY_KPENTER")
+        );
+        assert_eq!(key_code(Physical::Code(Code::NumLock)), Some("KEY_NUMLOCK"));
+    }
+
+    #[test]
     fn unsupported_keys_are_none() {
-        assert_eq!(key_code(Physical::Code(Code::Numpad0)), None);
+        assert_eq!(key_code(Physical::Code(Code::NumpadClear)), None);
     }
 }

@@ -6,6 +6,7 @@
 
 use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::theme;
+use crate::widgets::help_tip::help_tip;
 use crate::widgets::number_field::number_field;
 use iced::widget::{button, column, container, row, slider, text, text_input};
 use iced::{Background, Border, Color, Element, Length};
@@ -49,9 +50,14 @@ fn nf<'a>(
 pub fn parse_hex_color(s: &str) -> Result<[u8; 3], String> {
     let h = s.strip_prefix('#').unwrap_or(s);
     if h.len() != 6 {
-        return Err("ожидается цвет RRGGBB или #RRGGBB".to_string());
+        return Err(crate::i18n::tr(
+            "ожидается цвет RRGGBB или #RRGGBB",
+            "expected an RRGGBB or #RRGGBB color",
+        )
+        .to_string());
     }
-    let v = u32::from_str_radix(h, 16).map_err(|_| format!("некорректный hex-цвет: {s}"))?;
+    let v = u32::from_str_radix(h, 16)
+        .map_err(|_| crate::tr_format!("некорректный hex-цвет: {s}", "invalid hex color: {s}"))?;
     Ok([
         ((v >> 16) & 0xFF) as u8,
         ((v >> 8) & 0xFF) as u8,
@@ -166,29 +172,45 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
     } = state;
 
     // Lighting card.
-    let mut led = column![text("Подсветка").size(16)].spacing(10);
+    let mut led = column![].spacing(10);
     match led_summary {
         Some(summary) => {
-            led = led.push(text(format!("Текущий конфиг: {summary}")).size(13));
+            led = led.push(
+                text(crate::tr_format!(
+                    "Текущий конфиг: {summary}",
+                    "Current config: {summary}"
+                ))
+                .size(13),
+            );
         }
         None => {
             let msg = if !led_blob_supported {
-                "Отдельного LED-конфига у этой модели нет: состояние подсветки — в карточке основного конфига ниже."
+                crate::i18n::tr("Отдельного LED-конфига у этой модели нет: состояние подсветки — в карточке основного конфига ниже.", "This model has no separate LED config: lighting state is in the main config card below.")
                     .to_string()
             } else {
-                led_error
-                    .map(|e| format!("LED: {e}"))
-                    .unwrap_or_else(|| "LED-конфиг ещё не прочитан".to_string())
+                led_error.map(|e| format!("LED: {e}")).unwrap_or_else(|| {
+                    crate::i18n::tr(
+                        "LED-конфиг ещё не прочитан",
+                        "LED config has not been read yet",
+                    )
+                    .to_string()
+                })
             };
             led = led.push(text(msg).size(13).style(theme::muted_style));
         }
     }
     if led_blob_supported {
         led = led.push(
-            button(text("Прочитать с устройства").size(13))
-                .style(theme::secondary_style)
-                .padding([5, 12])
-                .on_press(DeviceMessage::RefreshLed),
+            button(
+                text(crate::i18n::tr(
+                    "Прочитать с устройства",
+                    "Read from device",
+                ))
+                .size(13),
+            )
+            .style(theme::secondary_style)
+            .padding([5, 12])
+            .on_press(DeviceMessage::RefreshLed),
         );
     }
 
@@ -198,7 +220,9 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
     }
     led = led.push(
         row![
-            text("Цвет").size(13).style(theme::muted_style),
+            text(crate::i18n::tr("Цвет", "Color"))
+                .size(13)
+                .style(theme::muted_style),
             swatches,
             text_input("RRGGBB", color_text)
                 .style(theme::text_input_style)
@@ -231,7 +255,11 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
     }
     led = led.push(
         row![
-            text(format!("Яркость: {brightness:.0}%")).size(13),
+            text(crate::tr_format!(
+                "Яркость: {brightness:.0}%",
+                "Brightness: {brightness:.0}%"
+            ))
+            .size(13),
             slider(0.0..=100.0, brightness, DeviceMessage::BrightnessChanged)
                 .style(theme::slider_style)
                 .step(1.0_f32),
@@ -246,28 +274,36 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
     );
     led = led.push(
         row![
-            text(format!("Скорость (streamlined): {speed:.0}")).size(13),
+            text(crate::tr_format!("Скорость (streamlined): {speed:.0}", "Speed (streamlined): {speed:.0}")).size(13),
             slider(0.0..=100.0, speed, DeviceMessage::SpeedChanged)
                 .style(theme::slider_style)
                 .step(1.0_f32),
             nf(NumberTarget::LedSpeed, format!("{speed:.0}"), number_edit),
+            help_tip(crate::i18n::tr("Скорость: 0 — медленно (бывшие 50), 100 — предельно быстро (без задержки). Шкала нелинейная: у быстрых значений больше шагов.", "Speed: 0 is slow (formerly 50), 100 is as fast as possible (no delay). The scale is nonlinear: fast values have more steps.")),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center),
     );
-    led = led.push(
-        text("Скорость: 0 — медленно (бывшие 50), 100 — предельно быстро (без задержки). Шкала нелинейная: у быстрых значений больше шагов.")
-            .size(12)
-            .style(theme::muted_style),
-    );
 
-    let mut steady = button(text("Применить: статичный цвет").size(13))
-        .style(theme::primary_style)
-        .padding([6, 14]);
-    let mut streamlined = button(text("Применить: streamlined").size(13))
-        .style(theme::secondary_style)
-        .padding([6, 14]);
-    let mut off = button(text("Выключить").size(13))
+    let mut steady = button(
+        text(crate::i18n::tr(
+            "Применить: статичный цвет",
+            "Apply: static color",
+        ))
+        .size(13),
+    )
+    .style(theme::primary_style)
+    .padding([6, 14]);
+    let mut streamlined = button(
+        text(crate::i18n::tr(
+            "Применить: streamlined",
+            "Apply: streamlined",
+        ))
+        .size(13),
+    )
+    .style(theme::secondary_style)
+    .padding([6, 14]);
+    let mut off = button(text(crate::i18n::tr("Выключить", "Turn off")).size(13))
         .style(theme::secondary_style)
         .padding([6, 14]);
     if !busy && led_writable {
@@ -275,48 +311,55 @@ pub fn view<'a>(state: DeviceViewState<'a>) -> Element<'a, DeviceMessage> {
         streamlined = streamlined.on_press(DeviceMessage::ApplyStreamlined);
         off = off.on_press(DeviceMessage::ApplyOff);
     }
-    led = led.push(row![steady, streamlined, off].spacing(8).wrap());
+    let mut actions = row![steady, streamlined, off]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+    if led_writable {
+        actions = actions.push(help_tip(crate::i18n::tr("Запись безопасна: сервис снимает бэкап, проверяет read-back и откатывает при несовпадении.", "The write is safe: the service takes a backup, verifies read-back, and rolls back on mismatch.")));
+    }
+    led = led.push(actions.wrap());
     if busy {
         led = led.push(
-            text("Запись на устройство: бэкап → запись → read-back… ввод не прерывается")
-                .size(13)
-                .style(theme::accent_style),
+            text(crate::i18n::tr(
+                "Запись на устройство: бэкап → запись → read-back… ввод не прерывается",
+                "Writing to the device: backup → write → read-back… input is not interrupted",
+            ))
+            .size(13)
+            .style(theme::accent_style),
         );
     } else if !led_writable {
         led = led.push(
-            text("Запись подсветки отключена для этой модели: раскладка конфига не проверена на железе. Доступно только чтение с устройства.")
-                .size(12)
-                .style(theme::muted_style),
-        );
-    } else {
-        led = led.push(
-            text("Запись безопасна: сервис снимает бэкап, проверяет read-back и откатывает при несовпадении.")
+            text(crate::i18n::tr("Запись подсветки отключена для этой модели: раскладка конфига не проверена на железе. Доступно только чтение с устройства.", "Lighting writes are disabled for this model: the config layout has not been verified on hardware. Only reading from the device is available."))
                 .size(12)
                 .style(theme::muted_style),
         );
     }
 
     // Main config card (read-only).
-    let mut cfg = column![text("Конфиг устройства").size(16)].spacing(10);
+    let mut cfg =
+        column![text(crate::i18n::tr("Конфиг устройства", "Device config")).size(16)].spacing(10);
     match device_summary {
         Some(summary) => cfg = cfg.push(text(summary.to_string()).size(13)),
         None => {
             let msg = device_error
-                .map(|e| format!("Конфиг: {e}"))
-                .unwrap_or_else(|| "Конфиг ещё не прочитан".to_string());
+                .map(|e| crate::tr_format!("Конфиг: {e}", "Config: {e}"))
+                .unwrap_or_else(|| {
+                    crate::i18n::tr("Конфиг ещё не прочитан", "Config has not been read yet")
+                        .to_string()
+                });
             cfg = cfg.push(text(msg).size(13).style(theme::muted_style));
         }
     }
     cfg = cfg.push(
-        button(text("Прочитать конфиг").size(13))
-            .style(theme::secondary_style)
-            .padding([5, 12])
-            .on_press(DeviceMessage::RefreshDevice),
-    );
-    cfg = cfg.push(
-        text("Кривые устройства (stick-curve), backup/restore блобов и откат — через CLI flystation-cli по safety-модели: GUI не пишет основной конфиг, чтобы случайная правка не повредила макросы и калибровки.")
-            .size(12)
-            .style(theme::muted_style),
+        row![
+            button(text(crate::i18n::tr("Прочитать конфиг", "Read config")).size(13))
+                .style(theme::secondary_style)
+                .padding([5, 12])
+                .on_press(DeviceMessage::RefreshDevice),
+            help_tip(crate::i18n::tr("Кривые устройства (stick-curve), backup/restore блобов и откат — через CLI flystation-cli по safety-модели: GUI не пишет основной конфиг, чтобы случайная правка не повредила макросы и калибровки.", "Device curves (stick-curve), blob backup/restore, and rollback are available through the flystation-cli CLI under the safety model: the GUI does not write the main config, so an accidental edit cannot damage macros and calibrations.")),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
     );
 
     let mut content = column![container(led)

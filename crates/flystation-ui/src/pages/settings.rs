@@ -7,6 +7,7 @@
 
 use crate::i18n::Lang;
 use crate::theme;
+use crate::widgets::help_tip::help_tip;
 use iced::widget::{button, checkbox, column, container, pick_list, row, slider, text};
 use iced::{Element, Length};
 
@@ -15,6 +16,9 @@ use iced::{Element, Length};
 pub const SLEEP_SLIDER_MAX: u8 = 30;
 
 fn minutes_word(n: u8) -> &'static str {
+    if crate::i18n::current() == Lang::En {
+        return if n == 1 { "minute" } else { "minutes" };
+    }
     if (11..=14).contains(&(n % 100)) {
         "минут"
     } else {
@@ -29,9 +33,9 @@ fn minutes_word(n: u8) -> &'static str {
 /// Human-readable auto-sleep timeout label (minutes; 0 = never).
 pub fn sleep_label(minutes: u8) -> String {
     match minutes {
-        0 => "никогда".to_string(),
-        60 => "1 час".to_string(),
-        180 => "3 часа".to_string(),
+        0 => crate::i18n::tr("никогда", "never").to_string(),
+        60 => crate::i18n::tr("1 час", "1 hour").to_string(),
+        180 => crate::i18n::tr("3 часа", "3 hours").to_string(),
         n => format!("{n} {}", minutes_word(n)),
     }
 }
@@ -47,6 +51,8 @@ pub struct AppSettings {
     pub lang: Lang,
     /// Reduce motion: disables non-essential animations.
     pub reduce_motion: bool,
+    /// Left navigation panel width in px (76..=232, user-resizable).
+    pub sidebar_width_px: u16,
 }
 
 impl Default for AppSettings {
@@ -56,6 +62,7 @@ impl Default for AppSettings {
             live_monitor: true,
             lang: Lang::Ru,
             reduce_motion: false,
+            sidebar_width_px: 232,
         }
     }
 }
@@ -65,11 +72,12 @@ impl AppSettings {
     /// dependencies: the parser is line-based, unknown keys are ignored.
     pub fn to_toml(&self) -> String {
         format!(
-            "dark_theme = {}\nlive_monitor = {}\nlanguage = {}\nreduce_motion = {}\n",
+            "dark_theme = {}\nlive_monitor = {}\nlanguage = {}\nreduce_motion = {}\nsidebar_width_px = {}\n",
             self.dark_theme,
             self.live_monitor,
             self.lang.as_str(),
-            self.reduce_motion
+            self.reduce_motion,
+            self.sidebar_width_px
         )
     }
 
@@ -85,6 +93,11 @@ impl AppSettings {
                 "live_monitor" => out.live_monitor = value == "true",
                 "reduce_motion" => out.reduce_motion = value == "true",
                 "language" => out.lang = Lang::from_str(value),
+                "sidebar_width_px" => {
+                    if let Ok(v) = value.parse::<u16>() {
+                        out.sidebar_width_px = v.clamp(76, 232);
+                    }
+                }
                 _ => {}
             }
         }
@@ -138,10 +151,10 @@ pub fn polling_rate_hint(p: &PollingView) -> Option<String> {
     if p.measured_hz >= u64::from(p.current_hz) {
         return None;
     }
-    Some(format!(
+    Some(crate::tr_format!(
         "Поток устройства ~{} Гц: цель {} Гц выше нативной частоты — демон \
          уже обрабатывает каждый репорт. Ускорить сам геймпад нельзя: у \
-         Flydigi нет команды смены частоты репортов.",
+         Flydigi нет команды смены частоты репортов.", "Device stream ~{} Hz: the {} Hz target is above the native rate — the daemon already processes every report. The gamepad itself cannot be sped up: Flydigi has no command to change the report rate.",
         p.measured_hz, p.current_hz
     ))
 }
@@ -197,9 +210,9 @@ pub fn view<'a>(state: SettingsViewState<'a>) -> Element<'a, SettingsMessage> {
     let linux_service = cfg!(target_os = "linux");
     let mut install_btn = button(
         text(if service.installed {
-            "Удалить сервис"
+            crate::i18n::tr("Удалить сервис", "Remove service")
         } else {
-            "Установить сервис"
+            crate::i18n::tr("Установить сервис", "Install service")
         })
         .size(13),
     )
@@ -211,10 +224,10 @@ pub fn view<'a>(state: SettingsViewState<'a>) -> Element<'a, SettingsMessage> {
     .padding([5, 12]);
     let mut run_btn = button(
         text(match (service.running, linux_service) {
-            (true, true) => "Остановить сервис",
-            (false, true) => "Запустить сервис",
-            (true, false) => "Остановить демон",
-            (false, false) => "Запустить демон",
+            (true, true) => crate::i18n::tr("Остановить сервис", "Stop service"),
+            (false, true) => crate::i18n::tr("Запустить сервис", "Start service"),
+            (true, false) => crate::i18n::tr("Остановить демон", "Stop daemon"),
+            (false, false) => crate::i18n::tr("Запустить демон", "Start daemon"),
         })
         .size(13),
     )
@@ -243,42 +256,40 @@ pub fn view<'a>(state: SettingsViewState<'a>) -> Element<'a, SettingsMessage> {
     };
     let mut service_col = column![
         text(if linux_service {
-            "Сервис"
+            crate::i18n::tr("Сервис", "Service")
         } else {
-            "Демон"
+            crate::i18n::tr("Демон", "Daemon")
         })
         .size(15),
-        buttons,
+        row![
+            buttons,
+            help_tip(if linux_service {
+                crate::i18n::tr("Установка добавляет сервис в автозапуск при входе в систему (systemd user unit) и сразу запускает его; удаление останавливает сервис и убирает из автозапуска.", "Installing adds the service to autostart at login (a systemd user unit) and starts it immediately; removing it stops the service and removes autostart.")
+            } else {
+                crate::i18n::tr("Остановка — graceful shutdown по IPC: сессия завершается, видимость HidHide восстанавливается, виртуальные пады убираются. Автозапуск при входе в систему задаёт инсталлятор.", "Stopping is a graceful shutdown over IPC: the session ends, HidHide visibility is restored, and virtual pads are removed. Autostart at login is set by the installer.")
+            }),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
     ]
     .spacing(8);
     if service.busy {
         service_col = service_col.push(
-            text("выполняется операция…")
-                .size(12)
-                .style(theme::muted_style),
+            text(crate::i18n::tr(
+                "выполняется операция…",
+                "operation in progress…",
+            ))
+            .size(12)
+            .style(theme::muted_style),
         );
     }
-    service_col = service_col.push(
-        text(if linux_service {
-            "Установка добавляет сервис в автозапуск при входе в систему \
-             (systemd user unit) и сразу запускает его; удаление останавливает \
-             сервис и убирает из автозапуска."
-        } else {
-            "Остановка — graceful shutdown по IPC: сессия завершается, \
-             видимость HidHide восстанавливается, виртуальные пады убираются. \
-             Автозапуск при входе в систему задаёт инсталлятор."
-        })
-        .size(12)
-        .style(theme::muted_style),
-    );
-
     // The log is collapsed by default: "Open log" expands the text,
     // a "Refresh" button appears next to it; "Close log" collapses it back.
     let mut log_buttons = row![button(
         text(if log_open {
-            "Закрыть лог"
+            crate::i18n::tr("Закрыть лог", "Close log")
         } else {
-            "Открыть лог"
+            crate::i18n::tr("Открыть лог", "Open log")
         })
         .size(13)
     )
@@ -288,31 +299,37 @@ pub fn view<'a>(state: SettingsViewState<'a>) -> Element<'a, SettingsMessage> {
     .spacing(8);
     if log_open {
         log_buttons = log_buttons.push(
-            button(text("Обновить").size(13))
+            button(text(crate::i18n::tr("Обновить", "Refresh")).size(13))
                 .style(theme::secondary_style)
                 .padding([5, 12])
                 .on_press(SettingsMessage::RefreshLog),
         );
     }
-    let mut log_col = column![text("Лог сервиса").size(15), log_buttons].spacing(8);
+    log_buttons = log_buttons.push(help_tip(crate::i18n::tr("Подробные логи: journalctl --user -u flystationd. При проблемах с устройством проверьте раздел «Подсветка» и CLI flystation-cli device-config show.", "Detailed logs: journalctl --user -u flystationd. If there are device problems, check the “Lighting” section and the flystation-cli device-config show command.")));
+    let mut log_col = column![
+        text(crate::i18n::tr("Лог сервиса", "Service log")).size(15),
+        log_buttons
+    ]
+    .spacing(8);
     if log_open {
         match log_tail {
             Some(log) => log_col = log_col.push(text(log.to_string()).size(11)),
             None => {
                 if let Some(e) = log_error {
-                    log_col = log_col.push(text(format!("лог недоступен: {e}")).size(12));
+                    log_col = log_col.push(
+                        text(crate::tr_format!(
+                            "лог недоступен: {e}",
+                            "log unavailable: {e}"
+                        ))
+                        .size(12),
+                    );
                 } else {
-                    log_col = log_col.push(text("лог загружается…").size(12));
+                    log_col = log_col
+                        .push(text(crate::i18n::tr("лог загружается…", "loading log…")).size(12));
                 }
             }
         }
     }
-    log_col = log_col.push(
-        text("Подробные логи: journalctl --user -u flystationd. При проблемах с устройством проверьте раздел «Подсветка» и CLI flystation-cli device-config show.")
-            .size(12)
-            .style(theme::muted_style),
-    );
-
     // Polling rate: the segment is available only if the device
     // supports changing it (a backend capability); otherwise show the measured
     // value and a note that the rate is set by the connection.
@@ -326,34 +343,41 @@ pub fn view<'a>(state: SettingsViewState<'a>) -> Element<'a, SettingsMessage> {
         }
         b
     };
-    rates_row = rates_row.push(rate_btn(0, "Авто".to_string()));
+    rates_row = rates_row.push(rate_btn(0, crate::i18n::tr("Авто", "Auto").to_string()));
     for hz in &polling.rates {
-        rates_row = rates_row.push(rate_btn(*hz, format!("{hz} Гц")));
+        rates_row = rates_row.push(rate_btn(*hz, crate::tr_format!("{hz} Гц", "{hz} Hz")));
     }
+    rates_row = rates_row.push(help_tip(if polling.mutable {
+        crate::i18n::tr("Это частота обработки демоном, а не настройка геймпада: демон читает поток устройства и обрабатывает последний репорт периода (децимация). Ниже нативной частоты поток прореживается (меньше нагрузка, больше задержка); выше — эффекта нет. Частоту репортов задаёт прошивка и подключение (Vader 2: DInput ~100 Гц, XInput ~200 Гц; Vader 4 Pro: донгл ~1000 Гц, провод ~500 Гц) — команды смены частоты у Flydigi нет.", "This is the daemon processing rate, not a gamepad setting: the daemon reads the device stream and processes the latest report in each period (decimation). Below the native rate, the stream is thinned out (lower load, higher latency); above it, there is no effect. The report rate is set by the firmware and connection (Vader 2: DInput ~100 Hz, XInput ~200 Hz; Vader 4 Pro: dongle ~1000 Hz, wired ~500 Hz) — Flydigi has no command to change the rate.")
+    } else {
+        crate::i18n::tr("Программной смены частоты у этого подключения нет: поток задаёт сам геймпад/драйвер (Switch Pro — HID-стрим с фиксированной частотой).", "This connection has no software rate change: the stream is set by the gamepad/driver itself (Switch Pro uses a fixed-rate HID stream).")
+    }));
     let mut polling_col = column![
-        text("Частота обработки демоном (хост-опрос)").size(15),
+        text(crate::i18n::tr(
+            "Частота обработки демоном (хост-опрос)",
+            "Daemon processing rate (host polling)"
+        ))
+        .size(15),
         text(if polling.current_hz == 0 {
-            format!(
+            crate::tr_format!(
                 "{}: нативный поток ~{} Гц (измерено демоном)",
-                polling.kind_label, polling.measured_hz
+                "{}: native stream ~{} Hz (measured by the daemon)",
+                polling.kind_label,
+                polling.measured_hz
             )
         } else {
-            format!(
+            crate::tr_format!(
                 "{}: измерено {} Гц · цель {} Гц",
-                polling.kind_label, polling.measured_hz, polling.current_hz
+                "{}: measured {} Hz · target {} Hz",
+                polling.kind_label,
+                polling.measured_hz,
+                polling.current_hz
             )
         })
         .size(12)
         .font(theme::MONO)
         .style(theme::muted_style),
         rates_row.wrap(),
-        text(if polling.mutable {
-            "Это частота обработки демоном, а не настройка геймпада: демон читает поток устройства и обрабатывает последний репорт периода (децимация). Ниже нативной частоты поток прореживается (меньше нагрузка, больше задержка); выше — эффекта нет. Частоту репортов задаёт прошивка и подключение (Vader 2: DInput ~100 Гц, XInput ~200 Гц; Vader 4 Pro: донгл ~1000 Гц, провод ~500 Гц) — команды смены частоты у Flydigi нет."
-        } else {
-            "Программной смены частоты у этого подключения нет: поток задаёт сам геймпад/драйвер (Switch Pro — HID-стрим с фиксированной частотой)."
-        })
-        .size(12)
-        .style(theme::muted_style),
     ]
     .spacing(8);
     if let Some(hint) = polling_rate_hint(&polling) {
@@ -364,13 +388,19 @@ pub fn view<'a>(state: SettingsViewState<'a>) -> Element<'a, SettingsMessage> {
     // 0 means never. Dragging only updates the draft; releasing the slider
     // commits the value through the daemon's backup/journal/read-back model.
     let sleep_card: Option<Element<'a, SettingsMessage>> = if sleep.supported {
-        let mut col = column![text("Таймер сна геймпада").size(15)].spacing(8);
+        let mut col = column![text(crate::i18n::tr(
+            "Таймер сна геймпада",
+            "Gamepad sleep timer"
+        ))
+        .size(15)]
+        .spacing(8);
         let value = sleep.draft.or(sleep.minutes);
         match (value, sleep.error) {
             (Some(minutes), _) => {
                 col = col.push(
-                    text(format!(
+                    text(crate::tr_format!(
                         "Отключение геймпада при бездействии: {}",
+                        "Gamepad disconnect when idle: {}",
                         sleep_label(minutes)
                     ))
                     .size(13),
@@ -378,7 +408,7 @@ pub fn view<'a>(state: SettingsViewState<'a>) -> Element<'a, SettingsMessage> {
             }
             (None, Some(e)) => {
                 col = col.push(
-                    text(format!("Таймер сна: {e}"))
+                    text(crate::tr_format!("Таймер сна: {e}", "Sleep timer: {e}"))
                         .size(13)
                         .style(theme::muted_style),
                 );
@@ -386,9 +416,15 @@ pub fn view<'a>(state: SettingsViewState<'a>) -> Element<'a, SettingsMessage> {
             (None, None) => {
                 col = col.push(
                     text(if sleep.loading {
-                        "Таймер сна читается с устройства…"
+                        crate::i18n::tr(
+                            "Таймер сна читается с устройства…",
+                            "Reading the sleep timer from the device…",
+                        )
                     } else {
-                        "Таймер сна ещё не прочитан"
+                        crate::i18n::tr(
+                            "Таймер сна ещё не прочитан",
+                            "Sleep timer has not been read yet",
+                        )
                     })
                     .size(13)
                     .style(theme::muted_style),
@@ -409,48 +445,58 @@ pub fn view<'a>(state: SettingsViewState<'a>) -> Element<'a, SettingsMessage> {
         }
         col = col.push(
             row![
-                text("0 — никогда").size(12).style(theme::muted_style),
-                sl,
-                text(format!("{SLEEP_SLIDER_MAX} мин"))
+                text(crate::i18n::tr("0 — никогда", "0 — never"))
                     .size(12)
                     .style(theme::muted_style),
+                sl,
+                text(crate::tr_format!(
+                    "{SLEEP_SLIDER_MAX} мин",
+                    "{SLEEP_SLIDER_MAX} min"
+                ))
+                .size(12)
+                .style(theme::muted_style),
             ]
             .spacing(10)
             .align_y(iced::Alignment::Center),
         );
-        col = col.push(
-            text("0 — никогда: геймпад не отключается при бездействии. Перетащите ползунок и отпустите, чтобы записать значение в геймпад.")
-                .size(12)
-                .style(theme::muted_style),
-        );
         if let Some(v) = value.filter(|v| *v > SLEEP_SLIDER_MAX) {
             col = col.push(
-                text(format!(
-                    "Текущее значение {} выше шкалы 0–30 (задано официальным приложением); перемещение ползунка заменит его значением 0–30.",
+                text(crate::tr_format!(
+                    "Текущее значение {} выше шкалы 0–30 (задано официальным приложением); перемещение ползунка заменит его значением 0–30.", "Current value {} is above the 0–30 scale (set by the official app); moving the slider will replace it with a value from 0–30.",
                     sleep_label(v)
                 ))
                 .size(12)
                 .style(theme::warning_style),
             );
         }
-        let mut refresh = button(text("Прочитать с устройства").size(13))
-            .style(theme::secondary_style)
-            .padding([5, 12]);
+        let mut refresh = button(
+            text(crate::i18n::tr(
+                "Прочитать с устройства",
+                "Read from device",
+            ))
+            .size(13),
+        )
+        .style(theme::secondary_style)
+        .padding([5, 12]);
         if !sleep.busy && !sleep.loading {
             refresh = refresh.on_press(SettingsMessage::RefreshSleep);
         }
-        col = col.push(refresh);
+        col = col.push(
+            row![
+                refresh,
+                help_tip(crate::i18n::tr("0 — никогда: геймпад не отключается при бездействии. Перетащите ползунок и отпустите, чтобы записать значение в геймпад. Запись безопасна: сервис сохраняет старое значение, проверяет read-back и откатывает при несовпадении. Доступно для Vader 4 Pro в DInput.", "0 — never: the gamepad does not disconnect when idle. Drag the slider and release it to write the value to the gamepad. The write is safe: the service saves the old value, verifies read-back, and rolls back on mismatch. Available for Vader 4 Pro in DInput.")),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center),
+        );
         if sleep.busy {
             col = col.push(
-                text("Запись на устройство: бэкап → запись → read-back… ввод не прерывается")
-                    .size(13)
-                    .style(theme::accent_style),
-            );
-        } else {
-            col = col.push(
-                text("Запись безопасна: сервис сохраняет старое значение, проверяет read-back и откатывает при несовпадении. Доступно для Vader 4 Pro в DInput.")
-                    .size(12)
-                    .style(theme::muted_style),
+                text(crate::i18n::tr(
+                    "Запись на устройство: бэкап → запись → read-back… ввод не прерывается",
+                    "Writing to the device: backup → write → read-back… input is not interrupted",
+                ))
+                .size(13)
+                .style(theme::accent_style),
             );
         }
         Some(
@@ -467,15 +513,22 @@ pub fn view<'a>(state: SettingsViewState<'a>) -> Element<'a, SettingsMessage> {
     let mut cards = column![
         container(
             column![
-                text("Приложение").size(15),
-                checkbox("Тёмная тема", settings.dark_theme).on_toggle(SettingsMessage::DarkTheme),
+                text(crate::i18n::tr("Приложение", "Application")).size(15),
                 checkbox(
-                    "Живой монитор (опрос состояния ~30 Гц)",
+                    crate::i18n::tr("Тёмная тема", "Dark theme"),
+                    settings.dark_theme
+                )
+                .on_toggle(SettingsMessage::DarkTheme),
+                checkbox(
+                    crate::i18n::tr(
+                        "Живой монитор (опрос состояния ~30 Гц)",
+                        "Live monitor (state polling ~30 Hz)"
+                    ),
                     settings.live_monitor
                 )
                 .on_toggle(SettingsMessage::LiveMonitor),
                 row![
-                    text("Язык интерфейса").size(13),
+                    text(crate::i18n::tr("Язык интерфейса", "Interface language")).size(13),
                     pick_list(
                         [Lang::Ru, Lang::En],
                         Some(settings.lang),
@@ -486,11 +539,14 @@ pub fn view<'a>(state: SettingsViewState<'a>) -> Element<'a, SettingsMessage> {
                 .spacing(10)
                 .align_y(iced::Alignment::Center),
                 checkbox(
-                    "Уменьшить движение (отключить анимации)",
+                    crate::i18n::tr(
+                        "Уменьшить движение (отключить анимации)",
+                        "Reduce motion (disable animations)"
+                    ),
                     settings.reduce_motion
                 )
                 .on_toggle(SettingsMessage::ReduceMotion),
-                button(text("Сохранить настройки").size(13))
+                button(text(crate::i18n::tr("Сохранить настройки", "Save settings")).size(13))
                     .style(theme::primary_style)
                     .padding([5, 12])
                     .on_press(SettingsMessage::Save),
@@ -515,10 +571,16 @@ pub fn view<'a>(state: SettingsViewState<'a>) -> Element<'a, SettingsMessage> {
             .width(Length::Fill),
     );
     cards = cards.push(
-        container(column![text("Диагностика").size(15), text(diagnostics).size(13)].spacing(8))
-            .style(theme::card_style)
-            .padding(16)
-            .width(Length::Fill),
+        container(
+            column![
+                text(crate::i18n::tr("Диагностика", "Diagnostics")).size(15),
+                text(diagnostics).size(13)
+            ]
+            .spacing(8),
+        )
+        .style(theme::card_style)
+        .padding(16)
+        .width(Length::Fill),
     );
     cards = cards.push(
         container(log_col)
@@ -545,6 +607,10 @@ mod tests {
         assert_eq!(sleep_label(30), "30 минут");
         assert_eq!(sleep_label(60), "1 час");
         assert_eq!(sleep_label(180), "3 часа");
+        crate::i18n::set_current(crate::i18n::Lang::En);
+        assert_eq!(sleep_label(1), "1 minute");
+        assert_eq!(sleep_label(21), "21 minutes");
+        crate::i18n::set_current(crate::i18n::Lang::Ru);
     }
 
     #[test]
@@ -554,6 +620,7 @@ mod tests {
             live_monitor: true,
             lang: Lang::En,
             reduce_motion: true,
+            sidebar_width_px: 180,
         };
         assert_eq!(AppSettings::from_toml(&s.to_toml()), s);
     }
@@ -563,6 +630,15 @@ mod tests {
         let s = AppSettings::from_toml("unknown = true\ndark_theme = false\n");
         assert!(!s.dark_theme);
         assert!(s.live_monitor);
+        assert_eq!(s.sidebar_width_px, 232);
+        assert_eq!(
+            AppSettings::from_toml("sidebar_width_px = 40\n").sidebar_width_px,
+            76
+        );
+        assert_eq!(
+            AppSettings::from_toml("sidebar_width_px = 900\n").sidebar_width_px,
+            232
+        );
     }
 
     fn polling_view(current_hz: u16, measured_hz: u64) -> PollingView {

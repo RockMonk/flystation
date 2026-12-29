@@ -1,12 +1,13 @@
 //! Mapping: building blocks of the workspace (UI 2.0, stage 6c.3) —
 //! the layer strip, the button inspector with progressive disclosure
-//! of activators, the bindings list with search and presets. The pad
+//! of activators and the bindings list with search. The pad
 //! diagram lives in widgets/pad_diagram and is assembled in app.rs.
 //! All edits go through ProfileDraft; the page only renders the profile
 //! and sends LayoutMessage.
 
 use crate::number_edit::{NumberEdit, NumberTarget};
 use crate::theme;
+use crate::widgets::help_tip::help_tip;
 use crate::widgets::icon::{self, Icon, Tone};
 use crate::widgets::number_field::number_field;
 use crate::widgets::pad_diagram::{is_switch_hidden, is_xinput_hidden, PadView};
@@ -43,19 +44,19 @@ pub enum ActionKindChoice {
 impl ActionKindChoice {
     pub fn label(self) -> &'static str {
         match self {
-            Self::None => "Нет",
-            Self::Button => "Кнопка",
-            Self::Key => "Клавиша",
-            Self::MouseButton => "Мышь",
+            Self::None => crate::i18n::tr("Нет", "None"),
+            Self::Button => crate::i18n::tr("Кнопка", "Button"),
+            Self::Key => crate::i18n::tr("Клавиша", "Key"),
+            Self::MouseButton => crate::i18n::tr("Мышь", "Mouse"),
             Self::Turbo => "Turbo",
             Self::Toggle => "Toggle",
             Self::Shift => "Shift",
-            Self::Combo => "Макрос",
-            Self::Chord => "Комбо",
+            Self::Combo => crate::i18n::tr("Макрос", "Macro"),
+            Self::Chord => crate::i18n::tr("Комбо", "Combo"),
             Self::Radial => "Radial",
-            Self::GyroToggle => "Гиро вкл/выкл",
-            Self::GyroOn => "Гиро вкл",
-            Self::GyroOff => "Гиро выкл",
+            Self::GyroToggle => crate::i18n::tr("Гиро вкл/выкл", "Gyro on/off"),
+            Self::GyroOn => crate::i18n::tr("Гиро вкл", "Gyro on"),
+            Self::GyroOff => crate::i18n::tr("Гиро выкл", "Gyro off"),
         }
     }
 
@@ -80,12 +81,12 @@ impl ActionKindChoice {
 
 pub fn activator_label(kind: ActivatorKind) -> &'static str {
     match kind {
-        ActivatorKind::Start => "при нажатии",
-        ActivatorKind::Single => "одиночное",
-        ActivatorKind::Double => "двойное",
-        ActivatorKind::Triple => "тройное",
-        ActivatorKind::Long => "длинное",
-        ActivatorKind::Release => "при отпускании",
+        ActivatorKind::Start => crate::i18n::tr("при нажатии", "on press"),
+        ActivatorKind::Single => crate::i18n::tr("одиночное", "single"),
+        ActivatorKind::Double => crate::i18n::tr("двойное", "double"),
+        ActivatorKind::Triple => crate::i18n::tr("тройное", "triple"),
+        ActivatorKind::Long => crate::i18n::tr("длинное", "long"),
+        ActivatorKind::Release => crate::i18n::tr("при отпускании", "on release"),
     }
 }
 
@@ -104,13 +105,13 @@ pub const MOUSE_BUTTONS: [&str; 7] = [
 /// Human-readable mouse button label instead of the evdev code.
 pub fn mouse_button_label(code: &str) -> &str {
     match code {
-        "BTN_LEFT" => "Левая к. м.",
-        "BTN_RIGHT" => "Правая к. м.",
-        "BTN_MIDDLE" => "Средняя к. м.",
-        "BTN_SIDE" => "Боковая 1 (M4)",
-        "BTN_EXTRA" => "Боковая 2 (M5)",
-        "BTN_WHEEL_UP" => "Колесо вверх",
-        "BTN_WHEEL_DOWN" => "Колесо вниз",
+        "BTN_LEFT" => crate::i18n::tr("Левая к. м.", "Left mouse"),
+        "BTN_RIGHT" => crate::i18n::tr("Правая к. м.", "Right mouse"),
+        "BTN_MIDDLE" => crate::i18n::tr("Средняя к. м.", "Middle mouse"),
+        "BTN_SIDE" => crate::i18n::tr("Боковая 1 (M4)", "Side 1 (M4)"),
+        "BTN_EXTRA" => crate::i18n::tr("Боковая 2 (M5)", "Side 2 (M5)"),
+        "BTN_WHEEL_UP" => crate::i18n::tr("Колесо вверх", "Wheel up"),
+        "BTN_WHEEL_DOWN" => crate::i18n::tr("Колесо вниз", "Wheel down"),
         other => other,
     }
 }
@@ -149,23 +150,23 @@ pub fn key_label(code: &str) -> String {
     let base = code.strip_prefix("KEY_").unwrap_or(code);
     match base {
         "ESC" => "Esc".into(),
-        "SPACE" => "Пробел".into(),
+        "SPACE" => crate::i18n::tr("Пробел", "Space").into(),
         "ENTER" => "Enter".into(),
         "BACKSPACE" => "Backspace".into(),
         "TAB" => "Tab".into(),
         "CAPSLOCK" => "Caps Lock".into(),
-        "LEFTCTRL" => "Ctrl (левый)".into(),
-        "RIGHTCTRL" => "Ctrl (правый)".into(),
-        "LEFTSHIFT" => "Shift (левый)".into(),
-        "RIGHTSHIFT" => "Shift (правый)".into(),
-        "LEFTALT" => "Alt (левый)".into(),
-        "RIGHTALT" => "Alt (правый)".into(),
-        "LEFTMETA" => "Super (левый)".into(),
-        "RIGHTMETA" => "Super (правый)".into(),
-        "UP" => "Стрелка вверх".into(),
-        "DOWN" => "Стрелка вниз".into(),
-        "LEFT" => "Стрелка влево".into(),
-        "RIGHT" => "Стрелка вправо".into(),
+        "LEFTCTRL" => crate::i18n::tr("Ctrl (левый)", "Ctrl (left)").into(),
+        "RIGHTCTRL" => crate::i18n::tr("Ctrl (правый)", "Ctrl (right)").into(),
+        "LEFTSHIFT" => crate::i18n::tr("Shift (левый)", "Shift (left)").into(),
+        "RIGHTSHIFT" => crate::i18n::tr("Shift (правый)", "Shift (right)").into(),
+        "LEFTALT" => crate::i18n::tr("Alt (левый)", "Alt (left)").into(),
+        "RIGHTALT" => crate::i18n::tr("Alt (правый)", "Alt (right)").into(),
+        "LEFTMETA" => crate::i18n::tr("Super (левый)", "Super (left)").into(),
+        "RIGHTMETA" => crate::i18n::tr("Super (правый)", "Super (right)").into(),
+        "UP" => crate::i18n::tr("Стрелка вверх", "Up arrow").into(),
+        "DOWN" => crate::i18n::tr("Стрелка вниз", "Down arrow").into(),
+        "LEFT" => crate::i18n::tr("Стрелка влево", "Left arrow").into(),
+        "RIGHT" => crate::i18n::tr("Стрелка вправо", "Right arrow").into(),
         "PAGEUP" => "Page Up".into(),
         "PAGEDOWN" => "Page Down".into(),
         "HOME" => "Home".into(),
@@ -183,6 +184,23 @@ pub fn key_label(code: &str) -> String {
         "COMMA" => ",".into(),
         "DOT" => ".".into(),
         "SLASH" => "/".into(),
+        "KP0" => "NumPad 0".into(),
+        "KP1" => "NumPad 1".into(),
+        "KP2" => "NumPad 2".into(),
+        "KP3" => "NumPad 3".into(),
+        "KP4" => "NumPad 4".into(),
+        "KP5" => "NumPad 5".into(),
+        "KP6" => "NumPad 6".into(),
+        "KP7" => "NumPad 7".into(),
+        "KP8" => "NumPad 8".into(),
+        "KP9" => "NumPad 9".into(),
+        "KPDOT" => "NumPad .".into(),
+        "KPPLUS" => "NumPad +".into(),
+        "KPMINUS" => "NumPad -".into(),
+        "KPASTERISK" => "NumPad *".into(),
+        "KPSLASH" => "NumPad /".into(),
+        "KPENTER" => "NumPad Enter".into(),
+        "NUMLOCK" => "Num Lock".into(),
         _ => base.to_string(),
     }
 }
@@ -269,9 +287,12 @@ pub fn rumble_overlay<'a>(
         return column![].into();
     }
     let Some(btn) = selected else {
-        return column![text("Вибрация при нажатии: выберите кнопку на схеме")
-            .size(12)
-            .style(theme::muted_style)]
+        return column![text(crate::i18n::tr(
+            "Вибрация при нажатии: выберите кнопку на схеме",
+            "Rumble on press: select a button on the diagram"
+        ))
+        .size(12)
+        .style(theme::muted_style)]
         .into();
     };
     let binding = profile
@@ -279,12 +300,17 @@ pub fn rumble_overlay<'a>(
         .iter()
         .find(|l| l.name == layer_name)
         .and_then(|l| l.rumble.get(btn));
-    let mut col = column![text("Вибрация при нажатии").size(14)].spacing(6);
+    let mut col =
+        column![text(crate::i18n::tr("Вибрация при нажатии", "Rumble on press")).size(14)]
+            .spacing(6);
     if library.is_empty() {
         col = col.push(
-            text("Создайте паттерн в разделе «Паттерны вибрации», затем назначьте его здесь")
-                .size(12)
-                .style(theme::muted_style),
+            text(crate::i18n::tr(
+                "Создайте паттерн в разделе «Паттерны вибрации», затем назначьте его здесь",
+                "Create a pattern in “Rumble patterns”, then assign it here",
+            ))
+            .size(12)
+            .style(theme::muted_style),
         );
         return col.into();
     }
@@ -295,9 +321,9 @@ pub fn rumble_overlay<'a>(
             pick_list(options, current, |name| {
                 LayoutMessage::SetRumblePattern(Some(name))
             })
-            .placeholder("нет вибрации")
+            .placeholder(crate::i18n::tr("нет вибрации", "no rumble"))
             .text_size(13),
-            button(text("Убрать").size(12))
+            button(text(crate::i18n::tr("Убрать", "Remove")).size(12))
                 .style(theme::secondary_style)
                 .padding([4, 10])
                 .on_press(LayoutMessage::SetRumblePattern(None)),
@@ -313,9 +339,9 @@ pub fn rumble_overlay<'a>(
                     crate::pages::rumble_patterns::pattern_preview(p),
                     p.steps.len(),
                     if p.looped {
-                        "цикл"
+                        crate::i18n::tr("цикл", "loop")
                     } else {
-                        "один раз"
+                        crate::i18n::tr("один раз", "once")
                     }
                 ))
                 .size(11)
@@ -325,7 +351,7 @@ pub fn rumble_overlay<'a>(
         }
         col = col.push(
             row![
-                button(text("Пока зажато").size(12))
+                button(text(crate::i18n::tr("Пока зажато", "While held")).size(12))
                     .style(theme::chip_style(b.mode == RumbleMode::WhileHeld))
                     .padding([4, 10])
                     .on_press(LayoutMessage::SetRumbleMode(RumbleMode::WhileHeld)),
@@ -338,8 +364,8 @@ pub fn rumble_overlay<'a>(
         );
         col = col.push(
             text(
-                "«Пока зажато» — играть/циклить пока кнопка нажата, стоп по отпусканию; \
-                 Toggle — нажал старт, нажал ещё раз стоп.",
+                crate::i18n::tr("«Пока зажато» — играть/циклить пока кнопка нажата, стоп по отпусканию; \
+                 Toggle — нажал старт, нажал ещё раз стоп.", "“While held” plays/loops while the button is pressed and stops on release; Toggle starts on one press and stops on the next."),
             )
             .size(11)
             .style(theme::muted_style),
@@ -369,7 +395,6 @@ pub enum LayoutMessage {
     NewLayerNameChanged(String),
     CreateLayer,
     DeleteLayer,
-    ApplyPreset(String),
     ClearBinding,
     ToggleAdvanced,
     /// Rumble on top of the button mapping: pattern selection (None removes it)
@@ -412,9 +437,9 @@ pub enum ChordTargetKind {
 impl ChordTargetKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Key => "Клавиша",
-            Self::Button => "Кнопка пада",
-            Self::Mouse => "Мышь",
+            Self::Key => crate::i18n::tr("Клавиша", "Key"),
+            Self::Button => crate::i18n::tr("Кнопка пада", "Pad button"),
+            Self::Mouse => crate::i18n::tr("Мышь", "Mouse"),
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -448,25 +473,32 @@ impl std::fmt::Display for ChordTargetKind {
 
 pub fn action_label(action: &Action) -> String {
     match action {
-        Action::Button { code } => format!("кнопка {code}"),
-        Action::Key { code } => format!("клавиша {code}"),
-        Action::MouseButton { button } => format!("мышь: {}", mouse_button_label(button)),
-        Action::Turbo { code, rate_hz } => format!("turbo {code} {rate_hz} Гц"),
+        Action::Button { code } => crate::tr_format!("кнопка {code}", "button {code}"),
+        Action::Key { code } => crate::tr_format!("клавиша {code}", "key {code}"),
+        Action::MouseButton { button } => {
+            crate::tr_format!("мышь: {}", "mouse: {}", mouse_button_label(button))
+        }
+        Action::Turbo { code, rate_hz } => {
+            crate::tr_format!("turbo {code} {rate_hz} Гц", "turbo {code} {rate_hz} Hz")
+        }
         Action::Toggle { code } => format!("toggle {code}"),
-        Action::Shift { layer } => format!("shift на слой {layer}"),
-        Action::Combo { name } => format!("макрос {name}"),
-        Action::Chord { targets } => format!(
+        Action::Shift { layer } => {
+            crate::tr_format!("shift на слой {layer}", "shift to layer {layer}")
+        }
+        Action::Combo { name } => crate::tr_format!("макрос {name}", "macro {name}"),
+        Action::Chord { targets } => crate::tr_format!(
             "комбо: {}",
+            "combo: {}",
             targets
                 .iter()
                 .map(|t| target_label(t))
                 .collect::<Vec<_>>()
                 .join(" + ")
         ),
-        Action::Radial { menu } => format!("radial-меню {menu}"),
-        Action::GyroToggle => "гиро: вкл/выкл".to_string(),
-        Action::GyroOn => "гиро: вкл".to_string(),
-        Action::GyroOff => "гиро: выкл".to_string(),
+        Action::Radial { menu } => crate::tr_format!("radial-меню {menu}", "radial menu {menu}"),
+        Action::GyroToggle => crate::i18n::tr("гиро: вкл/выкл", "gyro: on/off").to_string(),
+        Action::GyroOn => crate::i18n::tr("гиро: вкл", "gyro: on").to_string(),
+        Action::GyroOff => crate::i18n::tr("гиро: выкл", "gyro: off").to_string(),
     }
 }
 
@@ -529,18 +561,6 @@ pub fn action_badge(action: &Action) -> String {
     }
 }
 
-/// Preset profile from the profiles/*.toml files. Applied as a replacement
-/// of the current layer's map, not hardcoded bindings in the UI.
-pub fn preset_profile(name: &str) -> Option<Profile> {
-    let text = match name {
-        "default" => include_str!("../../../../profiles/default.toml"),
-        "fps" => include_str!("../../../../profiles/fps.toml"),
-        "advanced" => include_str!("../../../../profiles/advanced.toml"),
-        _ => return None,
-    };
-    Profile::from_toml(text).ok()
-}
-
 pub fn find_conflicts(profile: &Profile, layer: &Layer) -> Vec<String> {
     let mut warnings = Vec::new();
     let mut seen: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -556,8 +576,9 @@ pub fn find_conflicts(profile: &Profile, layer: &Layer) -> Vec<String> {
     }
     for (target, srcs) in seen {
         if srcs.len() > 1 {
-            warnings.push(format!(
+            warnings.push(crate::tr_format!(
                 "цель {target} назначена на несколько кнопок: {}",
+                "target {target} is assigned to multiple buttons: {}",
                 srcs.join(", ")
             ));
         }
@@ -567,17 +588,26 @@ pub fn find_conflicts(profile: &Profile, layer: &Layer) -> Vec<String> {
             Action::Shift { layer: target }
                 if !profile.layers.iter().any(|l| &l.name == target) =>
             {
-                warnings.push(format!("{src}: Shift на несуществующий слой {target}"));
+                warnings.push(crate::tr_format!(
+                    "{src}: Shift на несуществующий слой {target}",
+                    "{src}: Shift to a nonexistent layer {target}"
+                ));
             }
             Action::Combo { name } if !profile.combos.iter().any(|c| &c.name == name) => {
-                warnings.push(format!("{src}: Combo на несуществующее комбо {name}"));
+                warnings.push(crate::tr_format!(
+                    "{src}: Combo на несуществующее комбо {name}",
+                    "{src}: Combo to a nonexistent combo {name}"
+                ));
             }
             _ => {}
         }
     }
     for src in layer.activators.keys() {
         if !layer.map.contains_key(src) {
-            warnings.push(format!("активатор без действия: {src}"));
+            warnings.push(crate::tr_format!(
+                "активатор без действия: {src}",
+                "activator without an action: {src}"
+            ));
         }
     }
     warnings
@@ -643,7 +673,7 @@ fn chord_target_row<'a>(
     row![
         kind_picker,
         target_picker,
-        button(text("Удалить").size(12))
+        button(text(crate::i18n::tr("Удалить", "Delete")).size(12))
             .style(theme::danger_style_button)
             .padding([4, 10])
             .on_press(LayoutMessage::DeleteChordTarget(i)),
@@ -660,9 +690,11 @@ pub fn layer_strip<'a>(
     layer_name: &str,
     new_layer_name: &'a str,
 ) -> Element<'a, LayoutMessage> {
-    let mut layers_row = row![text("Слой").size(13).style(theme::muted_style)]
-        .spacing(6)
-        .align_y(iced::Alignment::Center);
+    let mut layers_row = row![text(crate::i18n::tr("Слой", "Layer"))
+        .size(13)
+        .style(theme::muted_style)]
+    .spacing(6)
+    .align_y(iced::Alignment::Center);
     for (i, l) in profile.layers.iter().enumerate() {
         // Layer color dot (redesign: Base is cyan, Shift 1–4 use the
         // theme::layer_color palette) to the left of the layer chip.
@@ -682,11 +714,14 @@ pub fn layer_strip<'a>(
     let is_first = profile.layers.first().map(|l| l.name.as_str()) == Some(layer_name);
     let mut strip = column![layers_row.wrap()].spacing(6);
     let mut manage = row![
-        text_input("имя нового слоя", new_layer_name)
-            .style(theme::text_input_style)
-            .on_input(LayoutMessage::NewLayerNameChanged)
-            .width(Length::Fixed(160.0)),
-        button(text("Создать слой").size(13))
+        text_input(
+            crate::i18n::tr("имя нового слоя", "new layer name"),
+            new_layer_name
+        )
+        .style(theme::text_input_style)
+        .on_input(LayoutMessage::NewLayerNameChanged)
+        .width(Length::Fixed(160.0)),
+        button(text(crate::i18n::tr("Создать слой", "Create layer")).size(13))
             .style(theme::secondary_style)
             .padding([5, 12])
             .on_press(LayoutMessage::CreateLayer),
@@ -695,7 +730,7 @@ pub fn layer_strip<'a>(
     .align_y(iced::Alignment::Center);
     if !is_first && profile.layers.len() > 1 {
         manage = manage.push(
-            button(text("Удалить слой").size(13))
+            button(text(crate::i18n::tr("Удалить слой", "Delete layer")).size(13))
                 .style(theme::danger_style_button)
                 .padding([5, 12])
                 .on_press(LayoutMessage::DeleteLayer),
@@ -774,7 +809,7 @@ fn binding_chord_target_row<'a>(
     row![
         kind_picker,
         target_picker,
-        button(text("Удалить").size(12))
+        button(text(crate::i18n::tr("Удалить", "Delete")).size(12))
             .style(theme::danger_style_button)
             .padding([4, 10])
             .on_press(LayoutMessage::BindingDeleteChordTarget(bi, i)),
@@ -795,9 +830,11 @@ fn binding_action_editor<'a>(
     number_edit: Option<&'a NumberEdit>,
 ) -> Element<'a, LayoutMessage> {
     let kind = ActionKindChoice::from_action(Some(action));
-    let mut kind_row = row![text("Действие").size(13).style(theme::muted_style)]
-        .spacing(6)
-        .align_y(iced::Alignment::Center);
+    let mut kind_row = row![text(crate::i18n::tr("Действие", "Action"))
+        .size(13)
+        .style(theme::muted_style)]
+    .spacing(6)
+    .align_y(iced::Alignment::Center);
     for k in [
         ActionKindChoice::Button,
         ActionKindChoice::Key,
@@ -819,9 +856,13 @@ fn binding_action_editor<'a>(
     }
     let mut col = column![
         kind_row.wrap(),
-        text(format!("Текущее: {}", action_label(action)))
-            .size(13)
-            .style(theme::muted_style),
+        text(crate::tr_format!(
+            "Текущее: {}",
+            "Current: {}",
+            action_label(action)
+        ))
+        .size(13)
+        .style(theme::muted_style),
     ]
     .spacing(8);
     let target = action_target(action);
@@ -833,7 +874,7 @@ fn binding_action_editor<'a>(
             );
             col = col.push(
                 row![
-                    text("Кнопка пада").size(13),
+                    text(crate::i18n::tr("Кнопка пада", "Pad button")).size(13),
                     pick_list(
                         options,
                         Some(short_button_name(&target).to_string()),
@@ -849,7 +890,7 @@ fn binding_action_editor<'a>(
             let current = choices.iter().find(|c| c.value == target).cloned();
             col = col.push(
                 row![
-                    text("Клавиша").size(13),
+                    text(crate::i18n::tr("Клавиша", "Key")).size(13),
                     pick_list(choices, current, move |c| {
                         LayoutMessage::BindingTargetChanged(bi, c.value)
                     }),
@@ -863,7 +904,7 @@ fn binding_action_editor<'a>(
             let current = choices.iter().find(|c| c.value == target).cloned();
             col = col.push(
                 row![
-                    text("Кнопка мыши").size(13),
+                    text(crate::i18n::tr("Кнопка мыши", "Mouse button")).size(13),
                     icon::mouse(icon::MousePart::from_code(&target), 26.0),
                     pick_list(choices, current, move |c| {
                         LayoutMessage::BindingTargetChanged(bi, c.value)
@@ -880,7 +921,7 @@ fn binding_action_editor<'a>(
             );
             col = col.push(
                 row![
-                    text("Макрос").size(13),
+                    text(crate::i18n::tr("Макрос", "Macro")).size(13),
                     pick_list(options, Some(target.clone()), move |v| {
                         LayoutMessage::BindingTargetChanged(bi, v)
                     }),
@@ -900,7 +941,7 @@ fn binding_action_editor<'a>(
             );
             col = col.push(
                 row![
-                    text("Radial-меню").size(13),
+                    text(crate::i18n::tr("Radial-меню", "Radial menu")).size(13),
                     pick_list(options, Some(target.clone()), move |v| {
                         LayoutMessage::BindingTargetChanged(bi, v)
                     }),
@@ -909,23 +950,12 @@ fn binding_action_editor<'a>(
                 .align_y(iced::Alignment::Center),
             );
         }
-        Action::GyroToggle | Action::GyroOn | Action::GyroOff => {
-            col = col.push(
-                text("Действие гироскопа без цели: срабатывает по активатору привязки.")
-                    .size(12)
-                    .style(theme::muted_style),
-            );
-        }
+        Action::GyroToggle | Action::GyroOn | Action::GyroOff => {}
         Action::Chord { targets } => {
-            col = col.push(
-                text("Комбо — одновременное нажатие целей по активатору привязки.")
-                    .size(12)
-                    .style(theme::muted_style),
-            );
             for (i, t) in targets.iter().enumerate() {
                 col = col.push(binding_chord_target_row(bi, i, t, device_kind));
             }
-            let mut add = button(text("Добавить цель").size(13))
+            let mut add = button(text(crate::i18n::tr("Добавить цель", "Add target")).size(13))
                 .style(theme::secondary_style)
                 .padding([5, 12]);
             if targets.len() < input_engine::profile::MAX_CHORD_TARGETS {
@@ -933,18 +963,16 @@ fn binding_action_editor<'a>(
             }
             col = col.push(add);
         }
-        Action::Shift { .. } => {
-            col = col.push(
-                text("Shift в привязке активатора не поддерживается.")
-                    .size(12)
-                    .style(theme::muted_style),
-            );
-        }
+        Action::Shift { .. } => {}
     }
     if let Action::Turbo { rate_hz, .. } = action {
         col = col.push(
             row![
-                text(format!("Частота: {rate_hz} Гц")).size(13),
+                text(crate::tr_format!(
+                    "Частота: {rate_hz} Гц",
+                    "Rate: {rate_hz} Hz"
+                ))
+                .size(13),
                 slider(1.0..=50.0, *rate_hz as f32, move |v| {
                     LayoutMessage::BindingTurboRateChanged(bi, v)
                 })
@@ -987,6 +1015,27 @@ fn binding_editor<'a>(
             LayoutMessage::BindingActivatorKind(bi, k),
         ));
     }
+    match &binding.action {
+        Action::GyroToggle | Action::GyroOn | Action::GyroOff => {
+            kind_row = kind_row.push(help_tip(crate::i18n::tr(
+                "Действие гироскопа без цели: срабатывает по активатору привязки.",
+                "Gyroscope action without a target: fires on the binding activator.",
+            )));
+        }
+        Action::Chord { .. } => {
+            kind_row = kind_row.push(help_tip(crate::i18n::tr(
+                "Комбо — одновременное нажатие целей по активатору привязки.",
+                "Combo presses targets simultaneously on the binding activator.",
+            )));
+        }
+        Action::Shift { .. } => {
+            kind_row = kind_row.push(help_tip(crate::i18n::tr(
+                "Shift в привязке активатора не поддерживается.",
+                "Shift is not supported in an activator binding.",
+            )));
+        }
+        _ => {}
+    }
     let mut col = column![
         row![
             text(format!(
@@ -995,7 +1044,7 @@ fn binding_editor<'a>(
                 action_label(&binding.action)
             ))
             .size(13),
-            button(text("Удалить привязку").size(12))
+            button(text(crate::i18n::tr("Удалить привязку", "Delete binding")).size(12))
                 .style(theme::danger_style_button)
                 .padding([4, 10])
                 .on_press(LayoutMessage::DeleteActivatorBinding(bi)),
@@ -1012,7 +1061,12 @@ fn binding_editor<'a>(
     ) {
         col = col.push(
             row![
-                text(format!("Окно: {} мс", binding.window_ms)).size(13),
+                text(crate::tr_format!(
+                    "Окно: {} мс",
+                    "Window: {} ms",
+                    binding.window_ms
+                ))
+                .size(13),
                 slider(50.0..=5000.0, binding.window_ms as f32, move |v| {
                     LayoutMessage::BindingWindow(bi, v)
                 })
@@ -1032,7 +1086,12 @@ fn binding_editor<'a>(
     if binding.kind == ActivatorKind::Long {
         col = col.push(
             row![
-                text(format!("Порог: {} мс", binding.long_ms)).size(13),
+                text(crate::tr_format!(
+                    "Порог: {} мс",
+                    "Threshold: {} ms",
+                    binding.long_ms
+                ))
+                .size(13),
                 slider(100.0..=10000.0, binding.long_ms as f32, move |v| {
                     LayoutMessage::BindingLong(bi, v)
                 })
@@ -1076,8 +1135,8 @@ pub fn button_inspector<'a>(
 ) -> Element<'a, LayoutMessage> {
     let Some(name) = selected else {
         return column![
-            text("Кнопка не выбрана").size(15),
-            text("Кликните кнопку на схеме пада — или нажмите её на геймпаде: живая подсветка покажет, какая именно.")
+            text(crate::i18n::tr("Кнопка не выбрана", "No button selected")).size(15),
+            text(crate::i18n::tr("Кликните кнопку на схеме пада — или нажмите её на геймпаде: живая подсветка покажет, какая именно.", "Click a button on the pad diagram — or press it on the gamepad: live highlighting will show which one it is."))
                 .size(13)
                 .style(theme::muted_style),
         ]
@@ -1089,15 +1148,18 @@ pub fn button_inspector<'a>(
         .iter()
         .find(|l| l.name == layer_name)
         .or(profile.layers.first());
-    let mut col = column![text(format!("Кнопка {name}")).size(16)].spacing(10);
+    let mut col =
+        column![text(crate::tr_format!("Кнопка {name}", "Button {name}")).size(16)].spacing(10);
     let Some(layer) = layer else {
         return col.into();
     };
     let action = layer.map.get(name);
     let kind = ActionKindChoice::from_action(action);
-    let mut kind_row = row![text("Действие").size(13).style(theme::muted_style)]
-        .spacing(6)
-        .align_y(iced::Alignment::Center);
+    let mut kind_row = row![text(crate::i18n::tr("Действие", "Action"))
+        .size(13)
+        .style(theme::muted_style)]
+    .spacing(6)
+    .align_y(iced::Alignment::Center);
     for k in [
         ActionKindChoice::None,
         ActionKindChoice::Button,
@@ -1119,12 +1181,28 @@ pub fn button_inspector<'a>(
             LayoutMessage::SetActionKind(k),
         ));
     }
+    match action {
+        Some(Action::GyroToggle | Action::GyroOn | Action::GyroOff) => {
+            kind_row = kind_row.push(help_tip(crate::i18n::tr("Действие гироскопа без цели: срабатывает по нажатию кнопки-источника и меняет главный выключатель gyro поверх режимов активации.", "Gyroscope action without a target: fires when the source button is pressed and changes the main gyro switch on top of the activation modes.")));
+        }
+        Some(Action::Chord { .. }) => {
+            kind_row = kind_row.push(help_tip(crate::i18n::tr(
+                "Комбо — одновременное нажатие 2–4 целей, пока зажата кнопка.",
+                "Combo presses 2–4 targets simultaneously while the button is held.",
+            )));
+        }
+        _ => {}
+    }
     col = col.push(kind_row.wrap());
     if let Some(action) = action {
         col = col.push(
-            text(format!("Текущее: {}", action_label(action)))
-                .size(13)
-                .style(theme::muted_style),
+            text(crate::tr_format!(
+                "Текущее: {}",
+                "Current: {}",
+                action_label(action)
+            ))
+            .size(13)
+            .style(theme::muted_style),
         );
         let target = action_target(action);
         match action {
@@ -1135,7 +1213,7 @@ pub fn button_inspector<'a>(
                 );
                 col = col.push(
                     row![
-                        text("Кнопка пада").size(13),
+                        text(crate::i18n::tr("Кнопка пада", "Pad button")).size(13),
                         pick_list(
                             options,
                             Some(short_button_name(&target).to_string()),
@@ -1148,22 +1226,27 @@ pub fn button_inspector<'a>(
             }
             Action::Key { .. } => {
                 let mut capture_row = row![
-                    text(format!("Клавиша: {target}")).size(13),
-                    button(text("Записать нажатием").size(13))
-                        .style(theme::chip_style(capturing))
-                        .padding([5, 12])
-                        .on_press(LayoutMessage::StartKeyCapture),
+                    text(crate::tr_format!("Клавиша: {target}", "Key: {target}")).size(13),
+                    button(
+                        text(crate::i18n::tr("Записать нажатием", "Record by pressing")).size(13)
+                    )
+                    .style(theme::chip_style(capturing))
+                    .padding([5, 12])
+                    .on_press(LayoutMessage::StartKeyCapture),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center);
                 if capturing {
                     capture_row = capture_row.push(
-                        text("Нажмите нужную клавишу — Esc отменяет")
-                            .size(12)
-                            .style(theme::accent_style),
+                        text(crate::i18n::tr(
+                            "Нажмите нужную клавишу — Esc отменяет",
+                            "Press the desired key — Esc cancels",
+                        ))
+                        .size(12)
+                        .style(theme::accent_style),
                     );
                     capture_row = capture_row.push(
-                        button(text("Отменить").size(13))
+                        button(text(crate::i18n::tr("Отменить", "Cancel")).size(13))
                             .style(theme::secondary_style)
                             .padding([5, 12])
                             .on_press(LayoutMessage::CancelKeyCapture),
@@ -1176,7 +1259,7 @@ pub fn button_inspector<'a>(
                 let current = choices.iter().find(|c| c.value == target).cloned();
                 col = col.push(
                     row![
-                        text("Кнопка мыши").size(13),
+                        text(crate::i18n::tr("Кнопка мыши", "Mouse button")).size(13),
                         icon::mouse(icon::MousePart::from_code(&target), 30.0),
                         pick_list(choices, current, |c| LayoutMessage::TargetChanged(c.value)),
                     ]
@@ -1191,7 +1274,7 @@ pub fn button_inspector<'a>(
                 );
                 col = col.push(
                     row![
-                        text("Слой").size(13),
+                        text(crate::i18n::tr("Слой", "Layer")).size(13),
                         pick_list(options, Some(target.clone()), LayoutMessage::TargetChanged),
                     ]
                     .spacing(8)
@@ -1205,7 +1288,7 @@ pub fn button_inspector<'a>(
                 );
                 col = col.push(
                     row![
-                        text("Макрос").size(13),
+                        text(crate::i18n::tr("Макрос", "Macro")).size(13),
                         pick_list(options, Some(target.clone()), LayoutMessage::TargetChanged),
                     ]
                     .spacing(8)
@@ -1223,30 +1306,19 @@ pub fn button_inspector<'a>(
                 );
                 col = col.push(
                     row![
-                        text("Radial-меню").size(13),
+                        text(crate::i18n::tr("Radial-меню", "Radial menu")).size(13),
                         pick_list(options, Some(target.clone()), LayoutMessage::TargetChanged),
                     ]
                     .spacing(8)
                     .align_y(iced::Alignment::Center),
                 );
             }
-            Action::GyroToggle | Action::GyroOn | Action::GyroOff => {
-                col = col.push(
-                    text("Действие гироскопа без цели: срабатывает по нажатию кнопки-источника и меняет главный выключатель gyro поверх режимов активации.")
-                        .size(12)
-                        .style(theme::muted_style),
-                );
-            }
+            Action::GyroToggle | Action::GyroOn | Action::GyroOff => {}
             Action::Chord { targets } => {
-                col = col.push(
-                    text("Комбо — одновременное нажатие 2–4 целей, пока зажата кнопка.")
-                        .size(12)
-                        .style(theme::muted_style),
-                );
                 for (i, t) in targets.iter().enumerate() {
                     col = col.push(chord_target_row(i, t, device_kind));
                 }
-                let mut add = button(text("Добавить цель").size(13))
+                let mut add = button(text(crate::i18n::tr("Добавить цель", "Add target")).size(13))
                     .style(theme::secondary_style)
                     .padding([5, 12]);
                 if targets.len() < input_engine::profile::MAX_CHORD_TARGETS {
@@ -1258,7 +1330,11 @@ pub fn button_inspector<'a>(
         if let Action::Turbo { rate_hz, .. } = action {
             col = col.push(
                 row![
-                    text(format!("Частота: {rate_hz} Гц")).size(13),
+                    text(crate::tr_format!(
+                        "Частота: {rate_hz} Гц",
+                        "Rate: {rate_hz} Hz"
+                    ))
+                    .size(13),
                     slider(1.0..=50.0, *rate_hz as f32, LayoutMessage::TurboRateChanged)
                         .style(theme::slider_style)
                         .step(1.0_f32)
@@ -1270,44 +1346,52 @@ pub fn button_inspector<'a>(
             );
         }
         col = col.push(
-            button(text("Убрать действие").size(13))
+            button(text(crate::i18n::tr("Убрать действие", "Remove action")).size(13))
                 .style(theme::danger_style_button)
                 .padding([5, 12])
                 .on_press(LayoutMessage::ClearBinding),
         );
     } else {
         col = col.push(
-            text("Действие не задано — кнопка проходит как есть (passthrough)")
-                .size(13)
-                .style(theme::muted_style),
+            text(crate::i18n::tr(
+                "Действие не задано — кнопка проходит как есть (passthrough)",
+                "No action set — the button passes through as is (passthrough)",
+            ))
+            .size(13)
+            .style(theme::muted_style),
         );
     }
 
     // Progressive disclosure: activators stay hidden until needed.
     col = col.push(
-        button(
-            row![
-                text("Дополнительно: активаторы").size(13),
-                icon::icon(
-                    if advanced_open {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    },
-                    12.0,
-                    if advanced_open {
-                        Tone::Accent
-                    } else {
-                        Tone::Text
-                    },
-                ),
-            ]
-            .spacing(6)
-            .align_y(iced::Alignment::Center),
-        )
-        .style(theme::chip_style(advanced_open))
-        .padding([5, 12])
-        .on_press(LayoutMessage::ToggleAdvanced),
+        row![
+            button(
+                row![
+                    text(crate::i18n::tr("Дополнительно: активаторы", "Advanced: activators")).size(13),
+                    icon::icon(
+                        if advanced_open {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        },
+                        12.0,
+                        if advanced_open {
+                            Tone::Accent
+                        } else {
+                            Tone::Text
+                        },
+                    ),
+                ]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+            )
+            .style(theme::chip_style(advanced_open))
+            .padding([5, 12])
+            .on_press(LayoutMessage::ToggleAdvanced),
+            help_tip(crate::i18n::tr("Start — основное действие при нажатии; другой вид — основное действие срабатывает только по этому активатору. Single срабатывает после истечения окна: при отпускании + window_ms. Ниже можно добавить ещё привязок на эту же кнопку, каждую со своим действием.", "Start means the main action fires on press; another kind means the main action fires only on that activator. Single fires after the window expires: on release + window_ms. Below, you can add more bindings to the same button, each with its own action.")),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
     );
     if advanced_open {
         let cfg = layer.activators.get(name).copied().unwrap_or_default();
@@ -1327,27 +1411,26 @@ pub fn button_inspector<'a>(
             ));
         }
         let mut adv = column![
-            text("Активатор основного действия").size(13),
+            text(crate::i18n::tr(
+                "Активатор основного действия",
+                "Main action activator"
+            ))
+            .size(13),
             act_row.wrap(),
-            text("Start — основное действие при нажатии; другой вид — основное действие срабатывает только по этому активатору.                   Ниже можно добавить ещё привязок на эту же кнопку, каждую со своим действием.")
-                .size(12)
-                .style(theme::muted_style),
         ]
         .spacing(8);
-        if cfg.kind == ActivatorKind::Single {
-            adv = adv.push(
-                text("Single срабатывает после истечения окна: при отпускании + window_ms")
-                    .size(12)
-                    .style(theme::muted_style),
-            );
-        }
         if matches!(
             cfg.kind,
             ActivatorKind::Single | ActivatorKind::Double | ActivatorKind::Triple
         ) {
             adv = adv.push(
                 row![
-                    text(format!("Окно: {} мс", cfg.window_ms)).size(13),
+                    text(crate::tr_format!(
+                        "Окно: {} мс",
+                        "Window: {} ms",
+                        cfg.window_ms
+                    ))
+                    .size(13),
                     slider(
                         50.0..=5000.0,
                         cfg.window_ms as f32,
@@ -1369,7 +1452,12 @@ pub fn button_inspector<'a>(
         if cfg.kind == ActivatorKind::Long {
             adv = adv.push(
                 row![
-                    text(format!("Порог: {} мс", cfg.long_ms)).size(13),
+                    text(crate::tr_format!(
+                        "Порог: {} мс",
+                        "Threshold: {} ms",
+                        cfg.long_ms
+                    ))
+                    .size(13),
                     slider(
                         100.0..=10000.0,
                         cfg.long_ms as f32,
@@ -1390,7 +1478,7 @@ pub fn button_inspector<'a>(
         }
         if layer.activators.contains_key(name) {
             adv = adv.push(
-                button(text("Сбросить активатор").size(13))
+                button(text(crate::i18n::tr("Сбросить активатор", "Reset activator")).size(13))
                     .style(theme::secondary_style)
                     .padding([5, 12])
                     .on_press(LayoutMessage::ClearActivator),
@@ -1398,10 +1486,12 @@ pub fn button_inspector<'a>(
         }
         // Extra bindings: several activators on one button.
         let mut bindings_col = column![
-            text("Дополнительные действия по активаторам").size(13),
-            text("Каждая привязка — свой вид активатора и своё действие. Один вид активатора на кнопку занят только одной привязкой (включая основное действие выше).")
-                .size(12)
-                .style(theme::muted_style),
+            row![
+                text(crate::i18n::tr("Дополнительные действия по активаторам", "Extra actions by activator")).size(13),
+                help_tip(crate::i18n::tr("Каждая привязка — свой вид активатора и своё действие. Один вид активатора на кнопку занят только одной привязкой (включая основное действие выше).", "Each binding has its own activator kind and action. One activator kind per button can be used by only one binding, including the main action above.")),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center),
         ]
         .spacing(8);
         for (bi, binding) in layer
@@ -1419,7 +1509,7 @@ pub fn button_inspector<'a>(
             ));
         }
         bindings_col = bindings_col.push(
-            button(text("Добавить активатор").size(13))
+            button(text(crate::i18n::tr("Добавить активатор", "Add activator")).size(13))
                 .style(theme::secondary_style)
                 .padding([5, 12])
                 .on_press(LayoutMessage::AddActivatorBinding),
@@ -1435,7 +1525,7 @@ pub fn button_inspector<'a>(
     col.into()
 }
 
-/// Layer bindings list with search, warnings and presets.
+/// Layer bindings list with search and warnings.
 /// `hidden_buttons` are sources absent on the input device
 /// (capabilities of the connected gamepad, e.g. C/Z on Apex 4): they are
 /// not shown so a non-existent button cannot be assigned.
@@ -1450,10 +1540,16 @@ pub fn bindings_list<'a>(
         .iter()
         .find(|l| l.name == layer_name)
         .or(profile.layers.first());
-    let mut col = column![text_input("поиск: кнопка или цель (Ctrl+K)", search)
-        .style(theme::text_input_style)
-        .id(iced::widget::text_input::Id::new("layout-search"))
-        .on_input(LayoutMessage::SearchChanged),]
+    let mut col = column![text_input(
+        crate::i18n::tr(
+            "поиск: кнопка или цель (Ctrl+K)",
+            "search: button or target (Ctrl+K)"
+        ),
+        search
+    )
+    .style(theme::text_input_style)
+    .id(iced::widget::text_input::Id::new("layout-search"))
+    .on_input(LayoutMessage::SearchChanged),]
     .spacing(8);
     let query = search.to_lowercase();
     if let Some(layer) = layer {
@@ -1484,9 +1580,13 @@ pub fn bindings_list<'a>(
             if let Some(cfg) = layer.activators.get(name) {
                 if cfg.kind != ActivatorKind::Start {
                     r = r.push(
-                        text(format!("активатор: {}", activator_label(cfg.kind)))
-                            .size(12)
-                            .style(theme::muted_style),
+                        text(crate::tr_format!(
+                            "активатор: {}",
+                            "activator: {}",
+                            activator_label(cfg.kind)
+                        ))
+                        .size(12)
+                        .style(theme::muted_style),
                     );
                 }
             }
@@ -1497,16 +1597,20 @@ pub fn bindings_list<'a>(
                 .count();
             if binding_count > 0 {
                 r = r.push(
-                    text(format!("+{binding_count} активатор(ов)"))
-                        .size(12)
-                        .style(theme::muted_style),
+                    text(crate::tr_format!(
+                        "+{binding_count} активатор(ов)",
+                        "+{binding_count} activator(s)"
+                    ))
+                    .size(12)
+                    .style(theme::muted_style),
                 );
             }
             col = col.push(r);
         }
         let warnings = find_conflicts(profile, layer);
         if !warnings.is_empty() {
-            let mut warn_col = column![text("Предупреждения").size(14)].spacing(4);
+            let mut warn_col =
+                column![text(crate::i18n::tr("Предупреждения", "Warnings")).size(14)].spacing(4);
             for w in warnings {
                 warn_col = warn_col.push(text(w).size(12).style(theme::danger_style));
             }
@@ -1518,20 +1622,6 @@ pub fn bindings_list<'a>(
             );
         }
     }
-    col = col.push(
-        text("Пресеты раскладки (замена map текущего слоя)")
-            .size(13)
-            .style(theme::muted_style),
-    );
-    let mut presets_row = row![].spacing(6);
-    for preset in ["default", "fps", "advanced"] {
-        presets_row = presets_row.push(chip(
-            preset.to_string(),
-            false,
-            LayoutMessage::ApplyPreset(preset.to_string()),
-        ));
-    }
-    col = col.push(presets_row.wrap());
     col.into()
 }
 

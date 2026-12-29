@@ -28,20 +28,34 @@ pub enum Icon {
     Buttons,
     /// Stick: circle, center dot and tick marks ("Sticks" navigation).
     Sticks,
-    /// Triggers: two vertical bars ("Triggers" navigation).
+    /// Triggers: two curved gamepad trigger levers ("Triggers" navigation).
     Triggers,
-    /// Gyroscope: circle with an arrow ("Gyroscope" navigation).
+    /// Gyroscope: three coordinate axes ("Gyroscope" navigation).
     Gyro,
     /// Macros: lightning bolt ("Macros" navigation).
     Macros,
-    /// Rumble: concentric arcs ("Rumble" navigation).
+    /// Rumble: vibration arcs around a center dot ("Rumble" navigation).
     Rumble,
+    /// Rumble patterns: a sequence of pulses ("Rumble patterns" navigation).
+    RumblePatterns,
     /// Tester: activity line ("Tester" navigation).
     Tester,
     /// Pause: two vertical bars (top bar).
     Pause,
     /// Search (command palette Ctrl+K).
     Search,
+    /// Radial menu: wheel with four sectors (navigation).
+    Radial,
+    /// Question mark in a circle (delayed explanation tooltip).
+    Help,
+    /// Gamepad front side (pad view tab).
+    PadFront,
+    /// Gamepad back side with M1-M4 (pad view tab).
+    PadBack,
+    /// Check mark (apply in the compact sidebar).
+    Check,
+    /// Floppy disk (save in the compact sidebar).
+    Save,
 }
 
 /// Icon color from the theme palette.
@@ -55,7 +69,15 @@ pub enum Tone {
 fn tone_color(tone: Tone, p: &iced::theme::Palette) -> Color {
     match tone {
         Tone::Text => p.text,
-        Tone::Muted => theme::mix(p.background, p.text, 0.62),
+        Tone::Muted => theme::mix(
+            p.background,
+            p.text,
+            if theme::palette_is_dark(p) {
+                0.62
+            } else {
+                0.74
+            },
+        ),
         Tone::Accent => p.primary,
     }
 }
@@ -263,24 +285,79 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 }
             }
             Icon::Triggers => {
-                for (x, h) in [(7.0, 13.0), (16.0, 18.0)] {
-                    let bar = Path::new(|b| {
-                        b.move_to(Point::new(x, 21.0));
-                        b.line_to(Point::new(x, 21.0 - h));
-                    });
-                    frame.stroke(&bar, s);
-                    frame.fill(&Path::circle(Point::new(x, 21.0 - h), 2.4), color);
-                }
+                let shoulders = Path::new(|b| {
+                    b.move_to(Point::new(3.5, 5.0));
+                    b.line_to(Point::new(10.0, 5.0));
+                    b.move_to(Point::new(14.0, 5.0));
+                    b.line_to(Point::new(20.5, 5.0));
+                });
+                frame.stroke(&shoulders, s);
+                let left = Path::new(|b| {
+                    b.move_to(Point::new(4.5, 8.0));
+                    b.bezier_curve_to(
+                        Point::new(4.7, 13.0),
+                        Point::new(5.8, 17.0),
+                        Point::new(7.4, 19.5),
+                    );
+                    b.bezier_curve_to(
+                        Point::new(8.4, 20.6),
+                        Point::new(9.8, 20.2),
+                        Point::new(10.0, 18.8),
+                    );
+                    b.bezier_curve_to(
+                        Point::new(9.4, 15.0),
+                        Point::new(9.4, 11.5),
+                        Point::new(9.8, 8.0),
+                    );
+                    b.close();
+                });
+                let right = Path::new(|b| {
+                    b.move_to(Point::new(19.5, 8.0));
+                    b.bezier_curve_to(
+                        Point::new(19.3, 13.0),
+                        Point::new(18.2, 17.0),
+                        Point::new(16.6, 19.5),
+                    );
+                    b.bezier_curve_to(
+                        Point::new(15.6, 20.6),
+                        Point::new(14.2, 20.2),
+                        Point::new(14.0, 18.8),
+                    );
+                    b.bezier_curve_to(
+                        Point::new(14.6, 15.0),
+                        Point::new(14.6, 11.5),
+                        Point::new(14.2, 8.0),
+                    );
+                    b.close();
+                });
+                frame.stroke(&left, s);
+                frame.stroke(&right, s);
+                frame.fill(&Path::circle(Point::new(7.2, 8.0), 1.0), color);
+                frame.fill(&Path::circle(Point::new(16.8, 8.0), 1.0), color);
             }
             Icon::Gyro => {
-                frame.stroke(&Path::circle(Point::new(12.0, 12.0), 8.0), s);
-                let arrow = Path::new(|b| {
-                    b.move_to(Point::new(19.5, 8.5));
-                    b.line_to(Point::new(20.0, 12.0));
-                    b.line_to(Point::new(16.5, 11.0));
+                let axes = Path::new(|b| {
+                    // Y axis.
+                    b.move_to(Point::new(11.0, 13.0));
+                    b.line_to(Point::new(11.0, 3.0));
+                    b.move_to(Point::new(8.5, 6.0));
+                    b.line_to(Point::new(11.0, 3.0));
+                    b.line_to(Point::new(13.5, 6.0));
+                    // X axis.
+                    b.move_to(Point::new(11.0, 13.0));
+                    b.line_to(Point::new(21.0, 13.0));
+                    b.move_to(Point::new(18.0, 10.5));
+                    b.line_to(Point::new(21.0, 13.0));
+                    b.line_to(Point::new(18.0, 15.5));
+                    // Z axis.
+                    b.move_to(Point::new(11.0, 13.0));
+                    b.line_to(Point::new(4.0, 20.0));
+                    b.move_to(Point::new(4.2, 16.8));
+                    b.line_to(Point::new(4.0, 20.0));
+                    b.line_to(Point::new(7.2, 19.8));
                 });
-                frame.stroke(&arrow, s);
-                frame.fill(&Path::circle(Point::new(12.0, 12.0), 1.6), color);
+                frame.stroke(&axes, s);
+                frame.fill(&Path::circle(Point::new(11.0, 13.0), 1.5), color);
             }
             Icon::Macros => {
                 let bolt = Path::new(|b| {
@@ -295,10 +372,47 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&bolt, s);
             }
             Icon::Rumble => {
-                for r in [3.5, 6.5, 9.5] {
-                    frame.stroke(&Path::circle(Point::new(12.0, 12.0), r), s);
-                }
+                let arcs = Path::new(|b| {
+                    b.move_to(Point::new(8.0, 8.0));
+                    b.bezier_curve_to(
+                        Point::new(6.6, 10.0),
+                        Point::new(6.6, 14.0),
+                        Point::new(8.0, 16.0),
+                    );
+                    b.move_to(Point::new(16.0, 8.0));
+                    b.bezier_curve_to(
+                        Point::new(17.4, 10.0),
+                        Point::new(17.4, 14.0),
+                        Point::new(16.0, 16.0),
+                    );
+                    b.move_to(Point::new(5.0, 5.5));
+                    b.bezier_curve_to(
+                        Point::new(2.9, 9.0),
+                        Point::new(2.9, 15.0),
+                        Point::new(5.0, 18.5),
+                    );
+                    b.move_to(Point::new(19.0, 5.5));
+                    b.bezier_curve_to(
+                        Point::new(21.1, 9.0),
+                        Point::new(21.1, 15.0),
+                        Point::new(19.0, 18.5),
+                    );
+                });
+                frame.stroke(&arcs, s);
                 frame.fill(&Path::circle(Point::new(12.0, 12.0), 1.8), color);
+            }
+            Icon::RumblePatterns => {
+                for (x, y, h) in [(4.0, 10.0, 9.0), (10.5, 5.0, 14.0), (17.0, 13.0, 6.0)] {
+                    frame.stroke(
+                        &Path::rounded_rectangle(Point::new(x, y), Size::new(3.0, h), 1.0.into()),
+                        s,
+                    );
+                }
+                let baseline = Path::new(|b| {
+                    b.move_to(Point::new(2.5, 19.0));
+                    b.line_to(Point::new(21.5, 19.0));
+                });
+                frame.stroke(&baseline, s);
             }
             Icon::Tester => {
                 let wave = Path::new(|b| {
@@ -337,6 +451,96 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                     frame.stroke(&line, s);
                     frame.fill(&Path::circle(Point::new(knob, y), 2.2), color);
                 }
+            }
+            Icon::Radial => {
+                frame.stroke(&Path::circle(Point::new(12.0, 12.0), 8.5), s);
+                // Diagonal boundaries leave four sectors centered up,
+                // right, down and left; the dot marks the top sector.
+                for (x, y) in [(18.0, 6.0), (18.0, 18.0), (6.0, 18.0), (6.0, 6.0)] {
+                    let spoke = Path::new(|b| {
+                        b.move_to(Point::new(12.0, 12.0));
+                        b.line_to(Point::new(x, y));
+                    });
+                    frame.stroke(&spoke, s);
+                }
+                frame.fill(&Path::circle(Point::new(12.0, 7.2), 1.4), color);
+                frame.fill(&Path::circle(Point::new(12.0, 12.0), 1.6), color);
+            }
+            Icon::Help => {
+                frame.stroke(&Path::circle(Point::new(12.0, 12.0), 8.5), s);
+                let question = Path::new(|b| {
+                    b.move_to(Point::new(9.4, 9.6));
+                    b.bezier_curve_to(
+                        Point::new(9.8, 7.4),
+                        Point::new(11.0, 6.4),
+                        Point::new(12.4, 6.6),
+                    );
+                    b.bezier_curve_to(
+                        Point::new(14.2, 6.9),
+                        Point::new(14.8, 8.6),
+                        Point::new(13.7, 10.1),
+                    );
+                    b.line_to(Point::new(12.2, 11.8));
+                    b.line_to(Point::new(12.2, 13.4));
+                });
+                frame.stroke(&question, s);
+                frame.fill(&Path::circle(Point::new(12.2, 16.6), 1.15), color);
+            }
+            Icon::PadFront => {
+                let body = Path::rounded_rectangle(
+                    Point::new(2.0, 7.0),
+                    Size::new(20.0, 10.0),
+                    5.0.into(),
+                );
+                frame.stroke(&body, s);
+                let dpad = Path::new(|b| {
+                    b.move_to(Point::new(6.8, 9.8));
+                    b.line_to(Point::new(6.8, 14.2));
+                    b.move_to(Point::new(4.6, 12.0));
+                    b.line_to(Point::new(9.0, 12.0));
+                });
+                frame.stroke(&dpad, s);
+                for (x, y) in [(16.2, 9.8), (18.4, 12.0), (16.2, 14.2), (14.0, 12.0)] {
+                    frame.stroke(&Path::circle(Point::new(x, y), 1.05), s);
+                }
+                frame.fill(&Path::circle(Point::new(10.6, 14.0), 1.25), color);
+                frame.fill(&Path::circle(Point::new(13.2, 14.0), 1.25), color);
+            }
+            Icon::PadBack => {
+                let body = Path::rounded_rectangle(
+                    Point::new(2.0, 7.0),
+                    Size::new(20.0, 10.0),
+                    5.0.into(),
+                );
+                frame.stroke(&body, s);
+                for (x, y) in [(4.8, 9.2), (14.8, 9.2), (4.8, 13.4), (14.8, 13.4)] {
+                    frame.stroke(
+                        &Path::rounded_rectangle(Point::new(x, y), Size::new(4.4, 2.4), 1.2.into()),
+                        s,
+                    );
+                }
+            }
+            Icon::Check => {
+                let check = Path::new(|b| {
+                    b.move_to(Point::new(4.5, 12.5));
+                    b.line_to(Point::new(9.8, 17.8));
+                    b.line_to(Point::new(19.5, 6.2));
+                });
+                frame.stroke(&check, s);
+            }
+            Icon::Save => {
+                frame.stroke(
+                    &Path::rectangle(Point::new(5.0, 4.0), Size::new(14.0, 16.0)),
+                    s,
+                );
+                frame.stroke(
+                    &Path::rectangle(Point::new(8.0, 4.0), Size::new(8.0, 5.0)),
+                    s,
+                );
+                frame.stroke(
+                    &Path::rectangle(Point::new(8.0, 14.0), Size::new(8.0, 6.0)),
+                    s,
+                );
             }
         }
         vec![frame.into_geometry()]

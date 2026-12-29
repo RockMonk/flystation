@@ -14,8 +14,8 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
                 if let Some(summary) = state.profiles.iter().find(|s| s.stem == stem) {
                     push_toast(
                         state,
-                        format!(
-                            "профиль '{}' создан для {} и не подходит для подключённого геймпада",
+                        crate::tr_format!(
+                            "профиль '{}' создан для {} и не подходит для подключённого геймпада", "profile '{}' was created for {} and does not match the connected gamepad",
                             summary.name,
                             input_engine::profile::device_label(&summary.device)
                         ),
@@ -32,7 +32,14 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
                 return Task::none();
             };
             if kind.is_empty() {
-                push_toast(state, "геймпад не подключён — привязывать не к чему".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "геймпад не подключён — привязывать не к чему",
+                        "gamepad not connected — nothing to bind to",
+                    )
+                    .into(),
+                );
                 return Task::none();
             }
             if input_engine::profile::profile_matches_connected(&profile.device, kind) {
@@ -55,7 +62,7 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
             if state.draft.as_ref().map(|d| d.is_dirty()).unwrap_or(false) {
                 push_toast(
                     state,
-                    "в черновике есть несохранённые правки — сохраните или отмените их перед привязкой другого профиля".into(),
+                    crate::i18n::tr("в черновике есть несохранённые правки — сохраните или отмените их перед привязкой другого профиля", "the draft has unsaved edits — save or discard them before binding another profile").into(),
                 );
                 return Task::none();
             }
@@ -76,10 +83,13 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
             state.preview_stem = None;
             state.draft_error = None;
             sync_motion_from_draft(state);
-            let mut notice = format!("профиль привязан к {label} — сохраните и примените");
+            let mut notice = crate::tr_format!(
+                "профиль привязан к {label} — сохраните и примените",
+                "profile bound to {label} — save and apply it"
+            );
             if inactive > 0 {
-                notice.push_str(&format!(
-                    "; {inactive} назначений на кнопки, которых нет на этом устройстве, останутся неактивными"
+                notice.push_str(&crate::tr_format!(
+                    "; {inactive} назначений на кнопки, которых нет на этом устройстве, останутся неактивными", "; {inactive} assignments to buttons this device does not have will stay inactive"
                 ));
             }
             push_toast(state, notice);
@@ -113,7 +123,14 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
         ProfilesMessage::CreateNew => {
             let name = state.new_profile_name.trim().to_string();
             if name.is_empty() {
-                push_toast(state, "укажите имя нового профиля".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "укажите имя нового профиля",
+                        "enter a name for the new profile",
+                    )
+                    .into(),
+                );
                 return Task::none();
             }
             let mut profile = state
@@ -134,7 +151,13 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
                     Task::perform(state.backend.save_profile_file(toml), Message::ProfileSaved)
                 }
                 Err(e) => {
-                    push_toast(state, format!("не удалось создать профиль: {e}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!(
+                            "не удалось создать профиль: {e}",
+                            "could not create the profile: {e}"
+                        ),
+                    );
                     Task::none()
                 }
             }
@@ -142,11 +165,25 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
         ProfilesMessage::Export => {
             let path = state.export_path.trim().to_string();
             if path.is_empty() {
-                push_toast(state, "укажите путь файла для экспорта".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "укажите путь файла для экспорта",
+                        "enter a file path for export",
+                    )
+                    .into(),
+                );
                 return Task::none();
             }
             let Some(draft) = &state.draft else {
-                push_toast(state, "нет активного профиля для экспорта".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "нет активного профиля для экспорта",
+                        "no active profile to export",
+                    )
+                    .into(),
+                );
                 return Task::none();
             };
             match draft.current().to_toml() {
@@ -155,7 +192,13 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
                     Message::ProfileExported,
                 ),
                 Err(e) => {
-                    push_toast(state, format!("не удалось сериализовать профиль: {e}"));
+                    push_toast(
+                        state,
+                        crate::tr_format!(
+                            "не удалось сериализовать профиль: {e}",
+                            "could not serialize the profile: {e}"
+                        ),
+                    );
                     Task::none()
                 }
             }
@@ -171,7 +214,14 @@ pub(crate) fn update_profiles(state: &mut FlyStation, msg: ProfilesMessage) -> T
         ProfilesMessage::Import => {
             let path = state.import_path.trim().to_string();
             if path.is_empty() {
-                push_toast(state, "укажите путь файла для импорта".into());
+                push_toast(
+                    state,
+                    crate::i18n::tr(
+                        "укажите путь файла для импорта",
+                        "enter a file path for import",
+                    )
+                    .into(),
+                );
                 return Task::none();
             }
             Task::perform(

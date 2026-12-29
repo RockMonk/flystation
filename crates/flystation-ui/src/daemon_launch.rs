@@ -82,7 +82,13 @@ fn spawn_detached(bin: &Path) -> Result<(), String> {
         .process_group(0)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("не удалось запустить {}: {e}", bin.display()))
+        .map_err(|e| {
+            crate::tr_format!(
+                "не удалось запустить {}: {e}",
+                "could not start {}: {e}",
+                bin.display()
+            )
+        })
 }
 
 #[cfg(windows)]
@@ -98,7 +104,13 @@ fn spawn_detached(bin: &Path) -> Result<(), String> {
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("не удалось запустить {}: {e}", bin.display()))
+        .map_err(|e| {
+            crate::tr_format!(
+                "не удалось запустить {}: {e}",
+                "could not start {}: {e}",
+                bin.display()
+            )
+        })
 }
 
 async fn status_ok() -> bool {
@@ -117,8 +129,13 @@ pub async fn ensure_daemon() -> Result<bool, String> {
     if status_ok().await {
         return Ok(false);
     }
-    let bin = pick_binary(&daemon_candidates())
-        .ok_or_else(|| "бинарник flystationd не найден ни рядом с UI, ни в PATH".to_string())?;
+    let bin = pick_binary(&daemon_candidates()).ok_or_else(|| {
+        crate::i18n::tr(
+            "бинарник flystationd не найден ни рядом с UI, ни в PATH",
+            "flystationd binary was not found next to the UI or in PATH",
+        )
+        .to_string()
+    })?;
     spawn_detached(&bin)?;
     for _ in 0..24 {
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -126,8 +143,9 @@ pub async fn ensure_daemon() -> Result<bool, String> {
             return Ok(true);
         }
     }
-    Err(format!(
+    Err(crate::tr_format!(
         "{} запущен, но IPC не ответил за 6 с (см. лог сервиса)",
+        "{} started, but IPC did not respond within 6 s (see the service log)",
         bin.display()
     ))
 }
