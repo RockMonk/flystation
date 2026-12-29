@@ -3647,3 +3647,20 @@ CI run 52068821454 (head 8840059): success — test (ubuntu-latest),
   Linux AppImage собран (packaging/build-appimage.sh), CLI --version
   0.3.5-alpha, GUI smoke OK. Windows ZIP + Setup.exe — артефакты CI
   windows-package после пуша тега.
+
+2026-12-29 — Исправление уязвимости зависимостей перед публикацией v0.3.5-alpha
+Файлы: Cargo.toml, Cargo.lock, packaging/RELEASE_NOTES_v0.3.5-alpha.md,
+  FIXES.txt.
+  - CI run 52534590468: test (ubuntu-latest), test (windows-latest),
+    windows-package и vigem-client успешны; audit и deny упали из-за
+    RUSTSEC-2026-0724 в zbus 4.4.0 и zbus 5.19.0.
+  - Для iced отключены default-features с явным сохранением wgpu, tiny-skia,
+    fira-sans, tokio, canvas и advanced. Автоопределение системной темы
+    приложением не использовалось; цепочка dark-light → zbus 4.4 удалена.
+  - zbus обновлён 5.19.0 → 5.19.2 вместе с zbus_macros, zvariant и
+    zvariant_utils.
+Проверка: fmt, clippy -D warnings для linux-gnu и x86_64-pc-windows-msvc,
+  cargo test --workspace — 615 passed; cargo deny check — advisories, bans,
+  licenses и sources OK. Локально cargo-audit не установлен, поэтому audit
+  повторно проверяется в CI. Linux и Windows пакеты пересобираются после
+  исправления; ранее собранные артефакты в релиз не включаются.

@@ -33,6 +33,10 @@ risk.
 - **Tests and documentation** were expanded for the light-theme contrast,
   localization, notification queue, sidebar behavior, and single-instance
   launch. The workspace remains covered by **600+ automated tests**.
+- **Dependency security fix**. The unused iced system-theme auto-detection
+  was disabled, removing the vulnerable `zbus` 4.4 dependency chain, and the
+  tray icon's `zbus` was updated to 5.19.2. This addresses
+  RUSTSEC-2026-0724.
 
 ## Known limitations
 
@@ -120,6 +124,10 @@ RU/EN, понятные уведомления и несколько повсе�
 - **Тесты и документация** расширены для контраста светлой темы, локализации,
   очереди уведомлений, поведения боковой панели и single-instance запуска.
   Workspace по-прежнему покрыт **600+ автоматическими тестами**.
+- **Исправление уязвимости зависимостей**. Отключено неиспользуемое
+  автоопределение системной темы в iced, что убрало уязвимую цепочку
+  `zbus` 4.4, а `zbus` значка в трее обновлён до 5.19.2. Это закрывает
+  RUSTSEC-2026-0724.
 
 ## Известные ограничения
 
