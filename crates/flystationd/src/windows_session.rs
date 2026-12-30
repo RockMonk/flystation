@@ -341,12 +341,7 @@ impl HidHideManager {
                 self.prev_active = Some(hh.get_active().unwrap_or(false));
             }
             if self.prev_blacklist.is_none() {
-                let cur = self
-                    .hh
-                    .as_ref()
-                    .unwrap()
-                    .get_blacklist()
-                    .unwrap_or_default();
+                let cur = hh.get_blacklist().unwrap_or_default();
                 self.prev_blacklist = Some(
                     cur.into_iter()
                         .filter(|p| !is_family_instance_path(self.family, p))
@@ -363,11 +358,7 @@ impl HidHideManager {
                 return self.fail(e);
             }
             if let Err(e) = hh.set_active(true) {
-                let _ = self
-                    .hh
-                    .as_ref()
-                    .unwrap()
-                    .set_blacklist(&self.prev_blacklist.clone().unwrap_or_default());
+                let _ = hh.set_blacklist(&self.prev_blacklist.clone().unwrap_or_default());
                 return self.fail(e);
             }
             self.hidden = true;

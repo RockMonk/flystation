@@ -238,7 +238,12 @@ impl WindowsHotplug {
 
 impl Default for WindowsHotplug {
     fn default() -> Self {
-        Self::new().expect("hotplug monitor")
+        // Never panic on thread-spawn failure: fall back to the degraded
+        // monitor (the daemon keeps polling discovery).
+        Self::new().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "hotplug monitor unavailable; polling fallback");
+            Self::unavailable()
+        })
     }
 }
 

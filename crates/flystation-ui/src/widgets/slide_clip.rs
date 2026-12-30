@@ -73,12 +73,16 @@ where
         operation: &mut dyn Operation,
     ) {
         operation.container(None, layout.bounds(), &mut |operation| {
-            self.content.as_widget().operate(
-                &mut tree.children[0],
-                layout.children().next().unwrap(),
-                renderer,
-                operation,
-            );
+            // The widget always has exactly one child by construction
+            // (see `layout`); guard anyway so a layout mismatch never panics.
+            if let Some(child_layout) = layout.children().next() {
+                self.content.as_widget().operate(
+                    &mut tree.children[0],
+                    child_layout,
+                    renderer,
+                    operation,
+                );
+            }
         });
     }
 
@@ -97,10 +101,13 @@ where
         if pointer_event && cursor.position_over(layout.bounds()).is_none() {
             return event::Status::Ignored;
         }
+        let Some(child_layout) = layout.children().next() else {
+            return event::Status::Ignored;
+        };
         self.content.as_widget_mut().on_event(
             &mut tree.children[0],
             event,
-            layout.children().next().unwrap(),
+            child_layout,
             cursor,
             renderer,
             clipboard,
@@ -120,9 +127,12 @@ where
         if cursor.position_over(layout.bounds()).is_none() {
             return mouse::Interaction::None;
         }
+        let Some(child_layout) = layout.children().next() else {
+            return mouse::Interaction::None;
+        };
         self.content.as_widget().mouse_interaction(
             &tree.children[0],
-            layout.children().next().unwrap(),
+            child_layout,
             cursor,
             viewport,
             renderer,
@@ -148,7 +158,9 @@ where
         } else {
             mouse::Cursor::Unavailable
         };
-        let child_layout = layout.children().next().unwrap();
+        let Some(child_layout) = layout.children().next() else {
+            return;
+        };
         renderer.with_layer(clip, |renderer| {
             self.content.as_widget().draw(
                 &tree.children[0],

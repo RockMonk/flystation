@@ -681,3 +681,34 @@ fn resolve_profile_rumble_injects_library_patterns() {
         "встроенный перекрыл библиотеку"
     );
 }
+
+/// Regression: a poisoned `SharedState` lock must surface as an IPC
+/// error, not as silent defaults/no-ops for the rest of the daemon's
+/// life. `lock_state` returns `Err` on poison; dispatch paths that
+/// depend on the state must propagate it.
+#[test]
+fn poisoned_state_returns_error_not_default() {
+    let (server, _dir) = test_ipc_server(
+        "poison",
+        state_with_device_type(Some(22)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    // Poison the mutex: panic while holding the lock.
+    let state = Arc::clone(&server.state);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = state.lock().unwrap();
+        panic!("intentional poison for test");
+    }));
+    assert!(server.state.lock().is_err(), "lock must be poisoned");
+
+    let resp = server.dispatch(Request::DeviceInfo);
+    assert!(!resp.ok, "poisoned state must yield an error response");
+    assert!(
+        resp.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("недоступно"),
+        "unexpected error payload: {:?}",
+        resp.error
+    );
+}
