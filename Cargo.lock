@@ -1835,6 +1835,7 @@ dependencies = [
  "flydigi-proto",
  "proptest",
  "serde",
+ "smallvec",
  "thiserror 2.0.21",
  "toml",
  "tracing",
