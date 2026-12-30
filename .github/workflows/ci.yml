@@ -20,6 +20,21 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Check release notes version
+        shell: bash
+        run: |
+          version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+          notes="packaging/RELEASE_NOTES_v${version}.md"
+          if [ ! -f "$notes" ]; then
+            echo "::error::Missing $notes for workspace version $version"
+            exit 1
+          fi
+          if ! head -1 "$notes" | grep -q "v${version}"; then
+            echo "::error::$notes does not mention v${version} on its first line"
+            exit 1
+          fi
+          echo "Release notes OK: $notes"
+
       - name: Install Linux system deps
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libxkbcommon-dev libwayland-dev pkg-config

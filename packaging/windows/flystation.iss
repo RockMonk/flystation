@@ -15,9 +15,7 @@
 ; StopFlyStation): the daemon shuts down gracefully via the CLI so HidHide
 ; visibility and virtual pads are restored before the files go away.
 
-#ifndef MyAppVersion
-#define MyAppVersion "0.3.5-alpha"
-#endif
+; MyAppVersion must be passed via /DMyAppVersion (build-installer.ps1 reads it from Cargo.toml).
 #ifndef StagingDir
 #define StagingDir "..\..\target\package\FlyStation"
 #endif
