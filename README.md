@@ -232,7 +232,7 @@ originals); the README itself is English-first with a [Russian version](./README
 - [`docs/NEXT_STEPS.en.md`](./docs/NEXT_STEPS.en.md) — next steps & Windows port feasibility
 - [`docs/WINDOWS.en.md`](./docs/WINDOWS.en.md) — Windows port (W0–W7): setup, run, live-test checklist
 - [`RESEARCH.en.md`](./RESEARCH.en.md), [`PLAN.en.md`](./PLAN.en.md) — research & roadmap
-- [`AUDIT-2026-12-10.en.md`](./AUDIT-2026-12-10.en.md), [`AUDIT-2026-12-13.en.md`](./AUDIT-2026-12-13.en.md) — full audits
+- [`AUDIT-2026-12-30.md`](./AUDIT-2026-12-30.md) — latest audit
 - [`FIXES.txt`](./FIXES.txt) — changelog of every fix (Russian)
 
 Russian originals: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md),

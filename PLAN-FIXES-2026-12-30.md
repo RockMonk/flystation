@@ -402,8 +402,8 @@ clippy --workspace --all-targets -- -D warnings` чисто; Windows-кросс
    W0–W7b выполнен и проверен на железе; заглушкой осталась только
    физическая мышь (Raw Input). Убрать «фаза 9» / «заглушка с явными
    ошибками» для `windows.rs`.
-2. `README.md` / `README.ru.md` — добавить `AUDIT-2026-12-18.md` и
-   `AUDIT-2026-12-30.md` в §«Documentation»; обновить число тестов
+2. `README.md` / `README.ru.md` — добавить `AUDIT-2026-12-30.md` в §«Documentation»;
+   обновить число тестов
    после T-0 (§6).
 3. `docs/NEXT_STEPS.md` — синхронизировать статус Windows и число тестов
    с фактическим прогоном.

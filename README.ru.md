@@ -230,7 +230,7 @@ CI: GitHub Actions, матрица **ubuntu + windows** (fmt/clippy/test) плю
 - [`docs/NEXT_STEPS.md`](./docs/NEXT_STEPS.md) — план развития и оценка Windows-порта
 - [`RESEARCH.md`](./RESEARCH.md), [`PLAN.md`](./PLAN.md) — исходное исследование и roadmap
 - [`FIXES.txt`](./FIXES.txt) — журнал всех исправлений
-- [`AUDIT-2026-12-13.md`](./AUDIT-2026-12-13.md) — последний полный аудит
+- [`AUDIT-2026-12-30.md`](./AUDIT-2026-12-30.md) — последний полный аудит
 
 ## Сторонние компоненты
 
