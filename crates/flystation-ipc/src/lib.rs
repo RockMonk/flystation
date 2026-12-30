@@ -54,6 +54,7 @@ pub fn runtime_dir() -> PathBuf {
     // creates it with mode 0700, see IpcServer::bind).
     #[cfg(unix)]
     {
+        // SAFETY: `getuid` takes no arguments and has no preconditions.
         let uid = unsafe { libc::getuid() };
         fallback_runtime_dir(std::env::temp_dir(), uid)
     }
@@ -712,6 +713,7 @@ impl SingleInstance {
                 .write(true)
                 .truncate(false)
                 .open(path)?;
+            // SAFETY: `file` is a live `File`; its fd is valid for the call.
             let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if rc != 0 {
                 let err = io::Error::last_os_error();
@@ -747,6 +749,8 @@ impl SingleInstance {
                 .write(true)
                 .truncate(false)
                 .open(path)?;
+            // SAFETY: `OVERLAPPED` is plain-old-data; zeroed is the documented
+            // initial state for a fresh overlapped operation.
             let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
             // SAFETY: the file handle is open for write; ov is zeroed (offset 0)
             // and lives for the call; one byte at offset 0 is locked.

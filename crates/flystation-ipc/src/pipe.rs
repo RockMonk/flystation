@@ -342,6 +342,8 @@ impl PipeStream {
 impl Read for PipeStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let deadline = self.read_timeout.map(|t| Instant::now() + t);
+        // SAFETY: `OVERLAPPED` is plain-old-data; zeroed is the documented
+        // initial state for a fresh overlapped operation.
         let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
         ov.hEvent = self.event;
         let mut n = 0u32;
@@ -384,6 +386,8 @@ impl Read for PipeStream {
 impl Write for PipeStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let deadline = self.write_timeout.map(|t| Instant::now() + t);
+        // SAFETY: `OVERLAPPED` is plain-old-data; zeroed is the documented
+        // initial state for a fresh overlapped operation.
         let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
         ov.hEvent = self.event;
         let mut n = 0u32;
@@ -488,6 +492,8 @@ impl PipeListener {
             self.handle.store(handle as isize, Ordering::SeqCst);
         }
         let event = new_event()?;
+        // SAFETY: `OVERLAPPED` is plain-old-data; zeroed is the documented
+        // initial state for a fresh overlapped operation.
         let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
         ov.hEvent = event;
         // SAFETY: handle is the current listening instance; ov/event live
