@@ -205,7 +205,7 @@ pub struct WindowsHotplug {
 }
 
 impl WindowsHotplug {
-    pub fn new() -> Self {
+    pub fn new() -> std::io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         let hwnd = Arc::new(AtomicIsize::new(0));
@@ -213,20 +213,32 @@ impl WindowsHotplug {
         let thread = std::thread::Builder::new()
             .name("flystation-hotplug".to_string())
             .spawn(move || thread_main(tx, ready_tx, h2))
-            .expect("поток hotplug");
+            .map_err(std::io::Error::other)?;
         // Wait until the window is created (or failed) so Drop can post WM_QUIT.
         let _ = ready_rx.recv_timeout(Duration::from_secs(2));
-        Self {
+        Ok(Self {
             rx,
             thread: Some(thread),
             hwnd,
+        })
+    }
+
+    /// Monitor that never reports events (thread spawn failed). The daemon
+    /// keeps polling discovery as a fallback, so this is a degraded mode,
+    /// not a crash.
+    pub fn unavailable() -> Self {
+        let (_tx, rx) = mpsc::channel();
+        Self {
+            rx,
+            thread: None,
+            hwnd: Arc::new(AtomicIsize::new(0)),
         }
     }
 }
 
 impl Default for WindowsHotplug {
     fn default() -> Self {
-        Self::new()
+        Self::new().expect("hotplug monitor")
     }
 }
 
@@ -272,12 +284,12 @@ mod tests {
     fn monitor_starts_and_stops_cleanly() {
         // No synthetic device events here; just verify the message thread
         // creates the window, yields no events initially, and joins on drop.
-        let mut mon = WindowsHotplug::new();
+        let mut mon = WindowsHotplug::new().expect("hotplug monitor");
         assert_eq!(mon.next_event(), None);
         drop(mon);
         // A second monitor in the same process must register the class
         // again (audit 2026-12-18, P3-4: UnregisterClassW on thread exit).
-        let mut mon2 = WindowsHotplug::new();
+        let mut mon2 = WindowsHotplug::new().expect("hotplug monitor");
         assert_eq!(mon2.next_event(), None);
         drop(mon2);
     }

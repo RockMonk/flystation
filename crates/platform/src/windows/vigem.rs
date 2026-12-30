@@ -205,6 +205,9 @@ unsafe extern "system" fn on_x360_notification(
     if user.is_null() {
         return;
     }
+    // SAFETY: `user` is the `Arc::into_raw` pointer leaked at registration
+    // and retired (never freed) on drop, so it stays live for any late
+    // callback; null was checked above.
     let slot = unsafe { &*(user as *const Mutex<Option<RumbleCommand>>) };
     if let Ok(mut g) = slot.lock() {
         *g = Some(RumbleCommand {
@@ -337,6 +340,8 @@ impl Drop for X360Pad {
         // Reclaim the LEAKED reference (from Arc::into_raw at registration)
         // into the retired list — never free it: a late callback must still
         // find a live mutex. self.ff keeps its own reference until drop.
+        // SAFETY: reclaims exactly the reference leaked via `Arc::into_raw`
+        // at registration; `self.ff` still holds its own reference.
         let leaked = unsafe { Arc::from_raw(Arc::as_ptr(&self.ff)) };
         retire_ff_slot(leaked);
     }
