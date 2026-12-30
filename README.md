@@ -10,7 +10,7 @@ Written in **Rust**, GUI on **iced**, running on **Linux and Windows**.
 **[Русская версия / Russian version](./README.ru.md)**
 
 > ## ⚠️ Early alpha — v0.3.5-alpha
-> This is an **early alpha** release. The core is covered by **600+ automated tests**
+> This is an **early alpha** release. The core is covered by **617 automated tests**
 > (unit, property-based, fuzzing, mock-IPC integration) and runs on real hardware,
 > but only some device paths have been hardware-verified (see the honest status
 > table below). Expect rough edges. Device-config writes always follow a
@@ -103,7 +103,7 @@ talk to the daemon over a Unix-socket JSON IPC.
 
 ### ❌ Not implemented yet
 
-- Per-app auto-profiles; system tray icon with right-click Exit and close-to-tray (live check pending — see `docs/NEXT_STEPS.md`).
+- Per-app auto-profiles. (The system tray icon with right-click Exit and close-to-tray is implemented cross-platform; live check pending — see `docs/NEXT_STEPS.md`.)
 - Windows: Sony *input* sessions are Linux-only; on Windows the Flydigi V1 family,
   XInput pads and Switch Pro controllers are read. Config/LED writes on Windows stay
   disabled until verified. An XInput pad cannot be hidden by HidHide (double input in
@@ -183,7 +183,7 @@ Rust toolchain is pinned in `rust-toolchain.toml` (1.98.1).
 
 ```bash
 cargo build --workspace
-cargo test --workspace            # 600+ tests
+cargo test --workspace            # 617 tests
 cargo clippy --workspace --all-targets -- -D warnings
 
 cargo run -p flystationd          # daemon

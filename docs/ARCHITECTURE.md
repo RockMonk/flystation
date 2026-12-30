@@ -76,7 +76,7 @@ crates/
   (uinput), `HidRaw` (чтение/запись vendor-интерфейса, grab best-effort с защёлкой
   неподдержанности), `XInputPad`/`SonyPad` (evdev + FF_RUMBLE), `UdevHotplug`,
   физическая мышь для mouse→stick, `FfRumbleSender`.
-- `windows.rs` — заглушка с явными ошибками (фаза 9: ViGEmBus/SendInput/HidHide).
+- `windows.rs` — Windows-бэкенд (этапы W0–W7): виртуальный Xbox 360 через ViGEmBus, виртуальная клавиатура/мышь через SendInput, скрытие физического пада через HidHide, hotplug по WM_DEVICECHANGE, ввод XInput. Единственная честная заглушка — физическая мышь (Raw Input) возвращает `Unsupported`.
 
 **flystationd** — демон:
 - `main.rs` — discovery + hotplug, три вида сессий (V1 hidraw, Switch hidraw,
@@ -312,7 +312,8 @@ Rumble, SetOutputMute, SetPollingRate, GetInputEvents, Export/ImportProfile.
 - CI (GitHub Actions): ubuntu + windows матрица (fmt/clippy/test), отдельные job
   `cargo audit` и `cargo deny`; экшены запинены по SHA, `permissions: contents: read`.
 - Windows: workspace компилируется (cfg-гейтинг unix-only модулей), PAL-бэкенд —
-  заглушка с явными ошибками; полноценный порт — фаза 9.
+  полноценная реализация (ViGEmBus/SendInput/HidHide/hotplug/XInput), проверена на железе;
+  не реализована только физическая мышь (Raw Input).
 - Журнал всех исправлений — `FIXES.txt` в корне; аудиты — `AUDIT-*.md`.
 
 ## 8. Известные ограничения (честно)
@@ -330,4 +331,5 @@ Rumble, SetOutputMute, SetPollingRate, GetInputEvents, Export/ImportProfile.
 - Apex 4 / Vader 3 Pro / Sony — статус experimental: часть проверена на
   железе пользователя (Vader 2 LED), остальное ждёт тестеров.
 - PKGBUILD/AUR отложен (нет адреса апстрима); релиз v0.1 не тегирован.
-- Windows — только сборка-заглушка; per-app профили и tray не реализованы (фаза 6b).
+- Per-app профили не реализованы (фаза 6b). Tray реализован кроссплатформенно
+  (ksni на Linux, нативный на Windows).

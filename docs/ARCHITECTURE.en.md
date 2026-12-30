@@ -78,7 +78,7 @@ deterministic: time is passed explicitly (`now_ms`, `dt_ms`), tests run on `Virt
   (uinput), `HidRaw` (vendor-interface read/write, best-effort grab with a latch
   recording that grab is unsupported), `XInputPad`/`SonyPad` (evdev + FF_RUMBLE),
   `UdevHotplug`, the physical mouse for mouse→stick, `FfRumbleSender`.
-- `windows.rs` — a stub with explicit errors (phase 9: ViGEmBus/SendInput/HidHide).
+- `windows.rs` — the Windows backend (stages W0–W7): virtual Xbox 360 via ViGEmBus, virtual keyboard/mouse via SendInput, physical-pad hiding via HidHide, WM_DEVICECHANGE hotplug, XInput input. The only honest stub is the physical mouse (Raw Input), which returns `Unsupported`.
 
 **flystationd** — the daemon:
 - `main.rs` — discovery + hotplug, three session kinds (V1 hidraw, Switch hidraw,
@@ -315,7 +315,8 @@ Rumble, SetOutputMute, SetPollingRate, GetInputEvents, Export/ImportProfile.
 - CI (GitHub Actions): an ubuntu + windows matrix (fmt/clippy/test), separate jobs
   for `cargo audit` and `cargo deny`; actions pinned by SHA, `permissions: contents: read`.
 - Windows: the workspace compiles (cfg-gating of unix-only modules), the PAL backend is
-  a stub with explicit errors; a full port is phase 9.
+  a full implementation (ViGEmBus/SendInput/HidHide/hotplug/XInput), hardware-verified;
+  only the physical mouse (Raw Input) is unimplemented.
 - The log of all fixes — `FIXES.txt` at the root; audits — `AUDIT-*.md`.
 
 ## 8. Known limitations (honestly)
@@ -333,4 +334,5 @@ Rumble, SetOutputMute, SetPollingRate, GetInputEvents, Export/ImportProfile.
 - Apex 4 / Vader 3 Pro / Sony — experimental status: part was verified on
   the user's hardware (Vader 2 LED), the rest awaits testers.
 - PKGBUILD/AUR deferred (no upstream address); release v0.1 is not tagged.
-- Windows — a build stub only; per-app profiles and tray are not implemented (phase 6b).
+- Per-app profiles are not implemented (phase 6b). The tray is implemented cross-platform
+  (ksni on Linux, native on Windows).

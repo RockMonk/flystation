@@ -10,7 +10,7 @@
 **[English version](./README.md)**
 
 > ## ⚠️ Ранняя альфа — v0.3.5-alpha
-> Это **ранняя альфа-версия**. Ядро покрыто **600+ автоматическими тестами**
+> Это **ранняя альфа-версия**. Ядро покрыто **617 автоматическими тестами**
 > (unit, property-based, фаззинг, интеграционные на mock-IPC) и работает на реальном
 > железе, но на железе проверены только часть путей устройств (честная таблица
 > статусов ниже). Возможны шероховатости. Запись конфигурации устройства всегда
@@ -108,7 +108,7 @@
 
 ### ❌ Ещё не реализовано
 
-- Per-app автопрофили; tray-иконка с выходом через ПКМ и close-to-tray (живая проверка предстоит — см. `docs/NEXT_STEPS.md`).
+- Per-app автопрофили. (Tray-иконка с выходом через ПКМ и close-to-tray реализована кроссплатформенно; живая проверка предстоит — см. `docs/NEXT_STEPS.md`.)
 - Windows: сессии ввода Sony — только Linux; на Windows читаются семейство Flydigi V1,
   XInput-пады и Switch Pro. Запись конфига/LED на Windows отключена до проверки на железе.
   XInput-пад нельзя скрыть HidHide (двойной ввод в xinput→xinput). Подпись кода
@@ -186,7 +186,7 @@ Toolchain запинен в `rust-toolchain.toml` (1.98.1).
 
 ```bash
 cargo build --workspace
-cargo test --workspace            # 600+ тестов
+cargo test --workspace            # 617 тестов
 cargo clippy --workspace --all-targets -- -D warnings
 
 cargo run -p flystationd          # демон
