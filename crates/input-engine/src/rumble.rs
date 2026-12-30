@@ -177,8 +177,15 @@ impl RumblePatternLibrary {
     /// heartbeat, engine, phone, notify, sword). Embedded at compile time
     /// from `assets/rumble-patterns.toml`; a test validates the file.
     pub fn bundled_defaults() -> Self {
-        const TOML: &str = include_str!("../../../assets/rumble-patterns.toml");
-        toml::from_str(TOML).expect("bundled rumble-patterns.toml must parse")
+        // Parsed once; the bundled file is validated by a test, so a
+        // parse failure is a build-time bug, not a runtime panic.
+        static BUNDLED: std::sync::OnceLock<RumblePatternLibrary> = std::sync::OnceLock::new();
+        BUNDLED
+            .get_or_init(|| {
+                const TOML: &str = include_str!("../../../assets/rumble-patterns.toml");
+                toml::from_str(TOML).expect("bundled rumble-patterns.toml must parse")
+            })
+            .clone()
     }
 
     /// Seed bundled defaults not present in this library yet. Each name is

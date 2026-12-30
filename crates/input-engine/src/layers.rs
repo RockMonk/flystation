@@ -9,6 +9,7 @@ use crate::engine::parse_button;
 use flydigi_proto::Buttons;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 pub const MAX_LAYERS: usize = 10;
 pub const MAX_SLOTS: usize = 4;
@@ -20,12 +21,12 @@ pub const MAX_SHORTCUT_BUTTONS: usize = 4;
 /// takes priority; releasing an inactive Shift layer changes nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayerStack {
-    base: String,
-    shifted: Option<String>,
+    base: Arc<str>,
+    shifted: Option<Arc<str>>,
 }
 
 impl LayerStack {
-    pub fn new(base: impl Into<String>) -> Self {
+    pub fn new(base: impl Into<Arc<str>>) -> Self {
         Self {
             base: base.into(),
             shifted: None,
@@ -44,9 +45,9 @@ impl LayerStack {
         self.shifted.as_deref()
     }
 
-    pub fn activate_shift(&mut self, layer: &str) {
-        if layer != self.base {
-            self.shifted = Some(layer.to_string());
+    pub fn activate_shift(&mut self, layer: Arc<str>) {
+        if layer.as_ref() != self.base.as_ref() {
+            self.shifted = Some(layer);
         }
     }
 
@@ -133,6 +134,14 @@ pub struct ShortcutDetector {
 }
 
 impl ShortcutDetector {
+    /// Detector with no entries; cannot fail (empty input has no masks).
+    pub fn empty() -> Self {
+        Self {
+            shortcuts: Vec::new(),
+            prev: Buttons::empty(),
+        }
+    }
+
     pub fn new(shortcuts: Vec<Shortcut>) -> Result<Self, String> {
         let mut resolved = Vec::with_capacity(shortcuts.len());
         for shortcut in shortcuts {
@@ -209,6 +218,14 @@ pub struct SlotHotkeyDetector {
 }
 
 impl SlotHotkeyDetector {
+    /// Detector with no entries; cannot fail (empty input has no masks).
+    pub fn empty() -> Self {
+        Self {
+            hotkeys: Vec::new(),
+            prev: Buttons::empty(),
+        }
+    }
+
     pub fn new(hotkeys: Vec<SlotHotkey>) -> Result<Self, String> {
         let mut slots = HashSet::new();
         let mut resolved = Vec::with_capacity(hotkeys.len());
@@ -264,13 +281,13 @@ mod tests {
     fn layer_stack_switches_and_releases() {
         let mut stack = LayerStack::new("base");
         assert_eq!(stack.current(), "base");
-        stack.activate_shift("aim");
+        stack.activate_shift(Arc::from("aim"));
         assert_eq!(stack.current(), "aim");
         stack.release_shift("other");
         assert_eq!(stack.current(), "aim");
         stack.release_shift("aim");
         assert_eq!(stack.current(), "base");
-        stack.activate_shift("base");
+        stack.activate_shift(Arc::from("base"));
         assert_eq!(stack.shifted(), None);
     }
 
