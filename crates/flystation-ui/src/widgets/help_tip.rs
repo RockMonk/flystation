@@ -257,7 +257,7 @@ where
         }
         let mut children = tree.children.iter_mut();
         let _content_tree = children.next();
-        let tooltip_tree = children.next().expect("tooltip tree");
+        let tooltip_tree = children.next()?;
         Some(overlay::Element::new(Box::new(HelpOverlay {
             position: layout.position() + translation,
             content_bounds: layout.bounds(),

@@ -164,9 +164,14 @@ fn run_loop(tray: &TrayIcon, language_rx: &mpsc::Receiver<Lang>) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
     };
+    // SAFETY: `MSG` is plain-old-data; zeroed is the documented
+    // initial state before `PeekMessageW` fills it.
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     while !STOP.load(Ordering::Relaxed) {
+        // SAFETY: `msg` is a valid, writable `MSG`; null window/filter
+        // means all messages for this thread.
         while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            // SAFETY: `msg` was just filled by `PeekMessageW`.
             unsafe {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);

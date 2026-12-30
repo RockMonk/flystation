@@ -120,7 +120,7 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                 }
                 let existing = layer.map.get(&selected).cloned();
                 let action = match kind {
-                    ActionKindChoice::None => unreachable!(),
+                    ActionKindChoice::None => return, // guarded by the early return above
                     ActionKindChoice::Button => Action::Button {
                         code: match &existing {
                             Some(Action::Button { code }) => code.clone(),
@@ -969,7 +969,7 @@ pub(crate) fn update_layout(state: &mut FlyStation, msg: LayoutMessage) -> Task<
                     if let Some(b) = layer.activator_bindings.get_mut(bi) {
                         let existing = b.action.clone();
                         b.action = match kind {
-                            ActionKindChoice::None | ActionKindChoice::Shift => unreachable!(),
+                            ActionKindChoice::None | ActionKindChoice::Shift => return, // guarded above
                             ActionKindChoice::Button => Action::Button {
                                 code: match &existing {
                                     Action::Button { code } => code.clone(),

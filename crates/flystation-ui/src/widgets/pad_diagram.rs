@@ -710,39 +710,40 @@ impl PadDiagram {
 
         // FN — Flydigi V1 only (not XInput/Switch Pro/Sony), below Home in the center.
         if !self.xinput && !self.switch_pro && !self.sony {
-            let (x, y, r) = button_pos("FN", PadView::Top).expect("FN есть на виде сверху");
-            self.draw_round_button(
-                frame,
-                hovered,
-                &RoundButton {
-                    name: "FN",
-                    x,
-                    y,
-                    r,
-                    glyph: None,
-                },
-                c,
-            );
-            frame.fill_text(label("FN", x, y + r + 11.0, 8.0, c.muted));
+            if let Some((x, y, r)) = button_pos("FN", PadView::Top) {
+                self.draw_round_button(
+                    frame,
+                    hovered,
+                    &RoundButton {
+                        name: "FN",
+                        x,
+                        y,
+                        r,
+                        glyph: None,
+                    },
+                    c,
+                );
+                frame.fill_text(label("FN", x, y + r + 11.0, 8.0, c.muted));
+            }
         }
 
         // Capture — Switch Pro only, left of Home.
         if self.switch_pro {
-            let (x, y, r) =
-                button_pos("CAPTURE", PadView::Top).expect("CAPTURE есть на виде сверху");
-            self.draw_round_button(
-                frame,
-                hovered,
-                &RoundButton {
-                    name: "CAPTURE",
-                    x,
-                    y,
-                    r,
-                    glyph: None,
-                },
-                c,
-            );
-            frame.fill_text(label("CAPTURE", x, y + r + 11.0, 8.0, c.muted));
+            if let Some((x, y, r)) = button_pos("CAPTURE", PadView::Top) {
+                self.draw_round_button(
+                    frame,
+                    hovered,
+                    &RoundButton {
+                        name: "CAPTURE",
+                        x,
+                        y,
+                        r,
+                        glyph: None,
+                    },
+                    c,
+                );
+                frame.fill_text(label("CAPTURE", x, y + r + 11.0, 8.0, c.muted));
+            }
         }
 
         // C/Z — by the right grip, on a line parallel to A–B
@@ -752,7 +753,9 @@ impl PadDiagram {
             .into_iter()
             .filter(|_| !self.xinput && !self.switch_pro && !self.sony && self.has_cz)
         {
-            let (x, y, _) = button_pos(name, PadView::Top).expect("C/Z есть на виде сверху");
+            let Some((x, y, _)) = button_pos(name, PadView::Top) else {
+                continue;
+            };
             self.draw_round_button(
                 frame,
                 hovered,

@@ -370,6 +370,12 @@ pub struct MockBackend {
     sleep_minutes: std::sync::Mutex<u8>,
 }
 
+/// Lock a UI-state mutex, recovering the inner value if another thread
+/// panicked while holding it (poisoned) instead of crashing the whole UI.
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl MockBackend {
     pub fn new() -> Self {
         let mut profile = Profile::default_for_connected_kind("vader4pro");
@@ -510,7 +516,7 @@ impl DeviceBackend for MockBackend {
         })
     }
     fn list_devices(&self) -> BoxFuture<'static, Result<DeviceList, String>> {
-        let selected = self.selected_device.lock().unwrap().clone();
+        let selected = lock(&self.selected_device).clone();
         Box::pin(async move {
             // Two mock pads so the switcher is exercisable offline; auto picks
             // the first (priority), a pinned selection marks that pad active.
@@ -559,14 +565,14 @@ impl DeviceBackend for MockBackend {
     fn list_rumble_patterns(
         &self,
     ) -> BoxFuture<'static, Result<Vec<input_engine::rumble::RumblePattern>, String>> {
-        let lib = self.rumble_library.lock().unwrap().clone();
+        let lib = lock(&self.rumble_library).clone();
         Box::pin(async move { Ok(lib) })
     }
     fn save_rumble_pattern(
         &self,
         pattern: input_engine::rumble::RumblePattern,
     ) -> BoxFuture<'static, Result<(), String>> {
-        let mut lib = self.rumble_library.lock().unwrap();
+        let mut lib = lock(&self.rumble_library);
         if let Some(slot) = lib.iter_mut().find(|p| p.name == pattern.name) {
             *slot = pattern;
         } else {
@@ -575,10 +581,7 @@ impl DeviceBackend for MockBackend {
         Box::pin(async move { Ok(()) })
     }
     fn delete_rumble_pattern(&self, name: String) -> BoxFuture<'static, Result<(), String>> {
-        self.rumble_library
-            .lock()
-            .unwrap()
-            .retain(|p| p.name != name);
+        lock(&self.rumble_library).retain(|p| p.name != name);
         Box::pin(async move { Ok(()) })
     }
     fn test_rumble_pattern(
@@ -598,7 +601,7 @@ impl DeviceBackend for MockBackend {
         Box::pin(async move { Ok("mock device config".to_string()) })
     }
     fn load_sleep_timeout(&self, _force: bool) -> BoxFuture<'static, Result<u8, String>> {
-        let v = *self.sleep_minutes.lock().unwrap();
+        let v = *lock(&self.sleep_minutes);
         Box::pin(async move { Ok(v) })
     }
     fn set_sleep_timeout(&self, minutes: u8) -> BoxFuture<'static, Result<u8, String>> {
