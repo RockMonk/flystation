@@ -62,7 +62,6 @@ impl IpcServer {
             let listener = UnixListener::bind(&path)?;
             // Explicit socket mode 0600 instead of relying on umask (audit P1).
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-            listener.set_nonblocking(true)?;
             tracing::info!(socket = %path.display(), "IPC-сервер запущен");
             listener
         };
@@ -106,16 +105,33 @@ impl IpcServer {
     }
 
     /// IPC lives in a separate thread: the daemon's main loop is blocked
-    /// in the session for its whole duration, and poll would never be called
-    /// from there. Unix: nonblocking accept poll; Windows: blocking accept
-    /// (ConnectNamedPipe) in the same dedicated thread.
+    /// in the session for its whole duration, so accept must not depend on
+    /// being polled from there. Both platforms: blocking accept in the
+    /// dedicated thread, with backoff retry on transient failures so a
+    /// single error cannot kill IPC for the daemon's lifetime.
     pub fn spawn(self) {
         let server = Arc::new(self);
         let s = server.clone();
         #[cfg(unix)]
-        std::thread::spawn(move || loop {
-            s.poll();
-            std::thread::sleep(Duration::from_millis(10));
+        std::thread::spawn(move || {
+            let mut backoff = Duration::from_millis(100);
+            loop {
+                match s.listener.accept() {
+                    Ok((stream, _)) => {
+                        backoff = Duration::from_millis(100);
+                        s.serve_connection(stream);
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            backoff_ms = backoff.as_millis(),
+                            "IPC accept (unix socket), повтор"
+                        );
+                        std::thread::sleep(backoff);
+                        backoff = (backoff * 2).min(Duration::from_secs(1));
+                    }
+                }
+            }
         });
         #[cfg(windows)]
         std::thread::spawn(move || {
@@ -160,22 +176,6 @@ impl IpcServer {
             };
             server.handle(stream);
         });
-    }
-
-    /// Each connection gets its own thread: a slow client (read timeout
-    /// up to 2 s) does not block other clients' requests (audit P3).
-    #[cfg(unix)]
-    pub fn poll(self: &Arc<Self>) {
-        loop {
-            match self.listener.accept() {
-                Ok((stream, _)) => self.serve_connection(stream),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(e) => {
-                    tracing::warn!(error = %e, "IPC accept");
-                    break;
-                }
-            }
-        }
     }
 
     fn handle(&self, mut stream: IpcStream) {

@@ -645,7 +645,6 @@ pub enum NavSection {
 
 pub fn view(state: &FlyStation) -> Element<'_, Message> {
     i18n::set_current(state.app_settings.lang);
-    let diagnostics = diagnostics_text(state);
     let page_content: Element<'_, Message> = match state.page {
         Page::Overview => overview_view(state),
         Page::Profiles => profiles_view(state),
@@ -690,7 +689,9 @@ pub fn view(state: &FlyStation) -> Element<'_, Message> {
         }
         Page::Settings => settings_page::view(settings_page::SettingsViewState {
             settings: &state.app_settings,
-            diagnostics,
+            // Expensive (profile resolve + validation): only on Settings,
+            // not on every view() for the live-tick pages.
+            diagnostics: diagnostics_text(state),
             service: settings_page::ServiceView {
                 installed: state.service_installed,
                 running: state.status.is_some(),

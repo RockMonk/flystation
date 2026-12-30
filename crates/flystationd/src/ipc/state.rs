@@ -44,13 +44,12 @@ pub fn push_analog_event(
     }
 }
 
-/// Buffer events newer than since_seq, in order of occurrence.
+/// Buffer events newer than since_seq, in order of occurrence. The ring is
+/// seq-ordered, so binary-search the first newer entry instead of scanning
+/// (and filtering) the whole buffer on every poll.
 pub(crate) fn events_since(s: &SharedState, since_seq: u64) -> Vec<InputEvent> {
-    s.input_events
-        .iter()
-        .filter(|e| e.seq > since_seq)
-        .cloned()
-        .collect()
+    let start = s.input_events.partition_point(|e| e.seq <= since_seq);
+    s.input_events.iter().skip(start).cloned().collect()
 }
 
 #[derive(Debug, Clone)]
