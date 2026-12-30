@@ -171,7 +171,8 @@ fn process_frame(
         .map(|t| t.elapsed().as_secs_f32() * 1000.0)
         .unwrap_or(16.0);
     fs.last_frame = Some(Instant::now());
-    let out = engine.process_with_dt(s, s.timestamp_ms, dt_ms);
+    let mut out = input_engine::engine::EngineOutput::default();
+    engine.process_with_dt_into(s, s.timestamp_ms, dt_ms, &mut out);
     if fs
         .last_live
         .map(|t| t.elapsed() >= LIVE_INTERVAL)
@@ -309,11 +310,16 @@ impl HidHideManager {
                 }
             }
         }
+        // `hh` is `Some` here: the `is_none()` branch above either opened it
+        // or returned. Bind once instead of unwrapping at every use.
+        let Some(hh) = self.hh.as_ref() else {
+            return;
+        };
         // One-time cleanup of Flydigi entries a previous crashed run may have
         // left in the persistent blacklist, so the pad is visible again.
         if !self.cleaned {
             self.cleaned = true;
-            if let Err(e) = Self::cleanup_stale(self.hh.as_ref().unwrap()) {
+            if let Err(e) = Self::cleanup_stale(hh) {
                 return self.fail(e);
             }
         }
@@ -328,11 +334,11 @@ impl HidHideManager {
                 return self.fail(e);
             }
             if self.prev_inverse.is_none() {
-                self.prev_inverse = Some(self.hh.as_ref().unwrap().get_inverse().unwrap_or(false));
+                self.prev_inverse = Some(hh.get_inverse().unwrap_or(false));
             }
-            let _ = self.hh.as_ref().unwrap().set_inverse(false);
+            let _ = hh.set_inverse(false);
             if self.prev_active.is_none() {
-                self.prev_active = Some(self.hh.as_ref().unwrap().get_active().unwrap_or(false));
+                self.prev_active = Some(hh.get_active().unwrap_or(false));
             }
             if self.prev_blacklist.is_none() {
                 let cur = self
@@ -353,10 +359,10 @@ impl HidHideManager {
                     new.push(p.clone());
                 }
             }
-            if let Err(e) = self.hh.as_ref().unwrap().set_blacklist(&new) {
+            if let Err(e) = hh.set_blacklist(&new) {
                 return self.fail(e);
             }
-            if let Err(e) = self.hh.as_ref().unwrap().set_active(true) {
+            if let Err(e) = hh.set_active(true) {
                 let _ = self
                     .hh
                     .as_ref()
@@ -372,7 +378,9 @@ impl HidHideManager {
                 "HidHide: физический пад скрыт от игр (виртуальный режим)"
             );
         } else {
-            let hh = self.hh.as_ref().unwrap();
+            let Some(hh) = self.hh.as_ref() else {
+                return;
+            };
             if let Some(b) = self.prev_blacklist.take() {
                 let _ = hh.set_blacklist(&b);
             }
@@ -414,7 +422,11 @@ impl HidHideManager {
     }
 
     fn ensure_whitelist(&self) -> std::io::Result<()> {
-        let hh = self.hh.as_ref().unwrap();
+        // Only called from `sync()` after `hh` was opened; a missing
+        // handle means nothing to whitelist, not a panic.
+        let Some(hh) = self.hh.as_ref() else {
+            return Ok(());
+        };
         let mut list = hh.get_whitelist()?;
         let mut changed = false;
         for name in whitelist_image_names() {
@@ -471,7 +483,10 @@ pub fn run_daemon() -> anyhow::Result<()> {
 
     // W5: WM_DEVICECHANGE hotplug gives instant connect/disconnect; polling
     // discovery stays as a fallback (same belt-and-braces as Linux udev).
-    let hotplug = Arc::new(Mutex::new(WindowsHotplug::new()));
+    let hotplug = Arc::new(Mutex::new(WindowsHotplug::new().unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "hotplug monitor unavailable; polling fallback only");
+        WindowsHotplug::unavailable()
+    })));
     while !shutdown.load(Ordering::SeqCst) {
         if let Ok(mut hp) = hotplug.lock() {
             while let Some(ev) = hp.next_event() {

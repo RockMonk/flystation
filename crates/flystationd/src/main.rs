@@ -507,7 +507,8 @@ fn run_session_inner(
                     .map(|t| t.elapsed().as_secs_f32() * 1000.0)
                     .unwrap_or(16.0);
                 last_frame = Some(Instant::now());
-                let out = engine.process_with_dt(&s, s.timestamp_ms, dt_ms);
+                let mut out = input_engine::engine::EngineOutput::default();
+                engine.process_with_dt_into(&s, s.timestamp_ms, dt_ms, &mut out);
                 if last_live
                     .map(|t| t.elapsed() >= LIVE_INTERVAL)
                     .unwrap_or(true)
@@ -646,12 +647,12 @@ fn run_session_inner(
                             if is_led {
                                 s.led_summary = Some(summary);
                                 if let Some(blob) = read_blob {
-                                    s.led_blob = Some(blob);
+                                    s.led_blob = Some(Arc::new(blob));
                                 }
                             } else {
                                 s.device_summary = Some(summary);
                                 if let Some(blob) = read_blob {
-                                    s.device_blob = Some(blob);
+                                    s.device_blob = Some(Arc::new(blob));
                                 }
                             }
                         }
@@ -1050,7 +1051,8 @@ fn run_switch_session_inner(
                     .map(|t| t.elapsed().as_secs_f32() * 1000.0)
                     .unwrap_or(16.0);
                 last_frame = Some(Instant::now());
-                let out = engine.process_with_dt(&s, s.timestamp_ms, dt_ms);
+                let mut out = input_engine::engine::EngineOutput::default();
+                engine.process_with_dt_into(&s, s.timestamp_ms, dt_ms, &mut out);
                 if last_live
                     .map(|t| t.elapsed() >= LIVE_INTERVAL)
                     .unwrap_or(true)
@@ -1338,7 +1340,8 @@ fn run_evdev_session_inner<P: platform::linux::EvdevGamepad>(
             .map(|t| t.elapsed().as_secs_f32() * 1000.0)
             .unwrap_or(16.0);
         last_frame = Some(Instant::now());
-        let out = engine.process_with_dt(&s, s.timestamp_ms, dt_ms);
+        let mut out = input_engine::engine::EngineOutput::default();
+        engine.process_with_dt_into(&s, s.timestamp_ms, dt_ms, &mut out);
         if last_live
             .map(|t| t.elapsed() >= LIVE_INTERVAL)
             .unwrap_or(true)
