@@ -33,14 +33,14 @@ use crate::pages::settings::{self as settings_page, AppSettings, SettingsMessage
 use crate::service;
 use crate::theme;
 use crate::widgets::icon::{self, Icon, Tone};
-use crate::widgets::pad_diagram::{PadDiagram, PadLive, PadView};
+use crate::widgets::pad_diagram::{PadDiagram, PadLive, PadLiveKey, PadView};
 use flystation_ipc::{DaemonStatus, DeviceInfo, InputEvent, LiveState, MotionSettings};
 use iced::widget::{button, canvas, column, container, pick_list, row, text, text_input};
 use iced::{Alignment, Element, Length, Subscription, Task};
 use input_engine::activators::{ActivatorConfig, ActivatorKind};
 use input_engine::analog::Curve;
 use input_engine::profile::{Action, Profile};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Toast kind (colored dot + accent border on the left).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,6 +226,11 @@ pub struct FlyStation {
     snapshot_in_flight: bool,
     live_seq: u64,
     live_in_flight: bool,
+    // Adaptive live polling: while the pad is at rest the interval
+    // backs off 33 ms -> 66 -> 133 -> 200 ms; any input resets it.
+    last_live_poll: Instant,
+    live_poll_interval: Duration,
+    live_idle_polls: u32,
     motion_seq: u64,
     motion_in_flight: bool,
     profile_seq: u64,
@@ -358,6 +363,9 @@ impl Default for FlyStation {
             snapshot_in_flight: false,
             live_seq: 0,
             live_in_flight: false,
+            last_live_poll: Instant::now() - Duration::from_secs(1),
+            live_poll_interval: Duration::from_millis(33),
+            live_idle_polls: 0,
             motion_seq: 0,
             motion_in_flight: false,
             profile_seq: 0,

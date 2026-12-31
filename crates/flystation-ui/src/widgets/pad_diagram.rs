@@ -303,9 +303,21 @@ impl PadLiveKey {
             ly: q(live.ly, 256.0),
             rx: q(live.rx, 256.0),
             ry: q(live.ry, 256.0),
-            lt: q(live.lt, 16.0),
             rt: q(live.rt, 16.0),
+            lt: q(live.lt, 16.0),
         }
+    }
+
+    /// True when the pad is at rest: no hat direction, sticks centered,
+    /// triggers released. Used to back off the live poll interval.
+    pub fn is_rest(&self) -> bool {
+        self.hat.is_empty()
+            && self.lx == 0
+            && self.ly == 0
+            && self.rx == 0
+            && self.ry == 0
+            && self.lt == 0
+            && self.rt == 0
     }
 }
 

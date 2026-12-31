@@ -154,11 +154,17 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::LiveTick => {
-            if matches!(state.page, Page::Overview | Page::Mapping | Page::Profiles) {
-                live_state_task(state)
-            } else {
-                Task::none()
+            if !matches!(state.page, Page::Overview | Page::Mapping | Page::Profiles) {
+                return Task::none();
             }
+            // Back off while the pad is at rest; tester recording
+            // always polls at full rate.
+            if !state.tester_recording
+                && Instant::now().duration_since(state.last_live_poll) < state.live_poll_interval
+            {
+                return Task::none();
+            }
+            live_state_task(state)
         }
         Message::LiveStateLoaded(seq, result) => {
             if seq != state.live_seq {
@@ -167,6 +173,7 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
             state.live_in_flight = false;
             match result {
                 Ok(live) => {
+                    state.last_live_poll = Instant::now();
                     // Tester: write a row on every recording frame.
                     if state.tester_recording {
                         state.tester_samples.push(tester_sample_row(&live));
@@ -175,7 +182,35 @@ pub fn update(state: &mut FlyStation, message: Message) -> Task<Message> {
                     // (LiveState.buttons — ALL_BUTTONS names).
                     let task = gamepad_nav_edges(state, &live);
                     state.prev_nav_buttons = live.buttons.clone();
-                    state.live_state = Some(live);
+                    // Dedup: if the quantized input is unchanged, keep
+                    // the previous LiveState (the diagram cache then
+                    // serves the same geometry) and back off polling.
+                    let key = PadLiveKey::from_live(&PadLive::from_live(&live));
+                    let unchanged = state.live_state.as_ref().is_some_and(|prev| {
+                        PadLiveKey::from_live(&PadLive::from_live(prev)) == key
+                            && prev.active_layer == live.active_layer
+                            && prev.radial_menu == live.radial_menu
+                            && {
+                                let mut a = prev.buttons.clone();
+                                let mut b = live.buttons.clone();
+                                a.sort();
+                                b.sort();
+                                a == b
+                            }
+                    });
+                    if unchanged {
+                        state.live_idle_polls = state.live_idle_polls.saturating_add(1);
+                        state.live_poll_interval = Duration::from_millis(33)
+                            .checked_mul(1u32 << state.live_idle_polls.min(3))
+                            .unwrap_or(Duration::from_millis(200))
+                            .min(Duration::from_millis(200));
+                    } else {
+                        state.live_idle_polls = 0;
+                        state.live_poll_interval = Duration::from_millis(33);
+                    }
+                    if !unchanged || !key.is_rest() {
+                        state.live_state = Some(live);
+                    }
                     state.live_error = None;
                     // Auto-stop tester recording after 10 s with export.
                     if state.tester_recording
