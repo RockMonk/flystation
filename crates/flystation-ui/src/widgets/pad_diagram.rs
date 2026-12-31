@@ -12,11 +12,13 @@
 //! (M2 outermost). The diagram is drawn in a 640×400 system and scales
 //! to the available widget size (scale-to-fit ≤ 1, centered).
 
+use std::cell::RefCell;
+
 use crate::theme;
 use flystation_ipc::LiveState;
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
-use iced::widget::canvas::{self, Event, Frame, Geometry, Path, Text};
+use iced::widget::canvas::{self, Cache, Event, Frame, Geometry, Path, Text};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector};
 
 /// Visible area of the diagram: the left/right/bottom margins were reduced
@@ -279,8 +281,75 @@ fn label(content: &str, x: f32, y: f32, size: f32, color: Color) -> Text {
     }
 }
 
+/// Quantized live input: the diagram only moves in 1/256 steps and
+/// triggers in 1/16 steps, so finer changes must not bust the cache.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PadLiveKey {
+    pub hat: String,
+    pub lx: i32,
+    pub ly: i32,
+    pub rx: i32,
+    pub ry: i32,
+    pub lt: i32,
+    pub rt: i32,
+}
+
+impl PadLiveKey {
+    pub fn from_live(live: &PadLive) -> Self {
+        let q = |v: f32, steps: f32| (v * steps).round() as i32;
+        Self {
+            hat: live.hat.clone(),
+            lx: q(live.lx, 256.0),
+            ly: q(live.ly, 256.0),
+            rx: q(live.rx, 256.0),
+            ry: q(live.ry, 256.0),
+            lt: q(live.lt, 16.0),
+            rt: q(live.rt, 16.0),
+        }
+    }
+}
+
+/// Everything that can change a pixel of the diagram. When the key is
+/// unchanged, `draw` returns the cached geometry instead of rebuilding
+/// every path and text glyph.
+#[derive(Debug, Clone, PartialEq)]
+struct PadCacheKey {
+    palette: (Color, Color, Color, Color, Color),
+    width: f32,
+    height: f32,
+    view: PadView,
+    xinput: bool,
+    switch_pro: bool,
+    sony: bool,
+    sony_edge: bool,
+    has_cz: bool,
+    interactive: bool,
+    badge_color: Color,
+    selected: Option<String>,
+    mapped: Vec<(String, String)>,
+    pressed: Vec<String>,
+    live: Option<PadLiveKey>,
+    hovered: Option<String>,
+}
+
+/// Canvas state: hovered button plus the geometry cache. `draw` takes
+/// `&State`, so the cache lives behind a `RefCell`.
+pub struct PadDiagramState<Renderer: iced::advanced::graphics::geometry::Renderer> {
+    hovered: Option<String>,
+    cache: Option<(PadCacheKey, Cache<Renderer>)>,
+}
+
+impl<Renderer: iced::advanced::graphics::geometry::Renderer> Default for PadDiagramState<Renderer> {
+    fn default() -> Self {
+        Self {
+            hovered: None,
+            cache: None,
+        }
+    }
+}
+
 impl canvas::Program<String> for PadDiagram {
-    type State = Option<String>;
+    type State = RefCell<PadDiagramState<Renderer>>;
 
     fn update(
         &self,
@@ -294,11 +363,12 @@ impl canvas::Program<String> for PadDiagram {
         }
         match event {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                *state = self.cursor_in_pad(bounds, cursor).and_then(|p| self.hit(p));
+                state.borrow_mut().hovered =
+                    self.cursor_in_pad(bounds, cursor).and_then(|p| self.hit(p));
                 (canvas::event::Status::Captured, None)
             }
             Event::Mouse(mouse::Event::CursorLeft) => {
-                *state = None;
+                state.borrow_mut().hovered = None;
                 (canvas::event::Status::Captured, None)
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -322,6 +392,67 @@ impl canvas::Program<String> for PadDiagram {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let p = theme.palette();
+        let key = PadCacheKey {
+            palette: (p.background, p.text, p.primary, p.success, p.danger),
+            width: bounds.width,
+            height: bounds.height,
+            view: self.view,
+            xinput: self.xinput,
+            switch_pro: self.switch_pro,
+            sony: self.sony,
+            sony_edge: self.sony_edge,
+            has_cz: self.has_cz,
+            interactive: self.interactive,
+            badge_color: self.badge_color,
+            selected: self.selected.clone(),
+            mapped: self.mapped.clone(),
+            pressed: self.pressed.clone(),
+            live: self.live.as_ref().map(PadLiveKey::from_live),
+            hovered: state.borrow().hovered.clone(),
+        };
+
+        let mut state = state.borrow_mut();
+        if let Some((cached_key, cache)) = &state.cache {
+            if *cached_key == key {
+                // Cache hit: return the stored geometry without
+                // rebuilding any path or text.
+                return vec![cache.draw(renderer, bounds.size(), |_| {})];
+            }
+        }
+        let hovered = state.hovered.clone();
+        let entry = state.cache.get_or_insert_with(|| (key, Cache::new()));
+        let cache = &mut entry.1;
+        cache.clear();
+        let geometry = cache.draw(renderer, bounds.size(), |frame| {
+            self.draw_into(frame, renderer, theme, bounds, &hovered);
+        });
+        vec![geometry]
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Self::State,
+        _bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if self.interactive && state.borrow().hovered.is_some() {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
+impl PadDiagram {
+    fn draw_into(
+        &self,
+        frame: &mut Frame,
+        _renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        hovered: &Option<String>,
+    ) {
+        let p = theme.palette();
         let dark = theme::palette_is_dark(&p);
         let body = theme::mix(p.background, p.text, if dark { 0.10 } else { 0.12 });
         let body_edge = theme::mix(p.background, p.text, if dark { 0.24 } else { 0.36 });
@@ -336,7 +467,6 @@ impl canvas::Program<String> for PadDiagram {
             theme::ON_ACCENT_LIGHT
         };
 
-        let mut frame = Frame::new(renderer, bounds.size());
         // The visible area 524×373 (margins trimmed) is fitted into bounds;
         // button coordinates stay in the original 640×400 system.
         let (s, off) = fit_transform(bounds);
@@ -363,7 +493,7 @@ impl canvas::Program<String> for PadDiagram {
         ] {
             let rect = Path::rounded_rectangle(Point::new(rx, ry), Size::new(rw, rh), 8.0.into());
             let pressed = self.pressed.iter().any(|b| b == name);
-            let hovered = state.as_deref() == Some(name);
+            let hovered = hovered.as_deref() == Some(name);
             let is_trigger = matches!(name, "LT" | "RT");
             let trigger_v = if is_trigger {
                 self.live
@@ -430,9 +560,9 @@ impl canvas::Program<String> for PadDiagram {
             dark,
         };
         if self.view == PadView::Top {
-            self.draw_top(&mut frame, state, &colors);
+            self.draw_top(frame, hovered, &colors);
         } else {
-            self.draw_back(&mut frame, state, &colors);
+            self.draw_back(frame, hovered, &colors);
         }
 
         // Assignment badges on top of the buttons.
@@ -468,7 +598,7 @@ impl canvas::Program<String> for PadDiagram {
         // Hover tooltip: «A → Space» at the button under the cursor (the
         // read-only view in "Overview" is not interactive — no tooltip).
         if self.interactive {
-            if let Some(name) = state.as_ref() {
+            if let Some(name) = hovered.as_ref() {
                 if let Some((x, y, r)) = button_pos(name, self.view) {
                     let tip = match self.mapped.iter().find(|(n, _)| n == name) {
                         Some((_, badge)) => format!("{name} → {badge}"),
@@ -491,21 +621,6 @@ impl canvas::Program<String> for PadDiagram {
                     frame.fill_text(tip_text);
                 }
             }
-        }
-
-        vec![frame.into_geometry()]
-    }
-
-    fn mouse_interaction(
-        &self,
-        state: &Self::State,
-        _bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> mouse::Interaction {
-        if self.interactive && state.is_some() {
-            mouse::Interaction::Pointer
-        } else {
-            mouse::Interaction::default()
         }
     }
 }
