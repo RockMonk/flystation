@@ -24,8 +24,9 @@ type IpcStream = PipeStream;
 use flystation_ipc::{read_line_capped, DaemonStatus, MotionSettings, Request, Response};
 
 use super::profiles::{
-    delete_profile_toml, list_profiles, load_rumble_library, read_profile_toml,
-    resolve_profile_rumble, save_profile_toml, save_rumble_library, wall_ms,
+    delete_profile_toml, list_profiles, load_rumble_library, load_rumble_library_at_result,
+    read_profile_toml, resolve_profile_rumble, rumble_library_path, save_profile_toml,
+    save_rumble_library, wall_ms,
 };
 use super::state::{
     device_op_gate_error, device_op_sleep_gate_error, device_op_write_gate_error, events_since,
@@ -437,7 +438,16 @@ impl IpcServer {
                 if let Err(e) = profile.validate() {
                     return Response::error(format!("профиль не прошёл валидацию: {e}"));
                 }
-                match save_profile_toml(&profile.name, &toml) {
+                // Persist the resolved form (library rumble references
+                // inlined), not the raw request TOML: a reloaded profile
+                // must not silently lose patterns if the library changes.
+                let resolved_toml = match profile.to_toml() {
+                    Ok(t) => t,
+                    Err(e) => {
+                        return Response::error(format!("не удалось сериализовать профиль: {e}"))
+                    }
+                };
+                match save_profile_toml(&profile.name, &resolved_toml) {
                     Ok(stem) => Response::profile_name_with_stem(profile.name, Some(stem)),
                     Err(e) => Response::error(format!("не удалось сохранить профиль: {e}")),
                 }
@@ -466,7 +476,10 @@ impl IpcServer {
                 if let Err(e) = pattern.validate() {
                     return Response::error(format!("неверный паттерн вибрации: {e}"));
                 }
-                let mut lib = load_rumble_library();
+                let mut lib = match load_rumble_library_at_result(&rumble_library_path()) {
+                    Ok(lib) => lib,
+                    Err(e) => return Response::error(e),
+                };
                 lib.upsert(pattern);
                 if let Err(e) = lib.validate() {
                     return Response::error(format!("библиотека паттернов: {e}"));
@@ -477,7 +490,10 @@ impl IpcServer {
                 }
             }
             Request::DeleteRumblePattern { name } => {
-                let mut lib = load_rumble_library();
+                let mut lib = match load_rumble_library_at_result(&rumble_library_path()) {
+                    Ok(lib) => lib,
+                    Err(e) => return Response::error(e),
+                };
                 if !lib.remove(&name) {
                     return Response::error(format!("паттерн не найден: {name}"));
                 }

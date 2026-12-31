@@ -9,6 +9,42 @@ use std::path::PathBuf;
 
 pub const JOURNAL_FILE_NAME: &str = "pending-device-write.txt";
 
+/// Durable file write: temp file in the same directory → fsync → rename →
+/// fsync of the directory. A crash mid-write leaves the previous contents
+/// (or no file), never a truncated backup/journal. Used for pre-write
+/// backups and intent journals, where a torn file would defeat rollback.
+pub fn write_file_durable(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "backup.bin".to_string());
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = dir.join(format!(".{file_name}.tmp-{}-{unique}", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// Emergency rollback operation from the intent journal in a later session.
 /// None — no journal or it is corrupt (a corrupt journal is deleted with a
 /// warning so it doesn't loop at the start of every session).
@@ -141,7 +177,14 @@ pub fn prune_backups(dir: &std::path::Path, keep: usize) {
                 .strip_prefix("led-")
                 .or_else(|| name.strip_prefix("config-"))
                 .or_else(|| name.strip_prefix("sleep-"))?;
-            let stamp = rest.strip_suffix(".bin")?.parse::<u64>().ok()?;
+            // Stamp is the leading numeric run; a trailing "-<pid>" suffix
+            // (uniqueness) is ignored.
+            let stamp = rest
+                .strip_suffix(".bin")?
+                .split('-')
+                .next()?
+                .parse::<u64>()
+                .ok()?;
             Some((stamp, p.clone()))
         })
         .collect();
@@ -177,4 +220,34 @@ pub fn prune_backups(dir: &std::path::Path, keep: usize) {
 /// after a config operation finishes).
 pub fn prune_default_backups() {
     prune_backups(&default_backup_dir(), BACKUPS_KEEP);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_file_durable_creates_parents_and_overwrites_atomically() {
+        let dir = std::env::temp_dir().join(format!(
+            "flystation-durable-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("nested").join("backup.bin");
+        write_file_durable(&path, b"first").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        write_file_durable(&path, b"second-longer").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second-longer");
+        // No temp files left behind.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.join("nested"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(leftovers, vec!["backup.bin".to_string()]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

@@ -183,7 +183,13 @@ impl RumblePatternLibrary {
         BUNDLED
             .get_or_init(|| {
                 const TOML: &str = include_str!("../../../assets/rumble-patterns.toml");
-                toml::from_str(TOML).expect("bundled rumble-patterns.toml must parse")
+                toml::from_str(TOML).unwrap_or_else(|e| {
+                    // Never panic on a bad bundled asset: fall back to an
+                    // empty library (a test validates the file, so this is
+                    // only a last-resort guard).
+                    tracing::error!(error = %e, "bundled rumble-patterns.toml failed to parse; using empty library");
+                    RumblePatternLibrary::default()
+                })
             })
             .clone()
     }

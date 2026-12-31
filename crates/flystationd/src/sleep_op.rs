@@ -11,7 +11,7 @@
 //! by [`SLEEP_RETRY_DELAY`]; the raw reply/backup parsing lives in
 //! `flydigi_proto::sleep`.
 
-use crate::device_op::{default_backup_dir, ConfigIo, JOURNAL_FILE_NAME};
+use crate::device_op::{default_backup_dir, write_file_durable, ConfigIo, JOURNAL_FILE_NAME};
 use crate::ipc::DeviceConfigOp;
 use flydigi_proto::sleep::{
     parse_sleep_timeout_reply, read_sleep_timeout_request, set_sleep_timeout_request,
@@ -328,7 +328,8 @@ impl SleepOpRunner {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        self.backup_dir.join(format!("sleep-{stamp}.bin"))
+        self.backup_dir
+            .join(format!("sleep-{stamp}-{}.bin", std::process::id()))
     }
 
     fn journal_path(&self) -> PathBuf {
@@ -340,8 +341,7 @@ impl SleepOpRunner {
             .backup
             .ok_or_else(|| "внутренняя ошибка: нет бэкапа таймера сна".to_string())?;
         let path = self.backup_path();
-        std::fs::create_dir_all(&self.backup_dir)
-            .and_then(|_| std::fs::write(&path, [value]))
+        write_file_durable(&path, &[value])
             .map_err(|e| format!("не удалось сохранить бэкап {}: {e}", path.display()))?;
         tracing::info!(
             path = %path.display(),
@@ -355,7 +355,7 @@ impl SleepOpRunner {
         if let Some(model) = &self.device_model {
             text.push_str(&format!("model={model}\n"));
         }
-        std::fs::write(self.journal_path(), text).map_err(|e| {
+        write_file_durable(&self.journal_path(), text.as_bytes()).map_err(|e| {
             format!(
                 "не удалось записать журнал операции {}: {e}",
                 self.journal_path().display()

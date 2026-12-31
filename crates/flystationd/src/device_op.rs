@@ -629,9 +629,7 @@ impl DeviceOpRunner {
                 match prepared {
                     Ok(new_blob) => {
                         let path = self.backup_path();
-                        if let Err(e) = std::fs::create_dir_all(&self.backup_dir)
-                            .and_then(|_| std::fs::write(&path, &self.backup))
-                        {
+                        if let Err(e) = write_file_durable(&path, &self.backup) {
                             self.fail(format!(
                                 "не удалось сохранить бэкап {}: {e}",
                                 path.display()
@@ -773,7 +771,8 @@ impl DeviceOpRunner {
             .map(|d| d.as_millis())
             .unwrap_or(0);
         let prefix = if self.blob_led { "led" } else { "config" };
-        self.backup_dir.join(format!("{prefix}-{stamp}.bin"))
+        self.backup_dir
+            .join(format!("{prefix}-{stamp}-{}.bin", std::process::id()))
     }
 
     fn journal_path(&self) -> PathBuf {
@@ -790,7 +789,7 @@ impl DeviceOpRunner {
         if let Some(model) = &self.device_model {
             text.push_str(&format!("model={model}\n"));
         }
-        std::fs::write(self.journal_path(), text)
+        write_file_durable(&self.journal_path(), text.as_bytes())
     }
 
     fn clear_journal(&mut self) {
@@ -808,7 +807,8 @@ mod summary;
 #[allow(unused_imports)]
 pub use journal::{
     archive_mismatched_journal, default_backup_dir, prune_backups, prune_default_backups,
-    recovery_journal_model, recovery_op, recovery_op_from_journal, BACKUPS_KEEP, JOURNAL_FILE_NAME,
+    recovery_journal_model, recovery_op, recovery_op_from_journal, write_file_durable,
+    BACKUPS_KEEP, JOURNAL_FILE_NAME,
 };
 use summary::{basic_led_light, led_speed_to_period};
 #[allow(unused_imports)]

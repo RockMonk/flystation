@@ -17,11 +17,11 @@ pub(crate) use server::IpcServer;
 #[allow(unused_imports)]
 pub(crate) use profiles::{
     auto_select_profile, auto_select_profile_in, delete_profile_toml, list_profiles,
-    list_profiles_in, load_rumble_library, load_rumble_library_at, load_slot_profile,
-    profile_file_path, profile_file_path_in, profiles_dir, read_profile_toml, read_profile_toml_in,
-    resolve_profile_rumble, resolve_profile_rumble_with, resolve_slot_path, rumble_library_path,
-    save_profile_toml, save_profile_toml_in, save_rumble_library, save_rumble_library_to, wall_ms,
-    write_file_atomic,
+    list_profiles_in, load_rumble_library, load_rumble_library_at, load_rumble_library_at_result,
+    load_slot_profile, profile_file_path, profile_file_path_in, profiles_dir, read_profile_toml,
+    read_profile_toml_in, resolve_profile_rumble, resolve_profile_rumble_with, resolve_slot_path,
+    rumble_library_path, save_profile_toml, save_profile_toml_in, save_rumble_library,
+    save_rumble_library_to, wall_ms, write_file_atomic,
 };
 #[allow(unused_imports)]
 pub(crate) use state::{
