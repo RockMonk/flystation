@@ -15,6 +15,64 @@ fn tmp_base(tag: &str) -> PathBuf {
 }
 
 #[test]
+fn profile_store_roundtrip_save_list_read_delete() {
+    let base = tmp_base("store-roundtrip");
+    let store = ProfileStore::with_root(base.clone());
+    assert_eq!(store.root(), base.as_path());
+    assert_eq!(store.profiles_dir(), base.join("profiles"));
+    assert_eq!(
+        store.rumble_library_path(),
+        base.join("rumble-patterns.toml")
+    );
+
+    let mut p = input_engine::profile::Profile::default_for_connected_kind("xinput");
+    p.name = "store-test".to_string();
+    let toml = p.to_toml().unwrap();
+    let stem = store.save_profile(&p.name, &toml).unwrap();
+    assert_eq!(stem, "store-test");
+
+    let listed = store.list_profiles().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].stem, "store-test");
+
+    let (name, text) = store.read_profile("store-test").unwrap();
+    assert_eq!(name, "store-test");
+    assert_eq!(text, toml);
+
+    // Deleting the active profile is refused.
+    assert!(store
+        .delete_profile("store-test", Some("store-test"))
+        .is_err());
+    store.delete_profile("store-test", Some("other")).unwrap();
+    assert!(store.read_profile("store-test").is_err());
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn profile_store_rumble_library_roundtrip() {
+    let base = tmp_base("store-rumble");
+    let store = ProfileStore::with_root(base.clone());
+    let mut lib = store.load_rumble_library();
+    assert!(!lib.patterns.is_empty(), "bundled defaults seeded");
+    lib.patterns.push(input_engine::rumble::RumblePattern {
+        name: "test-pattern".to_string(),
+        steps: vec![input_engine::rumble::RumbleStep::Rumble {
+            left: 100,
+            right: 200,
+            left_trigger: 0,
+            right_trigger: 0,
+            duration_ms: 50,
+        }],
+        looped: false,
+        description: None,
+    });
+    store.save_rumble_library(&lib).unwrap();
+    let reloaded = store.load_rumble_library();
+    assert!(reloaded.patterns.iter().any(|p| p.name == "test-pattern"));
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
 fn auto_select_picks_first_compatible_by_stem() {
     let base = tmp_base("auto-select-pick");
     let dir = base.join("profiles");

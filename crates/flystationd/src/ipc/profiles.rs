@@ -13,6 +13,120 @@ pub fn profiles_dir() -> PathBuf {
         .join("profiles")
 }
 
+/// Unified access to on-disk profile storage: profiles (`<root>/profiles`),
+/// slot mapping (`<root>/slots.toml`) and the rumble-pattern library
+/// (`<root>/rumble-patterns.toml`). All free functions below delegate to
+/// this store (or to the `*_in` cores it wraps), so there is a single
+/// place that knows the layout.
+pub struct ProfileStore {
+    root: PathBuf,
+}
+
+impl ProfileStore {
+    /// Store rooted at the default config location.
+    pub fn new() -> Self {
+        Self {
+            root: dirs::config_dir()
+                .unwrap_or_else(flystation_ipc::runtime_dir)
+                .join("flystation"),
+        }
+    }
+
+    /// Store rooted at an explicit directory (tests).
+    #[allow(dead_code)] // exercised by tests only
+    pub fn with_root(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    #[allow(dead_code)] // exercised by tests only
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn profiles_dir(&self) -> PathBuf {
+        self.root.join("profiles")
+    }
+
+    pub fn rumble_library_path(&self) -> PathBuf {
+        self.root.join("rumble-patterns.toml")
+    }
+
+    pub fn load_slot_profile(&self, slot: usize) -> Option<PendingProfile> {
+        if !(1..=4).contains(&slot) {
+            return None;
+        }
+        let dir = self.profiles_dir();
+        let path = resolve_slot_path(&dir, slot)?;
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string());
+        let toml = std::fs::read_to_string(&path).ok()?;
+        let mut profile = input_engine::profile::Profile::parse_toml(&toml).ok()?;
+        resolve_profile_rumble(&mut profile);
+        profile.validate().ok()?;
+        let resolved = profile.to_toml().ok()?;
+        Some(PendingProfile {
+            name: profile.name,
+            toml: resolved,
+            stem,
+        })
+    }
+
+    pub fn auto_select_profile(&self, kind: &str) -> Option<PendingProfile> {
+        let _guard = match PROFILE_SAVE_LOCK.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        auto_select_profile_in(&self.profiles_dir(), kind)
+    }
+
+    pub fn load_rumble_library(&self) -> input_engine::rumble::RumblePatternLibrary {
+        load_rumble_library_at(&self.rumble_library_path())
+    }
+
+    pub fn save_rumble_library(
+        &self,
+        lib: &input_engine::rumble::RumblePatternLibrary,
+    ) -> std::io::Result<()> {
+        save_rumble_library_to(&self.rumble_library_path(), lib)
+    }
+
+    pub fn save_profile(&self, name: &str, toml: &str) -> std::io::Result<String> {
+        let _guard = match PROFILE_SAVE_LOCK.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        save_profile_toml_in(&self.profiles_dir(), name, toml)
+    }
+
+    pub fn read_profile(&self, stem: &str) -> Result<(String, String), String> {
+        read_profile_toml_in(&self.profiles_dir(), stem)
+    }
+
+    pub fn delete_profile(&self, stem: &str, active_name: Option<&str>) -> Result<(), String> {
+        let (profile_name, _) = self.read_profile(stem)?;
+        if active_name == Some(profile_name.as_str()) {
+            return Err(format!(
+                "нельзя удалить активный профиль {profile_name}: сначала примените другой"
+            ));
+        }
+        let path = profile_file_path_in(&self.profiles_dir(), stem)
+            .ok_or_else(|| format!("недопустимое имя профиля: {stem}"))?;
+        std::fs::remove_file(&path).map_err(|e| format!("не удалось удалить профиль {stem}: {e}"))
+    }
+
+    pub fn list_profiles(&self) -> std::io::Result<Vec<flystation_ipc::ProfileSummary>> {
+        list_profiles_in(&self.profiles_dir())
+    }
+}
+
+impl Default for ProfileStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Profile for slot 1..=4. Priority — explicit mapping in
 /// ~/.config/flystation/slots.toml (`slot1 = "stem"` etc., audit P3:
 /// the position in the list silently shifted when a profile was added).
@@ -20,25 +134,7 @@ pub fn profiles_dir() -> PathBuf {
 /// (backward compatibility). An invalid or missing profile
 /// returns None, and the daemon keeps working.
 pub fn load_slot_profile(slot: usize) -> Option<PendingProfile> {
-    if !(1..=4).contains(&slot) {
-        return None;
-    }
-    let dir = profiles_dir();
-    let path = resolve_slot_path(&dir, slot)?;
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_string());
-    let toml = std::fs::read_to_string(&path).ok()?;
-    let mut profile = input_engine::profile::Profile::parse_toml(&toml).ok()?;
-    resolve_profile_rumble(&mut profile);
-    profile.validate().ok()?;
-    let resolved = profile.to_toml().ok()?;
-    Some(PendingProfile {
-        name: profile.name,
-        toml: resolved,
-        stem,
-    })
+    ProfileStore::new().load_slot_profile(slot)
 }
 
 /// Select the profile to activate for a connected device kind on session
@@ -48,12 +144,7 @@ pub fn load_slot_profile(slot: usize) -> Option<PendingProfile> {
 /// Returns None only when kind is empty (no device connected). The returned
 /// TOML has library rumble references resolved, like load_slot_profile.
 pub fn auto_select_profile(kind: &str) -> Option<PendingProfile> {
-    // Serialize with IPC saves while creating the basic profile file.
-    let _guard = match PROFILE_SAVE_LOCK.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    auto_select_profile_in(&profiles_dir(), kind)
+    ProfileStore::new().auto_select_profile(kind)
 }
 
 /// Dir-parameterized core of `auto_select_profile` — testable with a temp dir.
@@ -160,11 +251,7 @@ pub(crate) fn write_file_atomic(path: &Path, contents: &str) -> std::io::Result<
 /// is created (invalid characters in the file name are replaced with `-`).
 /// The write is atomic and serialized across IPC threads (audit 2026-12-10).
 pub(crate) fn save_profile_toml(name: &str, toml: &str) -> std::io::Result<String> {
-    let _save_guard = match PROFILE_SAVE_LOCK.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    save_profile_toml_in(&profiles_dir(), name, toml)
+    ProfileStore::new().save_profile(name, toml)
 }
 
 pub(crate) fn save_profile_toml_in(
@@ -288,7 +375,7 @@ pub fn rumble_library_path() -> PathBuf {
 /// deleted or replaced are never resurrected — the `seeded` marker list
 /// in the library file tracks what was already offered.
 pub(crate) fn load_rumble_library() -> input_engine::rumble::RumblePatternLibrary {
-    load_rumble_library_at(&rumble_library_path())
+    ProfileStore::new().load_rumble_library()
 }
 
 /// Path-parameterized load (testable). The merge happens in memory; it is
@@ -336,7 +423,7 @@ pub(crate) fn load_rumble_library_at_result(
 pub(crate) fn save_rumble_library(
     lib: &input_engine::rumble::RumblePatternLibrary,
 ) -> std::io::Result<()> {
-    save_rumble_library_to(&rumble_library_path(), lib)
+    ProfileStore::new().save_rumble_library(lib)
 }
 
 /// Path-parameterized save (testable): atomic write, parent dirs created.
@@ -374,10 +461,6 @@ pub fn resolve_profile_rumble_with(
 /// Profile file path by stem from ListProfiles. The stem comes from
 /// the client, so path separators and `..` are forbidden: the file always
 /// stays inside the profiles directory.
-pub(crate) fn profile_file_path(stem: &str) -> Option<PathBuf> {
-    profile_file_path_in(&profiles_dir(), stem)
-}
-
 pub(crate) fn profile_file_path_in(dir: &std::path::Path, stem: &str) -> Option<PathBuf> {
     if stem.is_empty() || stem.contains('/') || stem.contains('\\') || stem.contains("..") {
         return None;
@@ -417,19 +500,11 @@ pub(crate) fn read_profile_toml_in(
 /// Delete a profile file by stem. The active profile cannot be deleted:
 /// apply another one first.
 pub(crate) fn delete_profile_toml(stem: &str, active_name: Option<&str>) -> Result<(), String> {
-    let (profile_name, _) = read_profile_toml(stem)?;
-    if active_name == Some(profile_name.as_str()) {
-        return Err(format!(
-            "нельзя удалить активный профиль {profile_name}: сначала примените другой"
-        ));
-    }
-    let path =
-        profile_file_path(stem).ok_or_else(|| format!("недопустимое имя профиля: {stem}"))?;
-    std::fs::remove_file(&path).map_err(|e| format!("не удалось удалить профиль {stem}: {e}"))
+    ProfileStore::new().delete_profile(stem, active_name)
 }
 
 pub(crate) fn list_profiles() -> std::io::Result<Vec<flystation_ipc::ProfileSummary>> {
-    list_profiles_in(&profiles_dir())
+    ProfileStore::new().list_profiles()
 }
 
 pub(crate) fn list_profiles_in(

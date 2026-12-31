@@ -1303,6 +1303,14 @@ fn daemon_socket_present() -> bool {
     flystation_ipc::daemon_endpoint_present()
 }
 
+/// Delay before the next poll attempt: 250 ms, doubling up to a 2 s cap.
+/// Polling a daemon that is still reading/writing the device should not
+/// hammer it at a fixed rate for up to 3 minutes.
+fn next_poll_delay(attempt: u32) -> Duration {
+    let shift = attempt.min(3);
+    Duration::from_millis(250 * (1u64 << shift))
+}
+
 /// Read the config blob through the daemon (GetDeviceBlob, polling until cached).
 /// Direct reading only when there is no daemon (no socket) or --force-direct:
 /// with a live socket a second HID owner conflicts with the session.
@@ -1321,6 +1329,7 @@ fn daemon_get_blob(
         }
         let deadline = Instant::now() + Duration::from_secs(180);
         let mut first = true;
+        let mut attempt = 0u32;
         loop {
             let req = Request::GetDeviceBlob { led, force: first };
             first = false;
@@ -1337,7 +1346,8 @@ fn daemon_get_blob(
                         if Instant::now() >= deadline {
                             anyhow::bail!("таймаут чтения конфига через демона: {e}");
                         }
-                        std::thread::sleep(Duration::from_millis(250));
+                        std::thread::sleep(next_poll_delay(attempt));
+                        attempt += 1;
                         continue;
                     }
                     anyhow::bail!("{e}");
@@ -1384,6 +1394,7 @@ fn daemon_write_blob(led: bool, blob: &[u8], config_id: u8) -> anyhow::Result<St
         Err(e) => anyhow::bail!("демон недоступен ({e}); запустите flystationd"),
     }
     let deadline = Instant::now() + Duration::from_secs(180);
+    let mut attempt = 0u32;
     loop {
         let req = if led {
             Request::GetLedConfig { force: false }
@@ -1409,7 +1420,8 @@ fn daemon_write_blob(led: bool, blob: &[u8], config_id: u8) -> anyhow::Result<St
                     if Instant::now() >= deadline {
                         anyhow::bail!("таймаут ожидания записи конфига: {e}");
                     }
-                    std::thread::sleep(Duration::from_millis(250));
+                    std::thread::sleep(next_poll_delay(attempt));
+                    attempt += 1;
                     continue;
                 }
                 anyhow::bail!("{e}");
@@ -1447,6 +1459,7 @@ fn daemon_get_sleep_timeout() -> anyhow::Result<u8> {
     }
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut force = true;
+    let mut attempt = 0u32;
     loop {
         match flystation_ipc::request(&Request::GetSleepTimeout { force }, Duration::from_secs(2)) {
             Ok(resp) if resp.ok => {
@@ -1461,7 +1474,8 @@ fn daemon_get_sleep_timeout() -> anyhow::Result<u8> {
                         anyhow::bail!("таймаут чтения таймера сна через демона: {e}");
                     }
                     force = false;
-                    std::thread::sleep(Duration::from_millis(250));
+                    std::thread::sleep(next_poll_delay(attempt));
+                    attempt += 1;
                     continue;
                 }
                 anyhow::bail!("{e}");
@@ -1490,6 +1504,7 @@ fn daemon_set_sleep_timeout(minutes: u8) -> anyhow::Result<u8> {
         Err(e) => anyhow::bail!("демон недоступен ({e}); запустите flystationd"),
     }
     let deadline = Instant::now() + Duration::from_secs(180);
+    let mut attempt = 0u32;
     loop {
         match flystation_ipc::request(
             &Request::GetSleepTimeout { force: false },
@@ -1507,7 +1522,8 @@ fn daemon_set_sleep_timeout(minutes: u8) -> anyhow::Result<u8> {
                     if Instant::now() >= deadline {
                         anyhow::bail!("таймаут ожидания записи таймера сна: {e}");
                     }
-                    std::thread::sleep(Duration::from_millis(250));
+                    std::thread::sleep(next_poll_delay(attempt));
+                    attempt += 1;
                     continue;
                 }
                 anyhow::bail!("{e}");
@@ -1889,6 +1905,15 @@ fn decode_buttons(b: [u8; 4]) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poll_delay_doubles_and_caps() {
+        assert_eq!(next_poll_delay(0), Duration::from_millis(250));
+        assert_eq!(next_poll_delay(1), Duration::from_millis(500));
+        assert_eq!(next_poll_delay(2), Duration::from_millis(1000));
+        assert_eq!(next_poll_delay(3), Duration::from_millis(2000));
+        assert_eq!(next_poll_delay(10), Duration::from_millis(2000));
+    }
 
     #[test]
     fn hex_color_parses_with_and_without_hash() {
