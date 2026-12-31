@@ -184,12 +184,22 @@ fn daemon_view(
     app::view(state)
 }
 
-/// Default iced present mode. `vsync` maps to wgpu AutoVsync, which picks a
-/// supported vsync mode (Mailbox where available, Fifo otherwise). A hard
-/// `mailbox` panics on GPUs/drivers that don't support it (e.g. some Windows
-/// setups expose only Immediate/Fifo/FifoRelaxed) — regression from live W3.
+/// Default iced present mode.
+///
+/// On Linux (Wayland/X11) use `mailbox`: with `vsync` (Fifo) frames queue up
+/// while the window is being resized by dragging its edge, so the window
+/// visibly lags behind the cursor. Mailbox drops stale frames and always
+/// presents the newest one, so the window tracks the cursor. Mailbox is
+/// supported by RADV/NVIDIA on Linux; a hard `mailbox` panics on GPUs/
+/// drivers that don't support it (e.g. some Windows setups expose only
+/// Immediate/Fifo/FifoRelaxed) — regression from live W3 — so non-Linux
+/// keeps `vsync` (wgpu AutoVsync, which picks a supported mode).
 fn default_present_mode() -> &'static str {
-    "vsync"
+    if cfg!(target_os = "linux") {
+        "mailbox"
+    } else {
+        "vsync"
+    }
 }
 
 #[cfg(test)]
@@ -197,10 +207,16 @@ mod tests {
     use super::default_present_mode;
 
     #[test]
-    fn default_present_mode_is_not_hard_mailbox() {
+    fn default_present_mode_is_not_hard_mailbox_off_linux() {
         // Mailbox is unsupported on some Windows GPUs and panics in
         // Surface::configure; AutoVsync ("vsync") falls back to Fifo.
-        assert_eq!(default_present_mode(), "vsync");
-        assert_ne!(default_present_mode(), "mailbox");
+        // Linux (Wayland/X11) uses mailbox so resize drags track the
+        // cursor instead of queueing frames behind vsync.
+        if cfg!(target_os = "linux") {
+            assert_eq!(default_present_mode(), "mailbox");
+        } else {
+            assert_eq!(default_present_mode(), "vsync");
+            assert_ne!(default_present_mode(), "mailbox");
+        }
     }
 }

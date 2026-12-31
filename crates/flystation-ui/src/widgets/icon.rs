@@ -203,6 +203,7 @@ impl<Message> canvas::Program<Message> for IconCanvas {
             }
         }
         let entry = state.get_or_insert_with(|| (key, Cache::new()));
+        entry.0 = key;
         let cache = &mut entry.1;
         cache.clear();
         let geometry = cache.draw(renderer, bounds.size(), |frame| {

@@ -1,4 +1,35 @@
 use super::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Emit `WindowResized` only when the width crosses a responsive
+/// breakpoint (1200 / 900) or moves by a 64px step. A bare per-pixel
+/// event would run update/view on every compositor configure during an
+/// edge drag, on top of the redraw iced already performs for the resize —
+/// doubling the work and making the window lag behind the cursor.
+fn resize_event(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    let iced::Event::Window(iced::window::Event::Resized(size)) = event else {
+        return None;
+    };
+    static LAST_BUCKET: AtomicU32 = AtomicU32::new(u32::MAX);
+    let class = if size.width < 900.0 {
+        0
+    } else if size.width < 1200.0 {
+        1
+    } else {
+        2
+    };
+    let step = (size.width / 64.0).round() as u32;
+    let bucket = class * 1_000_000 + step;
+    if LAST_BUCKET.swap(bucket, Ordering::Relaxed) == bucket {
+        None
+    } else {
+        Some(Message::WindowResized(size.width))
+    }
+}
 
 pub fn subscription(state: &FlyStation) -> Subscription<Message> {
     let mut timers = vec![iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick)];
@@ -24,16 +55,10 @@ pub fn subscription(state: &FlyStation) -> Subscription<Message> {
         timers.push(iced::time::every(Duration::from_millis(33)).map(|_| Message::LiveTick));
     }
     let timers = Subscription::batch(timers);
-    // Window resize — responsive breakpoints (<1200 / <900).
-    let resize = iced::event::listen_with(
-        |event: iced::Event, _status: iced::event::Status, _window: iced::window::Id| {
-            if let iced::Event::Window(iced::window::Event::Resized(size)) = event {
-                Some(Message::WindowResized(size.width))
-            } else {
-                None
-            }
-        },
-    );
+    // Window resize — responsive breakpoints (<1200 / <900), throttled to
+    // 64px steps so dragging the window edge does not rebuild the UI on
+    // every compositor configure event.
+    let resize = iced::event::listen_with(resize_event);
     // In key recording mode we listen only for it: otherwise Ctrl+S/Ctrl+Z
     // would fire as hotkeys instead of recording the physical key.
     let keys = if state.layout_key_capture {

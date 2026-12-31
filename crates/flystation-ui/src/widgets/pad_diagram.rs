@@ -321,6 +321,18 @@ impl PadLiveKey {
     }
 }
 
+/// Quantization step (px) for the cached diagram size. During a window
+/// resize the widget bounds change on every compositor configure event;
+/// rebuilding the whole vector diagram (silhouette, ~25 buttons, text
+/// shaping) for each 1px step makes the window lag behind the cursor.
+/// Quantizing the key to an 8px grid keeps the diagram at its previous
+/// size within the bucket, so a drag only rebuilds every ~8px.
+const SIZE_QUANTUM: f32 = 8.0;
+
+fn quantize_size(v: f32) -> f32 {
+    (v / SIZE_QUANTUM).round() * SIZE_QUANTUM
+}
+
 /// Everything that can change a pixel of the diagram. When the key is
 /// unchanged, `draw` returns the cached geometry instead of rebuilding
 /// every path and text glyph.
@@ -345,10 +357,13 @@ struct PadCacheKey {
 }
 
 /// Canvas state: hovered button plus the geometry cache. `draw` takes
-/// `&State`, so the cache lives behind a `RefCell`.
+/// `&State`, so the cache lives behind a `RefCell`. `Size` is the exact
+/// size the cached geometry was built for — it is passed back to
+/// `Cache::draw` on a hit so the underlying cache does not see a size
+/// change and keeps serving the stored geometry.
 pub struct PadDiagramState<Renderer: iced::advanced::graphics::geometry::Renderer> {
     hovered: Option<String>,
-    cache: Option<(PadCacheKey, Cache<Renderer>)>,
+    cache: Option<(PadCacheKey, Size, Cache<Renderer>)>,
 }
 
 impl<Renderer: iced::advanced::graphics::geometry::Renderer> Default for PadDiagramState<Renderer> {
@@ -406,8 +421,8 @@ impl canvas::Program<String> for PadDiagram {
         let p = theme.palette();
         let key = PadCacheKey {
             palette: (p.background, p.text, p.primary, p.success, p.danger),
-            width: bounds.width,
-            height: bounds.height,
+            width: quantize_size(bounds.width),
+            height: quantize_size(bounds.height),
             view: self.view,
             xinput: self.xinput,
             switch_pro: self.switch_pro,
@@ -424,18 +439,25 @@ impl canvas::Program<String> for PadDiagram {
         };
 
         let mut state = state.borrow_mut();
-        if let Some((cached_key, cache)) = &state.cache {
+        if let Some((cached_key, cached_size, cache)) = &state.cache {
             if *cached_key == key {
                 // Cache hit: return the stored geometry without
-                // rebuilding any path or text.
-                return vec![cache.draw(renderer, bounds.size(), |_| {})];
+                // rebuilding any path or text. Pass the size the
+                // geometry was built for so iced's own cache does not
+                // invalidate it while dragging the window edge.
+                return vec![cache.draw(renderer, *cached_size, |_| {})];
             }
         }
         let hovered = state.hovered.clone();
-        let entry = state.cache.get_or_insert_with(|| (key, Cache::new()));
-        let cache = &mut entry.1;
+        let size = bounds.size();
+        let entry = state
+            .cache
+            .get_or_insert_with(|| (key.clone(), size, Cache::new()));
+        entry.0 = key;
+        entry.1 = size;
+        let cache = &mut entry.2;
         cache.clear();
-        let geometry = cache.draw(renderer, bounds.size(), |frame| {
+        let geometry = cache.draw(renderer, size, |frame| {
             self.draw_into(frame, renderer, theme, bounds, &hovered);
         });
         vec![geometry]
@@ -998,6 +1020,14 @@ mod tests {
         let (lsx, _, _) = button_pos("LS", PadView::Top).unwrap();
         assert_eq!(DPAD_CENTER.1, rsy, "крестовина на высоте правого стика");
         assert!(DPAD_CENTER.0 > lsx, "крестовина правее левого стика");
+    }
+
+    #[test]
+    fn size_quantization_absorbs_small_resize_steps() {
+        // 1px resize steps within one 8px bucket keep the same cache key.
+        assert_eq!(quantize_size(528.0), quantize_size(530.0));
+        assert_eq!(quantize_size(528.0), 528.0);
+        assert_ne!(quantize_size(528.0), quantize_size(536.0));
     }
 
     #[test]
