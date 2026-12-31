@@ -59,8 +59,22 @@ done
 
 echo "==> fetching appimagetool (if needed)"
 if [ ! -x "$APPIMAGETOOL" ]; then
-  curl -sL -o "$APPIMAGETOOL" \
+  # Pinned SHA-256 of the `continuous` x86_64 build fetched 2026-12-31.
+  # The upstream URL is mutable, so a mismatch must abort the build rather
+  # than silently packaging an unverified tool. Override with
+  # APPIMAGETOOL_SHA256 when upstream publishes a new build.
+  APPIMAGETOOL_SHA256="${APPIMAGETOOL_SHA256:-b90f4a8b18967545fda78a445b27680a1642f1ef9488ced28b65398f2be7add2}"
+  curl -fsSL -o "$APPIMAGETOOL" \
     https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+  if command -v sha256sum >/dev/null 2>&1; then
+    echo "$APPIMAGETOOL_SHA256  $APPIMAGETOOL" | sha256sum -c - || {
+      echo "ERROR: appimagetool SHA-256 mismatch; refusing to use unverified download" >&2
+      rm -f "$APPIMAGETOOL"
+      exit 1
+    }
+  else
+    echo "WARNING: sha256sum not found; cannot verify appimagetool checksum" >&2
+  fi
   chmod +x "$APPIMAGETOOL"
 fi
 

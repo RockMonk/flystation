@@ -8,6 +8,9 @@ no-default-features = false
 
 [advisories]
 version = 2
+# yanked = "warn" (not deny): owned_ttf_parser 0.25.1 is yanked but only
+# reachable transitively via iced -> winit -> sctk-adwaita -> ab_glyph;
+# no direct fix exists until iced bumps ab_glyph. Revisit on iced upgrade.
 yanked = "warn"
 ignore = []
 

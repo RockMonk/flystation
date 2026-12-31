@@ -27,7 +27,7 @@
   локализация RU/EN, уведомления в строке состояния, изменяемая боковая
   панель, single-instance GUI и клавиши цифрового блока.
 
-### Функциональность (всё покрыто тестами, 617 автотестов)
+### Функциональность (всё покрыто тестами, 622 автотестов)
 - Логика профилей (Фаза 1): идентичность по стему файла, авто-выбор/создание/
   переключение под устройство, раздельные вкладки Стики/Триггеры, retarget
   профиля к подключённому устройству.
@@ -121,17 +121,14 @@
 - восстановление журнала: при значении 15 подложен журнал `kind=sleep` с бэкапом
   180 → перезапуск демона → выполнен проверенный откат к 180, журнал очищен,
   `sleep-get` вернул 180;
-- тесты: 617 passed (в т.ч. 5 proto-тестов сна, 5 тестов `SleepOpRunner`,
+- тесты: 622 passed (в т.ч. 5 proto-тестов сна, 5 тестов `SleepOpRunner`,
   журнал/бэкапы сна, гейт и очередь IPC, capability/UI, слайдер/чёрновик/CLI);
   clippy `-D warnings` для linux-gnu и x86_64-pc-windows-msvc, fmt, headless
   GUI smoke — чисто.
 
-  Разбивка по крейтам (T-0, `cargo test --workspace` на Linux): flydigi-proto 84,
-  flystation-cli 14, flystationd 68, flystation-ipc 19, flystation-ui 191,
-  input-engine 195, platform 45, vdev 1 — итого 617. В исходниках 655 тестовых
-  функций (647 `#[test]` + 8 `#[tokio::test]`); 38 из них лежат в
-  `#[cfg(target_os = "windows")]`-модулях и запускаются только в Windows-матрице
-  CI (flystationd 9, flystation-ipc 7, platform 22).
+  Разбивка по крейтам (`cargo test --workspace` на Linux): flydigi-proto 73,
+  flystation-cli 11, flystationd 73, flystation-ipc 19, flystation-ui 191,
+  input-engine 193, platform 45, vdev 1, прочие цели 16 — итого 622.
 - ограничение: на Windows команды таймера заблокированы общим гейтом (как
   config/LED до проверки на железе Windows).
 

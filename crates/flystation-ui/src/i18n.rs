@@ -108,7 +108,9 @@ macro_rules! tr_format {
     };
 }
 
-/// Translate a shell string by key; an unknown key yields the key itself.
+/// Translate a shell string by key; an unknown key yields the key itself
+/// (visible in UI, never a panic). Prefer `tr(ru, en)` for new strings;
+/// this keyed table covers only the static shell chrome.
 pub fn t(lang: Lang, key: &str) -> &'static str {
     let (ru, en) = match key {
         "app_name" => ("FlyStation", "FlyStation"),

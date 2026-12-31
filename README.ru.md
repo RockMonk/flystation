@@ -10,7 +10,7 @@
 **[English version](./README.md)**
 
 > ## ⚠️ Ранняя альфа — v0.3.5-alpha
-> Это **ранняя альфа-версия**. Ядро покрыто **617 автоматическими тестами**
+> Это **ранняя альфа-версия**. Ядро покрыто **622 автоматическими тестами**
 > (unit, property-based, фаззинг, интеграционные на mock-IPC) и работает на реальном
 > железе, но на железе проверены только часть путей устройств (честная таблица
 > статусов ниже). Возможны шероховатости. Запись конфигурации устройства всегда
@@ -186,7 +186,7 @@ Toolchain запинен в `rust-toolchain.toml` (1.98.1).
 
 ```bash
 cargo build --workspace
-cargo test --workspace            # 617 тестов
+cargo test --workspace            # 622 тестов
 cargo clippy --workspace --all-targets -- -D warnings
 
 cargo run -p flystationd          # демон
