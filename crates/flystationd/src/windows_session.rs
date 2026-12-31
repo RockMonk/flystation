@@ -112,6 +112,8 @@ struct FrameState {
     prev_analog: Option<flystation_ipc::AnalogSample>,
     last_frame: Option<Instant>,
     last_live: Option<Instant>,
+    /// Reused across frames: process_with_dt_into clears the vectors.
+    out: input_engine::engine::EngineOutput,
 }
 
 impl Default for FrameState {
@@ -124,6 +126,7 @@ impl Default for FrameState {
             prev_analog: None,
             last_frame: None,
             last_live: None,
+            out: input_engine::engine::EngineOutput::default(),
         }
     }
 }
@@ -171,8 +174,8 @@ fn process_frame(
         .map(|t| t.elapsed().as_secs_f32() * 1000.0)
         .unwrap_or(16.0);
     fs.last_frame = Some(Instant::now());
-    let mut out = input_engine::engine::EngineOutput::default();
-    engine.process_with_dt_into(s, s.timestamp_ms, dt_ms, &mut out);
+    engine.process_with_dt_into(s, s.timestamp_ms, dt_ms, &mut fs.out);
+    let out = &fs.out;
     if fs
         .last_live
         .map(|t| t.elapsed() >= LIVE_INTERVAL)

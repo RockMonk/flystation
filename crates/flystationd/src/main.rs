@@ -310,6 +310,9 @@ fn run_session_inner(
     let mut prev_buttons = flydigi_proto::state::Buttons::empty();
     let mut muted = false;
     let mut was_muted = false;
+    // Reused across frames: process_with_dt_into clears the vectors,
+    // so only their capacity is retained.
+    let mut out = input_engine::engine::EngineOutput::default();
     // Analog recording (sticks/triggers) while muted: time throttling
     // (~50 Hz) and deadband — see record_macro_input.
     let mut last_analog: Option<Instant> = None;
@@ -507,7 +510,6 @@ fn run_session_inner(
                     .map(|t| t.elapsed().as_secs_f32() * 1000.0)
                     .unwrap_or(16.0);
                 last_frame = Some(Instant::now());
-                let mut out = input_engine::engine::EngineOutput::default();
                 engine.process_with_dt_into(&s, s.timestamp_ms, dt_ms, &mut out);
                 if last_live
                     .map(|t| t.elapsed() >= LIVE_INTERVAL)
@@ -979,6 +981,9 @@ fn run_switch_session_inner(
     let mut prev_buttons = flydigi_proto::state::Buttons::empty();
     let mut muted = false;
     let mut was_muted = false;
+    // Reused across frames: process_with_dt_into clears the vectors,
+    // so only their capacity is retained.
+    let mut out = input_engine::engine::EngineOutput::default();
     let mut last_analog: Option<Instant> = None;
     let mut prev_analog: Option<flystation_ipc::AnalogSample> = None;
     let mut mixer = platform::RumbleMixer::default();
@@ -1051,7 +1056,6 @@ fn run_switch_session_inner(
                     .map(|t| t.elapsed().as_secs_f32() * 1000.0)
                     .unwrap_or(16.0);
                 last_frame = Some(Instant::now());
-                let mut out = input_engine::engine::EngineOutput::default();
                 engine.process_with_dt_into(&s, s.timestamp_ms, dt_ms, &mut out);
                 if last_live
                     .map(|t| t.elapsed() >= LIVE_INTERVAL)
@@ -1241,6 +1245,9 @@ fn run_evdev_session_inner<P: platform::linux::EvdevGamepad>(
     let mut prev_buttons = flydigi_proto::state::Buttons::empty();
     let mut muted = false;
     let mut was_muted = false;
+    // Reused across frames: process_with_dt_into clears the vectors,
+    // so only their capacity is retained.
+    let mut out = input_engine::engine::EngineOutput::default();
     let mut last_analog: Option<Instant> = None;
     let mut prev_analog: Option<flystation_ipc::AnalogSample> = None;
     let mut mixer = platform::RumbleMixer::default();
@@ -1340,7 +1347,6 @@ fn run_evdev_session_inner<P: platform::linux::EvdevGamepad>(
             .map(|t| t.elapsed().as_secs_f32() * 1000.0)
             .unwrap_or(16.0);
         last_frame = Some(Instant::now());
-        let mut out = input_engine::engine::EngineOutput::default();
         engine.process_with_dt_into(&s, s.timestamp_ms, dt_ms, &mut out);
         if last_live
             .map(|t| t.elapsed() >= LIVE_INTERVAL)

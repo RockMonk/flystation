@@ -215,26 +215,33 @@ pub fn publish_live_state(
 ) -> bool {
     if let Ok(mut shared) = shared_state.lock() {
         let muted = crate::ipc::mute_active(shared.output_mute_until_ms, s.timestamp_ms);
-        shared.live_state = Some(flystation_ipc::LiveState {
-            buttons: input_engine::engine::ALL_BUTTONS
-                .iter()
-                .filter(|(_, flag)| s.buttons.contains(*flag))
-                .map(|(name, _)| name.to_string())
-                .collect(),
-            hat: s.hat.to_string(),
-            lx: s.lx,
-            ly: s.ly,
-            rx: s.rx,
-            ry: s.ry,
-            lt: s.lt,
-            rt: s.rt,
-            gyro: s.gyro,
-            accel: s.accel,
-            battery: s.battery,
-            active_layer: active_layer.to_string(),
-            timestamp_ms: s.timestamp_ms,
-            radial_menu,
-        });
+        // Reuse the previous LiveState allocation when present: only the
+        // button list is rebuilt when the pressed set actually changes.
+        let mut live = shared.live_state.take().unwrap_or_default();
+        let pressed: Vec<&str> = input_engine::engine::ALL_BUTTONS
+            .iter()
+            .filter(|(_, flag)| s.buttons.contains(*flag))
+            .map(|(name, _)| *name)
+            .collect();
+        if live.buttons.iter().map(String::as_str).collect::<Vec<_>>() != pressed {
+            live.buttons = pressed.into_iter().map(str::to_string).collect();
+        }
+        live.hat = s.hat.to_string();
+        live.lx = s.lx;
+        live.ly = s.ly;
+        live.rx = s.rx;
+        live.ry = s.ry;
+        live.lt = s.lt;
+        live.rt = s.rt;
+        live.gyro = s.gyro;
+        live.accel = s.accel;
+        live.battery = s.battery;
+        if live.active_layer != active_layer {
+            live.active_layer = active_layer.to_string();
+        }
+        live.timestamp_ms = s.timestamp_ms;
+        live.radial_menu = radial_menu;
+        shared.live_state = Some(live);
         muted
     } else {
         muted
