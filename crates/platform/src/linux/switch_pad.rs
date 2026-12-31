@@ -1,9 +1,9 @@
 //! Virtual Switch Pro controller via /dev/uhid.
 
 use crate::{PlatformError, RumbleCommand, VirtualPad};
+use evdev::{AbsoluteAxisCode, KeyCode};
 use flydigi_proto::switch;
 use flydigi_proto::DeviceState;
-use evdev::{AbsoluteAxisCode, KeyCode};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};

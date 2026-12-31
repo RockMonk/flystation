@@ -111,6 +111,21 @@ fn rumble_library_seeds_bundled_defaults_once() {
 }
 
 #[test]
+fn rumble_library_strict_load_rejects_corrupt_file() {
+    let base = tmp_base("rumble-corrupt");
+    let path = base.join("rumble-patterns.toml");
+    std::fs::write(&path, "this is not = [valid toml").unwrap();
+    assert!(load_rumble_library_at_result(&path).is_err());
+    // Lenient read-only load falls back but leaves the file untouched.
+    let _ = load_rumble_library_at(&path);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "this is not = [valid toml"
+    );
+    std::fs::remove_dir_all(base).ok();
+}
+
+#[test]
 fn slot_mapping_explicit_over_position() {
     let base = tmp_base("slots");
     let dir = base.join("profiles");
@@ -191,6 +206,59 @@ fn write_file_atomic_replaces_and_leaves_no_tmp() {
         .collect();
     assert_eq!(leftovers.len(), 1, "tmp-файлов остаться не должно");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn save_profile_sanitized_name_collision_keeps_both_profiles() {
+    let base = tmp_base("save-collision");
+    let dir = base.join("profiles");
+    let mut first = input_engine::profile::Profile::default_for_connected_kind("xinput");
+    first.name = "foo!".to_string();
+    let first_toml = first.to_toml().unwrap();
+    let first_stem = save_profile_toml_in(&dir, &first.name, &first_toml).unwrap();
+    assert_eq!(first_stem, "foo-");
+
+    let mut second = input_engine::profile::Profile::default_for_connected_kind("xinput");
+    second.name = "foo?".to_string();
+    let second_toml = second.to_toml().unwrap();
+    let second_stem = save_profile_toml_in(&dir, &second.name, &second_toml).unwrap();
+    assert_eq!(second_stem, "foo--2");
+
+    let first_back = input_engine::profile::Profile::from_toml(
+        &std::fs::read_to_string(dir.join("foo-.toml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first_back.name, "foo!");
+    let second_back = input_engine::profile::Profile::from_toml(
+        &std::fs::read_to_string(dir.join("foo--2.toml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(second_back.name, "foo?");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn save_profile_same_name_overwrites_same_file() {
+    let base = tmp_base("save-same-name");
+    let dir = base.join("profiles");
+    let mut profile = input_engine::profile::Profile::default_for_connected_kind("xinput");
+    profile.name = "same".to_string();
+    let toml = profile.to_toml().unwrap();
+    assert_eq!(
+        save_profile_toml_in(&dir, &profile.name, &toml).unwrap(),
+        "same"
+    );
+    assert_eq!(
+        save_profile_toml_in(&dir, &profile.name, &toml).unwrap(),
+        "same"
+    );
+    let files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(files.len(), 1);
+    std::fs::remove_dir_all(&base).ok();
 }
 
 #[test]

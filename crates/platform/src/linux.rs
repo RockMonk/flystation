@@ -26,9 +26,9 @@ mod sony;
 mod switch_pad;
 mod xinput_pad;
 
+pub use crate::LatencyMetrics;
 pub use hid_raw::HidRaw;
 pub use hotplug::UdevHotplug;
-pub use crate::LatencyMetrics;
 #[cfg(test)]
 pub(crate) use hotplug::{classify_hotplug, dedup_hotplug, parse_hid_id, parse_syspath_ids};
 #[cfg(test)]

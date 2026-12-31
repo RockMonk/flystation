@@ -196,25 +196,72 @@ pub(crate) fn save_profile_toml_in(
             }
         }
     }
-    let path = target.unwrap_or_else(|| {
-        let stem: String = name
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect();
-        dir.join(format!("{stem}.toml"))
-    });
-    write_file_atomic(&path, toml)?;
+    let (path, reserved) = match target {
+        Some(path) => (path, false),
+        None => (
+            reserve_unique_profile_path(dir, &sanitize_profile_stem(name))?,
+            true,
+        ),
+    };
+    let write_result = write_file_atomic(&path, toml);
+    if write_result.is_err() && reserved {
+        // The placeholder was created by reserve_unique_profile_path and the
+        // atomic write did not replace it. Remove only an untouched empty
+        // placeholder; a non-empty file means the rename already happened.
+        if std::fs::metadata(&path)
+            .map(|m| m.len() == 0)
+            .unwrap_or(false)
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    write_result?;
     Ok(path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or(name)
         .to_string())
+}
+
+fn sanitize_profile_stem(name: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if stem.is_empty() {
+        "-".to_string()
+    } else {
+        stem
+    }
+}
+
+fn reserve_unique_profile_path(dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
+    let mut suffix: u32 = 1;
+    loop {
+        let candidate_stem = if suffix == 1 {
+            stem.to_string()
+        } else {
+            format!("{stem}-{suffix}")
+        };
+        let candidate = dir.join(format!("{candidate_stem}.toml"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                suffix += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Global rumble pattern library (rumble patterns feature, stage 2).
@@ -250,12 +297,40 @@ pub(crate) fn load_rumble_library() -> input_engine::rumble::RumblePatternLibrar
 pub(crate) fn load_rumble_library_at(
     path: &std::path::Path,
 ) -> input_engine::rumble::RumblePatternLibrary {
-    let mut lib: input_engine::rumble::RumblePatternLibrary = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| toml::from_str(&text).ok())
-        .unwrap_or_default();
+    match load_rumble_library_at_result(path) {
+        Ok(lib) => lib,
+        Err(e) => {
+            tracing::warn!(path = %path.display(), error = %e, "rumble library unreadable; using bundled defaults (file left untouched)");
+            input_engine::rumble::RumblePatternLibrary::default()
+        }
+    }
+}
+
+/// Strict load for mutation paths: a missing file is an empty library,
+/// but a present-but-unparseable file is an error — callers must not
+/// overwrite it with defaults and silently lose user patterns.
+pub(crate) fn load_rumble_library_at_result(
+    path: &std::path::Path,
+) -> Result<input_engine::rumble::RumblePatternLibrary, String> {
+    let mut lib: input_engine::rumble::RumblePatternLibrary = match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).map_err(|e| {
+            format!(
+                "не удалось разобрать библиотеку паттернов {}: {e}",
+                path.display()
+            )
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            input_engine::rumble::RumblePatternLibrary::default()
+        }
+        Err(e) => {
+            return Err(format!(
+                "не удалось прочитать библиотеку паттернов {}: {e}",
+                path.display()
+            ))
+        }
+    };
     lib.merge_bundled_defaults();
-    lib
+    Ok(lib)
 }
 
 pub(crate) fn save_rumble_library(
