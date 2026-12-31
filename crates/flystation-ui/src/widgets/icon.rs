@@ -4,9 +4,11 @@
 //! 24×24, the widget scales it to its size; the color comes from
 //! the theme (tone) or is set explicitly (dot).
 
+use std::cell::RefCell;
+
 use crate::theme;
 use iced::mouse;
-use iced::widget::canvas::{self, Frame, Geometry, LineCap, Path, Stroke};
+use iced::widget::canvas::{self, Cache, Frame, Geometry, LineCap, Path, Stroke};
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +89,17 @@ struct IconCanvas {
     tone: Tone,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct IconCacheKey {
+    icon: Icon,
+    tone: Tone,
+    width: f32,
+    height: f32,
+    background: Color,
+    text: Color,
+    primary: Color,
+}
+
 pub fn icon<'a, M: Clone + 'a>(kind: Icon, size: f32, tone: Tone) -> Element<'a, M> {
     canvas::Canvas::new(IconCanvas { icon: kind, tone })
         .width(Length::Fixed(size))
@@ -164,19 +177,51 @@ fn stroke(color: Color, width: f32) -> Stroke<'static> {
 }
 
 impl<Message> canvas::Program<Message> for IconCanvas {
-    type State = ();
+    type State = RefCell<Option<(IconCacheKey, Cache<Renderer>)>>;
 
     fn draw(
         &self,
-        _state: &(),
+        state: &Self::State,
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
+        let key = IconCacheKey {
+            icon: self.icon,
+            tone: self.tone,
+            width: bounds.width,
+            height: bounds.height,
+            background: theme.palette().background,
+            text: theme.palette().text,
+            primary: theme.palette().primary,
+        };
+        let mut state = state.borrow_mut();
+        if let Some((cached_key, cache)) = &*state {
+            if *cached_key == key {
+                return vec![cache.draw(renderer, bounds.size(), |_| {})];
+            }
+        }
+        let entry = state.get_or_insert_with(|| (key, Cache::new()));
+        let cache = &mut entry.1;
+        cache.clear();
+        let geometry = cache.draw(renderer, bounds.size(), |frame| {
+            self.draw_into(frame, renderer, theme, bounds);
+        });
+        vec![geometry]
+    }
+}
+
+impl IconCanvas {
+    fn draw_into(&self, frame: &mut Frame, _renderer: &Renderer, theme: &Theme, bounds: Rectangle) {
         let color = tone_color(self.tone, &theme.palette());
-        let mut frame = scaled_frame(renderer, bounds);
         let s = stroke(color, 1.5);
+        let scale = bounds.width.min(bounds.height) / 24.0;
+        frame.translate(Vector::new(
+            (bounds.width - 24.0 * scale) / 2.0,
+            (bounds.height - 24.0 * scale) / 2.0,
+        ));
+        frame.scale(scale);
         match self.icon {
             Icon::Undo => {
                 let tail = Path::new(|b| {
@@ -543,7 +588,6 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 );
             }
         }
-        vec![frame.into_geometry()]
     }
 }
 
