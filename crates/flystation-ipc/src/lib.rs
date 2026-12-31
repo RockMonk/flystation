@@ -69,6 +69,37 @@ fn fallback_runtime_dir(temp: PathBuf, uid: u32) -> PathBuf {
     temp.join(format!("flystation-{uid}"))
 }
 
+/// Atomic text-file write shared by daemon and UI: temp file in the same
+/// directory → fsync → rename → fsync of the directory. A crash mid-write
+/// leaves the previous contents, not a truncated file.
+pub fn write_file_atomic(path: &Path, contents: &str) -> io::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file.toml".to_string());
+    let tmp = dir.join(format!(".{file_name}.tmp-{}", std::process::id()));
+    let result = (|| -> io::Result<()> {
+        let mut f = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&tmp)?;
+        f.write_all(contents.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)?;
+        if let Ok(d) = File::open(dir) {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
 pub fn socket_path() -> PathBuf {
     runtime_dir().join(SOCKET_FILE_NAME)
 }
@@ -372,7 +403,7 @@ pub struct RadialLive {
     pub selected: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LiveState {
     pub buttons: Vec<String>,
     pub hat: String,
@@ -1526,5 +1557,28 @@ mod tests {
             let _ = fs::remove_file(&path);
             assert!(request_at(&path, &Request::Ping, Duration::from_secs(2)).is_err());
         }
+    }
+
+    #[test]
+    fn write_file_atomic_overwrites_and_leaves_no_tmp() {
+        let dir = std::env::temp_dir().join(format!(
+            "flystation-ipc-atomic-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("settings.toml");
+        write_file_atomic(&path, "a = 1\n").unwrap();
+        write_file_atomic(&path, "a = 2\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a = 2\n");
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["settings.toml".to_string()]);
+        fs::remove_dir_all(&dir).ok();
     }
 }

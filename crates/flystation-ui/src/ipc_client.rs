@@ -6,6 +6,7 @@
 use flystation_ipc::{
     DaemonStatus, DeviceInfo, InputEvent, LiveState, MotionSettings, Request, Response,
 };
+use std::path::Path;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Default)]
@@ -49,9 +50,14 @@ pub async fn load_snapshot() -> DaemonSnapshot {
             return snap;
         }
     }
-    // Do not swallow CurrentProfile/DeviceInfo errors (audit stage 4):
-    // otherwise the UI lies "profile not applied" while the daemon is alive.
-    match req(Request::CurrentProfile, timeout).await {
+    // Independent requests run concurrently (tokio::join!) instead of
+    // four sequential round-trips; Status above gates daemon availability.
+    let (profile_resp, device_resp, live_resp) = tokio::join!(
+        req(Request::CurrentProfile, timeout),
+        req(Request::DeviceInfo, timeout),
+        req(Request::GetLiveState, timeout),
+    );
+    match profile_resp {
         Ok(resp) if resp.ok => {
             snap.profile_name = resp.profile_name;
             snap.profile_stem = resp.profile_stem;
@@ -67,7 +73,7 @@ pub async fn load_snapshot() -> DaemonSnapshot {
         }
         Err(e) => snap.profile_error = Some(e),
     }
-    match req(Request::DeviceInfo, timeout).await {
+    match device_resp {
         Ok(resp) if resp.ok => snap.device_info = resp.device_info,
         Ok(resp) => {
             snap.device_info_error = Some(resp.error.unwrap_or_else(|| {
@@ -80,7 +86,7 @@ pub async fn load_snapshot() -> DaemonSnapshot {
         }
         Err(e) => snap.device_info_error = Some(e),
     }
-    match req(Request::GetLiveState, timeout).await {
+    match live_resp {
         Ok(resp) if resp.ok => snap.live_state = resp.live_state,
         Ok(resp) => snap.live_error = resp.error,
         Err(e) => snap.live_error = Some(e),
@@ -326,7 +332,7 @@ pub async fn load_named_profile(name: String) -> Result<(String, String), String
 
 pub async fn export_profile_file(path: String, toml: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        std::fs::write(&path, toml).map_err(|e| {
+        flystation_ipc::write_file_atomic(Path::new(&path), &toml).map_err(|e| {
             crate::tr_format!(
                 "не удалось записать файл экспорта: {e}",
                 "could not write the export file: {e}"
@@ -783,10 +789,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), VALID_PROFILE);
         std::fs::remove_file(&path).ok();
 
-        let bad = path.join("nested").join("file.toml");
-        let err = export_profile_file(bad.display().to_string(), VALID_PROFILE.into())
+        // Nested directories are created on demand.
+        let nested = path.with_extension("nested").join("file.toml");
+        export_profile_file(nested.display().to_string(), VALID_PROFILE.into())
             .await
-            .expect_err("несуществующий каталог — ошибка");
+            .expect("экспорт создаёт вложенные каталоги");
+        assert_eq!(std::fs::read_to_string(&nested).unwrap(), VALID_PROFILE);
+        std::fs::remove_dir_all(path.with_extension("nested")).ok();
+
+        // A target that is a directory cannot be written.
+        let dir_target = path.parent().unwrap().to_path_buf();
+        let err = export_profile_file(dir_target.display().to_string(), VALID_PROFILE.into())
+            .await
+            .expect_err("каталог вместо файла — ошибка");
         assert!(err.contains("не удалось записать"), "{err}");
     }
 

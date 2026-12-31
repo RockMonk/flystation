@@ -529,7 +529,7 @@ fn write_app_settings(settings: &AppSettings) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&path, settings.to_toml()).map_err(|e| e.to_string())
+    flystation_ipc::write_file_atomic(&path, &settings.to_toml()).map_err(|e| e.to_string())
 }
 
 pub(crate) fn save_app_settings_task(settings: AppSettings) -> Task<Message> {
@@ -594,13 +594,30 @@ pub(crate) fn load_log_task() -> Task<Message> {
                         dir.display()
                     ));
                 };
-                let text = std::fs::read_to_string(&path).map_err(|e| {
+                // Bounded tail: seek to the last 64 KiB instead of reading
+                // the whole (potentially multi-MB) log file.
+                use std::io::{Read as _, Seek as _, SeekFrom};
+                let mut file = std::fs::File::open(&path).map_err(|e| {
                     crate::tr_format!(
                         "не удалось прочитать {}: {e}",
                         "could not read {}: {e}",
                         path.display()
                     )
                 })?;
+                let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+                let skip = len.saturating_sub(64 * 1024);
+                if skip > 0 {
+                    file.seek(SeekFrom::Start(skip))
+                        .map_err(|e| e.to_string())?;
+                }
+                let mut text = String::new();
+                file.read_to_string(&mut text).map_err(|e| e.to_string())?;
+                // Drop a partial first line left by the seek.
+                if skip > 0 {
+                    if let Some(idx) = text.find('\n') {
+                        text.drain(..=idx);
+                    }
+                }
                 let lines: Vec<&str> = text.lines().collect();
                 let start = lines.len().saturating_sub(40);
                 Ok(crate::tr_format!(
