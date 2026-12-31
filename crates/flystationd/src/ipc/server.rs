@@ -296,6 +296,25 @@ impl IpcServer {
     pub(crate) fn dispatch(&self, req: Request) -> Response {
         match req {
             Request::Ping => Response::ok(),
+            Request::Snapshot => {
+                let (device_info, live_state, profile_name, profile_stem) = match self.lock_state()
+                {
+                    Ok(s) => (
+                        s.device_info.clone(),
+                        s.live_state.clone(),
+                        s.active_profile_name.clone(),
+                        s.active_profile_stem.clone(),
+                    ),
+                    Err(msg) => return Response::error(msg),
+                };
+                Response::snapshot(
+                    self.status(),
+                    device_info,
+                    live_state,
+                    profile_name,
+                    profile_stem,
+                )
+            }
             Request::Shutdown => {
                 // Graceful stop (audit 2026-12-18, P2-7): the session loop
                 // notices the flag and exits, Drop releases HidHide/pads.
@@ -341,7 +360,7 @@ impl IpcServer {
                 };
                 match info {
                     Some(info) => Response::device_info(info),
-                    None => Response::error(
+                    None => Response::device_error(
                         "device info недоступна: устройство не подключено или ещё не ответило",
                     ),
                 }
@@ -379,9 +398,9 @@ impl IpcServer {
                 };
                 match name {
                     Some(name) => Response::profile_name_with_stem(name, stem),
-                    None => {
-                        Response::error("профиль не применён: активен passthrough по умолчанию")
-                    }
+                    None => Response::not_found_error(
+                        "профиль не применён: активен passthrough по умолчанию",
+                    ),
                 }
             }
             Request::ApplyProfile { toml, stem } => {
@@ -390,11 +409,11 @@ impl IpcServer {
                 // as "pattern not found" before resolution).
                 let mut profile = match input_engine::profile::Profile::parse_toml(&toml) {
                     Ok(p) => p,
-                    Err(e) => return Response::error(format!("неверный профиль: {e}")),
+                    Err(e) => return Response::validation_error(format!("неверный профиль: {e}")),
                 };
                 resolve_profile_rumble(&mut profile);
                 if let Err(e) = profile.validate() {
-                    return Response::error(format!("профиль не прошёл валидацию: {e}"));
+                    return Response::validation_error(format!("профиль не прошёл валидацию: {e}"));
                 }
                 if let Ok(s) = self.lock_state() {
                     let kind = s.device_kind.clone();
@@ -432,11 +451,11 @@ impl IpcServer {
             Request::SaveProfile { toml } => {
                 let mut profile = match input_engine::profile::Profile::parse_toml(&toml) {
                     Ok(p) => p,
-                    Err(e) => return Response::error(format!("неверный профиль: {e}")),
+                    Err(e) => return Response::validation_error(format!("неверный профиль: {e}")),
                 };
                 resolve_profile_rumble(&mut profile);
                 if let Err(e) = profile.validate() {
-                    return Response::error(format!("профиль не прошёл валидацию: {e}"));
+                    return Response::validation_error(format!("профиль не прошёл валидацию: {e}"));
                 }
                 // Persist the resolved form (library rumble references
                 // inlined), not the raw request TOML: a reloaded profile
@@ -474,7 +493,7 @@ impl IpcServer {
             }
             Request::SaveRumblePattern { pattern } => {
                 if let Err(e) = pattern.validate() {
-                    return Response::error(format!("неверный паттерн вибрации: {e}"));
+                    return Response::validation_error(format!("неверный паттерн вибрации: {e}"));
                 }
                 let mut lib = match load_rumble_library_at_result(&rumble_library_path()) {
                     Ok(lib) => lib,
@@ -495,7 +514,7 @@ impl IpcServer {
                     Err(e) => return Response::error(e),
                 };
                 if !lib.remove(&name) {
-                    return Response::error(format!("паттерн не найден: {name}"));
+                    return Response::not_found_error(format!("паттерн не найден: {name}"));
                 }
                 match save_rumble_library(&lib) {
                     Ok(()) => Response::ok(),
@@ -964,7 +983,7 @@ impl IpcServer {
                 profile.stick_to_mouse = settings.stick_to_mouse;
                 profile.mouse_to_stick = settings.mouse_to_stick;
                 if let Err(e) = profile.validate() {
-                    return Response::error(format!("профиль не прошёл валидацию: {e}"));
+                    return Response::validation_error(format!("профиль не прошёл валидацию: {e}"));
                 }
                 let toml = match profile.to_toml() {
                     Ok(t) => t,

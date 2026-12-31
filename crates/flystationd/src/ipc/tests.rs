@@ -209,6 +209,36 @@ fn write_file_atomic_replaces_and_leaves_no_tmp() {
 }
 
 #[test]
+fn fault_injection_write_atomic_into_file_parent_errors_without_panic() {
+    let dir = tmp_base("fault-parent-file");
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, "not a directory").unwrap();
+    let path = blocker.join("p.toml");
+    assert!(write_file_atomic(&path, "x").is_err());
+    assert_eq!(
+        std::fs::read_to_string(&blocker).unwrap(),
+        "not a directory"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn fault_injection_rumble_library_directory_path_is_error_not_defaults() {
+    let dir = tmp_base("fault-lib-dir");
+    assert!(load_rumble_library_at_result(&dir).is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn fault_injection_save_profile_into_file_parent_errors() {
+    let dir = tmp_base("fault-save-parent");
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, "not a directory").unwrap();
+    assert!(save_profile_toml_in(&blocker, "p", "name = \"p\"\n").is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn save_profile_sanitized_name_collision_keeps_both_profiles() {
     let base = tmp_base("save-collision");
     let dir = base.join("profiles");

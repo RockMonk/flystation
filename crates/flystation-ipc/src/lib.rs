@@ -143,6 +143,10 @@ pub fn polling_rate_valid(hz: u16) -> bool {
 pub enum Request {
     Ping,
     Status,
+    /// Composite read: status + device_info + live_state + active profile
+    /// in a single round-trip (UI snapshot). Fields that are unavailable
+    /// are returned as None rather than failing the whole request.
+    Snapshot,
     DeviceInfo,
     Rumble {
         left: u8,
@@ -489,10 +493,27 @@ pub struct DeviceSummary {
     pub active: bool,
 }
 
+/// Machine-readable category of a failed request. The human-readable
+/// `error` string stays for display; clients may branch on this code
+/// (e.g. retry on `device_unavailable`, surface `validation` inline).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IpcErrorCode {
+    Validation,
+    NotFound,
+    DeviceUnavailable,
+    Gate,
+    Timeout,
+    Io,
+    Internal,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Response {
     pub ok: bool,
     pub error: Option<String>,
+    #[serde(default)]
+    pub error_code: Option<IpcErrorCode>,
     pub status: Option<DaemonStatus>,
     pub device_info: Option<DeviceInfo>,
     #[serde(default)]
@@ -661,6 +682,7 @@ impl Response {
         Self {
             ok: true,
             error: None,
+            error_code: None,
             status: None,
             device_info: None,
             profiles: None,
@@ -691,9 +713,45 @@ impl Response {
     }
 
     pub fn error(message: impl Into<String>) -> Self {
+        Self::error_with(IpcErrorCode::Internal, message)
+    }
+
+    pub fn error_with(code: IpcErrorCode, message: impl Into<String>) -> Self {
         Self {
             ok: false,
             error: Some(message.into()),
+            error_code: Some(code),
+            ..Self::ok()
+        }
+    }
+
+    pub fn validation_error(message: impl Into<String>) -> Self {
+        Self::error_with(IpcErrorCode::Validation, message)
+    }
+
+    pub fn not_found_error(message: impl Into<String>) -> Self {
+        Self::error_with(IpcErrorCode::NotFound, message)
+    }
+
+    pub fn device_error(message: impl Into<String>) -> Self {
+        Self::error_with(IpcErrorCode::DeviceUnavailable, message)
+    }
+
+    /// Snapshot response: status plus whichever of device_info,
+    /// live_state and the active profile are currently known.
+    pub fn snapshot(
+        status: DaemonStatus,
+        device_info: Option<DeviceInfo>,
+        live_state: Option<LiveState>,
+        profile_name: Option<String>,
+        profile_stem: Option<String>,
+    ) -> Self {
+        Self {
+            status: Some(status),
+            device_info,
+            live_state,
+            profile_name,
+            profile_stem,
             ..Self::ok()
         }
     }
@@ -1557,6 +1615,22 @@ mod tests {
             let _ = fs::remove_file(&path);
             assert!(request_at(&path, &Request::Ping, Duration::from_secs(2)).is_err());
         }
+    }
+
+    #[test]
+    fn snapshot_request_and_error_code_roundtrip() {
+        let line = encode_request(&Request::Snapshot).unwrap();
+        assert_eq!(decode_request(&line).unwrap(), Request::Snapshot);
+
+        let resp = Response::error_with(IpcErrorCode::Validation, "bad toml");
+        assert_eq!(resp.error_code, Some(IpcErrorCode::Validation));
+        let line = encode_response(&resp).unwrap();
+        assert_eq!(decode_response(&line).unwrap(), resp);
+
+        // Legacy JSON without error_code still decodes.
+        let legacy: Response = serde_json::from_str(r#"{"ok":false,"error":"boom"}"#).unwrap();
+        assert_eq!(legacy.error_code, None);
+        assert_eq!(legacy.error.as_deref(), Some("boom"));
     }
 
     #[test]
