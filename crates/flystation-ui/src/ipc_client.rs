@@ -36,6 +36,20 @@ async fn req(request: Request, timeout: Duration) -> Result<Response, String> {
 
 pub async fn load_snapshot() -> DaemonSnapshot {
     let timeout = Duration::from_millis(500);
+    // Fast path: one composite Snapshot round-trip. Fall back to the
+    // individual requests below if the daemon is older / Snapshot fails.
+    if let Ok(resp) = req(Request::Snapshot, timeout).await {
+        if resp.ok && resp.status.is_some() {
+            return DaemonSnapshot {
+                status: resp.status,
+                profile_name: resp.profile_name,
+                profile_stem: resp.profile_stem,
+                device_info: resp.device_info,
+                live_state: resp.live_state,
+                ..DaemonSnapshot::default()
+            };
+        }
+    }
     let mut snap = DaemonSnapshot::default();
     match req(Request::Status, timeout).await {
         Ok(resp) if resp.ok => snap.status = resp.status,

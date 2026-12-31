@@ -252,7 +252,7 @@ pub(crate) fn topbar(state: &FlyStation) -> Element<'_, Message> {
             }
         )
     } else {
-        i18n::t(lang, "changes_saved").to_string()
+        i18n::t_key(lang, i18n::ShellKey::ChangesSaved).to_string()
     };
     let mut undo_btn = button(icon::icon(Icon::Undo, 14.0, Tone::Text))
         .style(theme::ghost_style)
@@ -315,7 +315,7 @@ pub(crate) fn topbar(state: &FlyStation) -> Element<'_, Message> {
                                 Tone::Muted
                             }
                         ),
-                        text(i18n::t(lang, "pause_output")).size(12),
+                        text(i18n::t_key(lang, i18n::ShellKey::PauseOutput)).size(12),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),

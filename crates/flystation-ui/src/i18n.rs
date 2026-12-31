@@ -167,6 +167,88 @@ fn key_static_fallback(key: &str) -> &'static str {
     ""
 }
 
+/// Typed shell-chrome keys. Prefer this over raw `&str` keys so a typo
+/// is a compile error instead of a blank label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // variants are adopted incrementally; tests cover all
+pub enum ShellKey {
+    AppName,
+    NavDevice,
+    NavButtons,
+    NavSticks,
+    NavTriggers,
+    NavGyro,
+    NavMacros,
+    NavRadial,
+    NavRumble,
+    NavRumblePatterns,
+    NavLight,
+    NavProfiles,
+    NavSettings,
+    NavTester,
+    Apply,
+    Applied,
+    NotApplied,
+    Save,
+    Discard,
+    Undo,
+    Redo,
+    PauseOutput,
+    CommandPalette,
+    PaletteHint,
+    NoDevice,
+    OfflineEditing,
+    ChangesSaved,
+    DeviceConnected,
+    DeviceDisconnected,
+    ActiveLayer,
+    RemapActive,
+}
+
+impl ShellKey {
+    pub fn as_key(self) -> &'static str {
+        match self {
+            ShellKey::AppName => "app_name",
+            ShellKey::NavDevice => "nav_device",
+            ShellKey::NavButtons => "nav_buttons",
+            ShellKey::NavSticks => "nav_sticks",
+            ShellKey::NavTriggers => "nav_triggers",
+            ShellKey::NavGyro => "nav_gyro",
+            ShellKey::NavMacros => "nav_macros",
+            ShellKey::NavRadial => "nav_radial",
+            ShellKey::NavRumble => "nav_rumble",
+            ShellKey::NavRumblePatterns => "nav_rumble_patterns",
+            ShellKey::NavLight => "nav_light",
+            ShellKey::NavProfiles => "nav_profiles",
+            ShellKey::NavSettings => "nav_settings",
+            ShellKey::NavTester => "nav_tester",
+            ShellKey::Apply => "apply",
+            ShellKey::Applied => "applied",
+            ShellKey::NotApplied => "not_applied",
+            ShellKey::Save => "save",
+            ShellKey::Discard => "discard",
+            ShellKey::Undo => "undo",
+            ShellKey::Redo => "redo",
+            ShellKey::PauseOutput => "pause_output",
+            ShellKey::CommandPalette => "command_palette",
+            ShellKey::PaletteHint => "palette_hint",
+            ShellKey::NoDevice => "no_device",
+            ShellKey::OfflineEditing => "offline_editing",
+            ShellKey::ChangesSaved => "changes_saved",
+            ShellKey::DeviceConnected => "device_connected",
+            ShellKey::DeviceDisconnected => "device_disconnected",
+            ShellKey::ActiveLayer => "active_layer",
+            ShellKey::RemapActive => "remap_active",
+        }
+    }
+}
+
+/// Translate a typed shell key; always resolves (every variant is in
+/// the dictionary, covered by a completeness test).
+pub fn t_key(lang: Lang, key: ShellKey) -> &'static str {
+    t(lang, key.as_key())
+}
+
 /// Label with the change count for the apply bar, e.g. "Apply (3 changes)".
 pub fn apply_changes_label(lang: Lang, n: usize) -> String {
     match lang {
@@ -212,6 +294,47 @@ mod tests {
         ] {
             assert_ne!(t(Lang::Ru, key), "", "missing RU for {key}");
             assert_ne!(t(Lang::En, key), "", "missing EN for {key}");
+        }
+    }
+
+    #[test]
+    fn every_shell_key_resolves_in_both_languages() {
+        use ShellKey::*;
+        for key in [
+            AppName,
+            NavDevice,
+            NavButtons,
+            NavSticks,
+            NavTriggers,
+            NavGyro,
+            NavMacros,
+            NavRadial,
+            NavRumble,
+            NavRumblePatterns,
+            NavLight,
+            NavProfiles,
+            NavSettings,
+            NavTester,
+            Apply,
+            Applied,
+            NotApplied,
+            Save,
+            Discard,
+            Undo,
+            Redo,
+            PauseOutput,
+            CommandPalette,
+            PaletteHint,
+            NoDevice,
+            OfflineEditing,
+            ChangesSaved,
+            DeviceConnected,
+            DeviceDisconnected,
+            ActiveLayer,
+            RemapActive,
+        ] {
+            assert_ne!(t_key(Lang::Ru, key), "", "missing RU for {:?}", key);
+            assert_ne!(t_key(Lang::En, key), "", "missing EN for {:?}", key);
         }
     }
 
