@@ -76,8 +76,7 @@ impl ConfigIo for platform::linux::HidRaw {
 /// short writes to the HID output report length itself.
 impl ConfigIo for hidapi::HidDevice {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        hidapi::HidDevice::write(self, data)
-            .map_err(|e| std::io::Error::other(e.to_string()))
+        hidapi::HidDevice::write(self, data).map_err(|e| std::io::Error::other(e.to_string()))
     }
 }
 

@@ -9,8 +9,8 @@ Written in **Rust**, GUI on **iced**, running on **Linux and Windows**.
 
 **[Русская версия / Russian version](./README.ru.md)**
 
-> ## ⚠️ Early alpha — v0.3.5-alpha
-> This is an **early alpha** release. The core is covered by **622 automated tests**
+> ## ⚠️ Early alpha — v0.4.0-alpha
+> This is an **early alpha** release. The core is covered by **638 automated tests**
 > (unit, property-based, fuzzing, mock-IPC integration) and runs on real hardware,
 > but only some device paths have been hardware-verified (see the honest status
 > table below). Expect rough edges. Device-config writes always follow a
@@ -113,12 +113,12 @@ talk to the daemon over a Unix-socket JSON IPC.
 
 ## Download & run (AppImage, early alpha)
 
-Grab `FlyStation-0.3.5-alpha-x86_64.AppImage` from
+Grab `FlyStation-0.4.0-alpha-x86_64.AppImage` from
 [Releases](https://github.com/RockMonk/flystation/releases):
 
 ```bash
-chmod +x FlyStation-0.3.5-alpha-x86_64.AppImage
-./FlyStation-0.3.5-alpha-x86_64.AppImage
+chmod +x FlyStation-0.4.0-alpha-x86_64.AppImage
+./FlyStation-0.4.0-alpha-x86_64.AppImage
 ```
 
 The AppImage bundles the GUI, the daemon and the CLI; the GUI auto-starts the
@@ -183,7 +183,7 @@ Rust toolchain is pinned in `rust-toolchain.toml` (1.98.1).
 
 ```bash
 cargo build --workspace
-cargo test --workspace            # 622 tests
+cargo test --workspace            # 638 tests
 cargo clippy --workspace --all-targets -- -D warnings
 
 cargo run -p flystationd          # daemon

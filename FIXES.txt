@@ -3740,3 +3740,22 @@ CI: run 52537061465 (main) и run 52537072165 (тег v0.3.5-alpha), head
     переподключился и сохранил значение 1 минута; затем таймер возвращён
     на 5 минут с read-back, демон снова показывает 1000 Гц.
   - Не проверена только живая Sony-сессия: нужен физический Sony-контроллер.
+
+2027-01-01 — Подготовка релиза v0.4.0-alpha: clippy-правки и zbus 5.19.3
+Файлы:
+  - crates/flydigi-proto/src/sony.rs
+  - crates/flystationd/src/device_op.rs
+  - Cargo.lock
+Изменение:
+  - Тест sony.rs: убран no-op `0x00 |` из маски кнопок (clippy identity_op,
+    -D warnings).
+  - device_op.rs: ошибка ConfigIo для hidapi::HidDevice — io::Error::other
+    вместо io::Error::new(ErrorKind::Other, ..) (clippy io_other_error).
+  - zbus 5.19.2 → 5.19.3: закрыт RUSTSEC-2026-0752 (deadlock D-Bus-сервиса
+    при ожидании interface при лоченом дереве объектов); цепочка
+    tray-icon → ksni → zbus. `cargo deny check` снова чист.
+Проверка:
+  - cargo clippy --workspace --all-targets -- -D warnings — чисто для
+    linux-gnu и x86_64-pc-windows-msvc.
+  - cargo test --workspace — 638 passed, 0 failed.
+  - cargo deny check — advisories/bans/licenses/sources ok.

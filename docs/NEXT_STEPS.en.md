@@ -1,8 +1,10 @@
 # FlyStation — current state and implementation plan
 
-> Status after v0.3.5-alpha (2026-12-29): high-contrast light theme, full
-> RU/EN localization, status-bar notifications, single-instance GUI, and
-> numpad keys.
+> Status after v0.4.0-alpha (2027-01-01): Flydigi V1 config/LED writes and
+> the sleep timer enabled on Windows (hardware-verified), Sony sessions via
+> hidapi (experimental), the daemon's own virtual XInput pad hidden from the
+> device list; UI performance work (geometry caches, adaptive polling, smooth
+> resize) and the 2026-12-30/31 audit fixes; all Linux hardware checks closed.
 > Change journal: [FIXES.txt](../FIXES.txt).
 > Russian version: [NEXT_STEPS.md](./NEXT_STEPS.md).
 
@@ -26,8 +28,13 @@
   zip + Setup.exe), marked Latest: high-contrast light theme, full RU/EN
   localization, status-bar notifications, resizable sidebar, single-instance
   GUI, and numpad keys.
+- **Release v0.4.0-alpha** — one combined release (Linux AppImage + Windows
+  zip + Setup.exe), marked Latest: Windows config/LED/sleep enabled after
+  hardware verification, Sony sessions via hidapi (experimental), UI
+  performance work, the 2026-12-30/31 audit fixes, and all Linux hardware
+  checks closed.
 
-### Functionality (all test-covered, 600+ automated tests)
+### Functionality (all test-covered, 638 automated tests)
 - Profile logic (phase 1): file-stem identity, auto-select/create/switch per
   device, separate Sticks/Triggers tabs, profile retarget to the connected device.
 - Independent **Save / Apply / Discard** in the left block.
