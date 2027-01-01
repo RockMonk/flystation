@@ -16,8 +16,8 @@ pub struct ConnectedPad {
     pub label: String,
     pub vid: u16,
     pub pid: u16,
-    /// Sony Motion Sensors node (Linux), paired by kind. Windows has no Sony
-    /// session, so the field is constructed but never read there.
+    /// Sony Motion Sensors node (Linux), paired by kind. On Windows gyro/accel
+    /// arrive in the same HID input report, so the field is unread there.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub motion_path: Option<String>,
 }
@@ -37,8 +37,14 @@ impl ConnectedPad {
 
 /// Enumerate all connected pads in priority order (V1 > Switch > XInput > Sony).
 /// hidapi covers Flydigi V1 and Switch Pro cross-platform; XInput/Sony come from
-/// the platform's evdev (Linux) or XInput slots (Windows).
-pub fn list_connected_pads() -> Vec<ConnectedPad> {
+/// the platform's evdev (Linux) or XInput slots + hidapi (Windows).
+///
+/// `exclude_xinput_slot` is the XInput slot occupied by the daemon's OWN
+/// virtual ViGEm pad while a session is active: it must never be listed (or
+/// auto-selected) as a physical pad. Windows-only; ignored on Linux.
+pub fn list_connected_pads(exclude_xinput_slot: Option<u32>) -> Vec<ConnectedPad> {
+    #[cfg(not(target_os = "windows"))]
+    let _ = exclude_xinput_slot;
     let mut pads = Vec::new();
     let hid = flydigi_proto::discovery::list().unwrap_or_default();
     for d in flydigi_proto::discovery::vendor_devices(&hid) {
@@ -89,7 +95,7 @@ pub fn list_connected_pads() -> Vec<ConnectedPad> {
     }
     #[cfg(target_os = "windows")]
     {
-        for slot in platform::windows::xinput::list_connected_slots(None) {
+        for slot in platform::windows::xinput::list_connected_slots(exclude_xinput_slot) {
             pads.push(ConnectedPad {
                 // Matches the Windows session's device_path ("xinput:{slot}").
                 id: format!("xinput:{slot}"),
@@ -97,6 +103,21 @@ pub fn list_connected_pads() -> Vec<ConnectedPad> {
                 label: format!("XInput Controller (slot {slot})"),
                 vid: flydigi_proto::xinput::XINPUT_VID,
                 pid: flydigi_proto::xinput::XINPUT_PID,
+                motion_path: None,
+            });
+        }
+        // Sony pads are read directly over HID on Windows (no hid-playstation
+        // kernel driver), so they come from the same hidapi enumeration.
+        for d in flydigi_proto::discovery::sony_devices(&hid) {
+            let Some(kind) = flydigi_proto::sony::sony_kind(d.vid, d.pid) else {
+                continue;
+            };
+            pads.push(ConnectedPad {
+                id: d.path.clone(),
+                kind: kind.connected_kind().into(),
+                label: kind.name().into(),
+                vid: d.vid,
+                pid: d.pid,
                 motion_path: None,
             });
         }

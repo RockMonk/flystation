@@ -1,6 +1,6 @@
 # FlyStation на Windows — статус порта и инструкции
 
-> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17); W3 (вибрация/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) проверены на железе; W6 (инсталлятор) собран и проверен локально; W7a (XInput) и W7b (Switch Pro по Bluetooth) проверены на железе.
+> Этапы W0–W2 реализованы и проверены на Windows 11 (2026-12-17); W3 (вибрация/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) проверены на железе; W6 (инсталлятор) собран и проверен локально; W7a (XInput) и W7b (Switch Pro по Bluetooth) проверены на железе. 2027-01-01: config/LED/sleep для Flydigi V1 включены и проверены на Vader 4 Pro, включая read-back, визуальный цвет LED, сохранение после power-cycle и реальное засыпание/пробуждение; Sony-сессии реализованы через hidapi, но без живого Sony-пада пока не проверены.
 > Английская версия: [WINDOWS.en.md](./WINDOWS.en.md). Общий план: [NEXT_STEPS.md](./NEXT_STEPS.md).
 
 ## Что реализовано (W0–W2)
@@ -217,7 +217,7 @@ build-installer.ps1); версия инсталлятора берётся из 
 - HidHide скрывает `HID\VID_057E&PID_2009` в виртуальных режимах (HidHideManager
   генерализован под семейства Flydigi/Switch; очистка остатков после краша покрывает оба).
 - Hotplug WM_DEVICECHANGE расширен на `057e:2009` — мгновенное отключение.
-- Конфиг/LED-операции отклоняются (как и для остальных сессий Windows).
+- Конфиг/LED-операции Flydigi отклоняются: у Switch Pro нет Flydigi-конфига. Для Flydigi V1 операции включены (см. ограничения ниже).
 
 ## Известные ограничения W1–W4
 
@@ -228,9 +228,14 @@ build-installer.ps1); версия инсталлятора берётся из 
   ⚠️ При force-kill демона (TerminateProcess) Drop не выполняется — пад остаётся скрытым до
   следующего запуска демона, который очищает остатки Flydigi из blacklist. Штатная остановка
   (кнопка UI / `flystation-cli.exe stop`, IPC `Shutdown`) выполняет Drop и возвращает пад сразу.
-- **Запись конфига/LED на Windows отключена** до проверки на железе (гейт в IPC отклоняет любые
-  операции с конфигом, включая чтение блобов). Модель безопасности та же, что для непроверенных
-  моделей на Linux.
+- **Config/LED/sleep для Flydigi V1 на Windows включены** с той же safety-моделью, что на Linux
+  (бэкап, журнал намерения, read-back, откат при несовпадении). Проверено на Vader 4 Pro
+  2027-01-01: чтение LED-блоба 500 Б и основного конфига 840 Б, запись LED steady `#00FF00`
+  с яркостью 80 и read-back, чтение таймера сна и запись 5 → 6 → 5 минут с read-back.
+  Владелец визуально подтвердил ровную зелёную подсветку и сохранение цвета после
+  выключения/включения пада. Реальный сон тоже проверен: при таймере 1 минута пад
+  отключился после бездействия, после пробуждения переподключился, значение 1 минута
+  сохранилось, затем таймер возвращён на 5 минут.
 - **Физическая мышь не читается** (Raw Input не портирован): mouse→stick пропущен.
 - **SendInput и UIPI**: инъекция клавиатуры/мыши в окна elevated-процессов (запущенных
   от администратора) молча блокируется Windows, если FlyStation не запущен с теми же
@@ -239,9 +244,13 @@ build-installer.ps1); версия инсталлятора берётся из 
 - **XInput: нет stall-детекта** («завис, но подключён» неотличим от idle — packet number
   не меняется в простое); `find_slot` может выбрать чужой виртуальный пад
   (Steam Input/DS4Windows). Подробно в разделе W7a.
-- **Сессии Sony — только Linux.** XInput (W7a) и Switch Pro (W7b) проверены на железе.
+- **Сессии Sony на Windows реализованы, но не проверены на железе.** DualShock 4,
+  DualSense и DualSense Edge читаются через hidapi (USB/Bluetooth, CRC32 для Bluetooth),
+  перечисляются в списке устройств, скрываются через HidHide в виртуальных режимах и
+  получают classic-rumble output report. У владельца нет Sony-контроллера, поэтому статус
+  остаётся experimental до живой проверки. XInput (W7a) и Switch Pro (W7b) проверены на железе.
   На Windows читаются Flydigi V1 (Vader 4 Pro, Vader 2/2 Pro и совместимые через
-  донгл/USB), XInput-пады и Switch Pro (в т.ч. по Bluetooth).
+  донгл/USB), XInput-пады, Switch Pro (в т.ч. по Bluetooth) и Sony.
 - **Кнопки M1–M4/C/Z/CAPTURE** не представимы в Xbox 360-репорте — маппьте их на клавиши/мышь.
   GUIDE передаётся расширенным битом ViGEm (0x0400) — проверено на железе (2026-12-17):
   HOME-кнопка даёт wButtons=0x0400 в XInputGetStateEx.
@@ -255,6 +264,7 @@ build-installer.ps1); версия инсталлятора берётся из 
 |---|---|
 | hidraw-чтение vendor-интерфейса | hidapi `windows-native` (hid.dll, чистый Rust) |
 | hidraw-чтение Switch Pro + инициализация | hidapi + та же последовательность (W7b) |
+| evdev-чтение Sony (hid-playstation) | hidapi + разбор HID-репортов DS4/DualSense (experimental) |
 | evdev-чтение XInput-пада (xpad) | XInput API (xinput1_4.dll, W7a) |
 | uinput Xbox 360 пад | ViGEmBus через ViGEmClient.dll (runtime LoadLibrary, libloading) |
 | evdev клавиатура/мышь | SendInput (таблица evdev→VK: `platform::win_keymap`) |
@@ -270,5 +280,7 @@ FF-нотификации приходят в `Arc<Mutex<Option<RumbleCommand>>>
 
 ## Дальше (после W7)
 
-W7a/W7b проверены на железе. Далее — Raw Input (физическая мышь, mouse→stick),
-подпись кода, Sony-сессии на Windows. См. [NEXT_STEPS.md](./NEXT_STEPS.md).
+W7a/W7b проверены на железе; config/LED/sleep для Flydigi V1 включены и проверены
+read-back. Далее — Raw Input (физическая мышь, mouse→stick) и живая проверка Sony-сессий,
+когда появится Sony-контроллер. Предупреждение SmartScreen для unsigned-бинарников
+принято как рабочее состояние. См. [NEXT_STEPS.md](./NEXT_STEPS.md).

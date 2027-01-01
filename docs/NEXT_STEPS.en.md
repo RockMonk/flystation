@@ -71,7 +71,7 @@
 | Overall rumble level V2 | ✅ adjustable, works |
 | LED streamlined V2 | ✅ works; the speed range was shifted slower (0 → period 28 ≈ 4× slower than before, 100 → 5 instead of 0) — **needs a repeat live check** |
 | V4P gyro axes (V1 DInput) | ✅ default signs fixed (V2/Switch Pro convention: pitch down+, yaw right+, roll right+); **needs a live re-check and removal of manual `invert_x`/`invert_y` from profiles** (§2.3) |
-| Windows regression | ⏳ owner will do it later |
+| Windows regression | ⏳ checklist in progress; on 2027-01-01 build/tests, config/LED/sleep read-back, visual LED and power-cycle persistence, real sleep/wake, and virtual XInput pad exclusion from the device list were verified |
 | Apex 4 / Vader 3 Pro / Sony | ⛔ owner has no devices — stay experimental |
 
 ## 2. Implementation plan (new from the 2026-12-21 feedback)
@@ -122,8 +122,11 @@ Live-verified (Vader 4 Pro fw 6.9.3.3, USB connection, 2026-12-26):
   journal/backups, IPC gate and queue, capability/UI, slider/draft/CLI); clippy
   `-D warnings` for linux-gnu and x86_64-pc-windows-msvc, fmt, headless GUI
   smoke — clean.
-- limitation: on Windows the timer commands are blocked by the common gate
-  (like config/LED until Windows hardware verification).
+- Windows: timer commands are enabled together with Flydigi V1 config/LED;
+  on 2027-01-01 a Vader 4 Pro verified `sleep-get`, 5 → 6 → 5 minute writes
+  with read-back, and real sleep with a 1-minute timer: the pad disconnected
+  after inactivity, reconnected after waking with the value retained, and was
+  then restored to 5 minutes.
 
 ### 2.2. Tray icon — implemented (2026-12-21, awaits a live check)
 A tray icon with right-click → Exit is implemented:
@@ -219,9 +222,10 @@ the prelude.
   xinput↔native under game FF, hide/restore with two pads, daemon stop from
   UI/CLI, re-run `packaging/windows/smoke-test.ps1`.
 - Raw Input (physical mouse, mouse→stick).
-- Code signing (binaries unsigned → SmartScreen).
-- Sony input sessions on Windows (currently Linux-only).
-- Flydigi config/LED writes on Windows — enable only after hardware verification.
+- The SmartScreen warning for unsigned binaries is accepted; code signing is not planned.
+- Live verification of Sony sessions on Windows (implemented over hidapi; needs a Sony controller).
+- Verify streamlined LED and the sleep-timer slider in the Windows UI
+  (steady LED, power-cycle persistence and real sleep/wake are already verified).
 
 ### Linux polish
 - CLI `led steady/streamlined` for V1 (CLI LED commands currently use the V2
@@ -260,4 +264,4 @@ the prelude.
 4. ~~Sleep-timer research (§2.1)~~ — implemented and hardware-verified
    (0–30 min slider / 0 = never, all values read-back, sleep/wake).
 5. In parallel: pattern export/import, V1 LED CLI, V1 motor limits.
-6. Then Windows: Raw Input, code signing, Sony sessions.
+6. Then Windows: Raw Input and live Sony session verification when a controller is available.

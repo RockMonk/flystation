@@ -325,11 +325,15 @@ impl IpcServer {
             }
             Request::Status => Response::status(self.status()),
             Request::ListDevices => {
-                let pads = crate::devices::list_connected_pads();
-                let (active_id, selected) = match self.lock_state() {
-                    Ok(s) => (s.device_path.clone(), s.selected_device.clone()),
+                let (active_id, selected, virtual_slot) = match self.lock_state() {
+                    Ok(s) => (
+                        s.device_path.clone(),
+                        s.selected_device.clone(),
+                        s.virtual_xinput_slot,
+                    ),
                     Err(msg) => return Response::error(msg),
                 };
+                let pads = crate::devices::list_connected_pads(virtual_slot);
                 let summaries = crate::devices::device_summaries(&pads, active_id.as_deref());
                 Response::devices(summaries, selected)
             }

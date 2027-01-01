@@ -11,11 +11,9 @@
 //! below (XInput pads cannot be hidden — they are not HID).
 //!
 //! Deliberate limitations (see docs/WINDOWS.md):
-//! - config/LED operations are rejected by the IPC gate until verified on
-//!   hardware on Windows (no DeviceOpRunner here at all);
-//! - no physical mouse (Raw Input) — mouse->stick is skipped;
-//! - Sony sessions are Linux-only for now.
+//! - no physical mouse (Raw Input) — mouse->stick is skipped.
 
+use crate::device_op;
 use crate::ipc::{IpcServer, SharedState};
 use crate::session_common::{
     apply_info_response, apply_pending_profile, clear_session_state, engine_from_shared,
@@ -23,6 +21,7 @@ use crate::session_common::{
     publish_output_state, record_macro_input, reject_pending_device_op, rumble_refresh_due,
     selection_requires_exit, send_release_batch, sync_output_pad,
 };
+use crate::sleep_op;
 use platform::windows::hidhide::{full_image_name_from_path, instance_path_from_hid_path, HidHide};
 use platform::windows::WindowsHotplug;
 use platform::{HotplugEvent, HotplugMonitor, OutputBackend, VirtualKeyboard, VirtualMouse};
@@ -36,20 +35,25 @@ enum PadFamily {
     #[default]
     FlydigiV1,
     SwitchPro,
+    Sony,
 }
 
 /// Device instance paths of the family's HID interfaces currently present
 /// (the physical pad exposes several; games read the gamepad ones, the daemon
 /// reads its own). HidHide blacklists instance paths, not hidapi paths.
 fn family_instance_paths(family: PadFamily) -> Vec<String> {
-    let Ok(devices) = flydigi_proto::discovery::list() else {
-        return Vec::new();
+    // Sony pads expose audio/touchpad collections besides the gamepad one;
+    // hide every interface (discovery::list only carries the gamepad one).
+    let devices = match family {
+        PadFamily::Sony => flydigi_proto::discovery::list_sony_interfaces().unwrap_or_default(),
+        _ => flydigi_proto::discovery::list().unwrap_or_default(),
     };
     devices
         .iter()
         .filter(|d| match family {
             PadFamily::FlydigiV1 => flydigi_proto::discovery::is_flydigi_v1(d.vid, d.pid),
             PadFamily::SwitchPro => flydigi_proto::switch::is_switch_pro(d.vid, d.pid),
+            PadFamily::Sony => flydigi_proto::sony::sony_kind(d.vid, d.pid).is_some(),
         })
         .filter_map(|d| instance_path_from_hid_path(&d.path))
         .collect()
@@ -80,13 +84,15 @@ fn is_family_instance_path(family: PadFamily, path: &str) -> bool {
             up.starts_with(r"HID\VID_04B4&PID_2412") || up.starts_with(r"HID\VID_37D7&")
         }
         PadFamily::SwitchPro => up.starts_with(r"HID\VID_057E&PID_2009"),
+        PadFamily::Sony => up.starts_with(r"HID\VID_054C&PID_"),
     }
 }
 
-/// Any pad family the daemon may hide — crash-leftover cleanup covers both.
+/// Any pad family the daemon may hide — crash-leftover cleanup covers all.
 fn is_managed_instance_path(path: &str) -> bool {
     is_family_instance_path(PadFamily::FlydigiV1, path)
         || is_family_instance_path(PadFamily::SwitchPro, path)
+        || is_family_instance_path(PadFamily::Sony, path)
 }
 
 /// Whether a hotplug disconnect refers to the session's own device (audit
@@ -460,6 +466,10 @@ pub fn run_daemon() -> anyhow::Result<()> {
         "flystationd starting (Windows)"
     );
 
+    // Config backup retention at startup (same as Linux); the active
+    // journal's backup is protected inside prune_backups.
+    device_op::prune_default_backups();
+
     let _instance = flystation_ipc::SingleInstance::acquire()?;
     let shared_state = Arc::new(Mutex::new(SharedState::default()));
     // The shutdown flag exists before bind: Request::Shutdown (audit
@@ -500,7 +510,8 @@ pub fn run_daemon() -> anyhow::Result<()> {
         }
         // Multi-gamepad (Phase 2): configure the user-selected pad, or the first
         // in priority order (auto). One active session at a time.
-        let pads = crate::devices::list_connected_pads();
+        let virtual_slot = shared_state.lock().ok().and_then(|s| s.virtual_xinput_slot);
+        let pads = crate::devices::list_connected_pads(virtual_slot);
         let selected = shared_state
             .lock()
             .ok()
@@ -530,6 +541,7 @@ fn run_pad_session(
     shared_state: &Arc<Mutex<SharedState>>,
     hotplug: &Arc<Mutex<WindowsHotplug>>,
 ) -> anyhow::Result<()> {
+    use flydigi_proto::sony::SonyKind;
     match pad.kind.as_str() {
         "flydigi-v1" => run_session(&pad.id, shutdown, shared_state, hotplug),
         "switch-pro" => run_switch_session(&pad.id, shutdown, shared_state, hotplug),
@@ -542,6 +554,27 @@ fn run_pad_session(
                 .ok_or_else(|| anyhow::anyhow!("неверный id XInput-пада: {}", pad.id))?;
             run_xinput_session(slot, shutdown, shared_state, hotplug)
         }
+        "dualshock4" => run_sony_session(
+            SonyKind::DualShock4,
+            &pad.id,
+            shutdown,
+            shared_state,
+            hotplug,
+        ),
+        "dualsense" => run_sony_session(
+            SonyKind::DualSense,
+            &pad.id,
+            shutdown,
+            shared_state,
+            hotplug,
+        ),
+        "dualsense-edge" => run_sony_session(
+            SonyKind::DualSenseEdge,
+            &pad.id,
+            shutdown,
+            shared_state,
+            hotplug,
+        ),
         other => {
             tracing::warn!(kind = %other, "неизвестный тип геймпада, пропуск");
             Ok(())
@@ -569,7 +602,7 @@ fn run_session_inner(
     let api = hidapi::HidApi::new()?;
     let cpath = std::ffi::CString::new(path)
         .map_err(|_| anyhow::anyhow!("путь устройства содержит NUL: {path}"))?;
-    let hid = api
+    let mut hid = api
         .open_path(&cpath)
         .map_err(|e| anyhow::anyhow!("open {path}: {e}"))?;
     let backend = platform::windows::WindowsOutput;
@@ -604,9 +637,17 @@ fn run_session_inner(
         s.device_connected = true;
         s.device_path = Some(path.to_string());
         s.device_kind = "flydigi-v1".to_string();
+        s.device_info = None;
+        s.led_summary = None;
+        s.device_summary = None;
         s.sleep_timeout_minutes = None;
         s.sleep_error = None;
         s.busy_device_op_kind = crate::ipc::DeviceOpKind::Led;
+        s.led_blob = None;
+        s.device_blob = None;
+        s.led_op_error = None;
+        s.device_cfg_error = None;
+        s.virtual_xinput_slot = None;
     }
     // Phase 2: exit this session if the user selects a different pad.
     let mut selection_seq = shared_state
@@ -638,6 +679,17 @@ fn run_session_inner(
     let mut mixer = platform::RumbleMixer::default();
     let mut current_rumble: (u8, u8, u8, u8) = (0, 0, 0, 0);
     let mut last_rumble_sent = Instant::now();
+    // Device-config operation is a step-by-step state machine: input keeps
+    // flowing between config packets (audit P3; Linux parity).
+    let mut device_op: Option<device_op::DeviceOpRunner> = None;
+    let mut sleep_op: Option<sleep_op::SleepOpRunner> = None;
+    // An unfinished write from the previous session (intent journal) is
+    // rolled back once the model is confirmed by the 0xEC response.
+    let mut recovery_op: Option<crate::ipc::DeviceConfigOp> = device_op::recovery_op();
+    let recovery_model: Option<String> = device_op::recovery_journal_model();
+    // Own virtual XInput pad slot (excluded from device enumeration).
+    let mut probe = VirtualSlotProbe::default();
+    let mut last_pad_token: Option<usize> = None;
     // Until the 0xEC response we behave as with a Vader 4 Pro (Linux parity).
     let mut v1_model = flydigi_proto::v1::V1Model::Vader4Pro;
     let mut buf = [0u8; 64];
@@ -677,9 +729,37 @@ fn run_session_inner(
         );
         publish_output_state(shared_state, &output_device, pad.is_some(), &output_error);
         hidhide.sync(&engine.profile().output_device, pad.is_some());
-        // Config/LED operations are disabled on Windows until hardware
-        // verification: drain anything queued with an explicit error.
-        reject_pending_device_op(shared_state, "Windows (до проверки на железе)");
+        sync_virtual_slot_probe(&mut probe, &mut pad, &mut last_pad_token, shared_state);
+        // Take the queued config operation from IPC: the session is the single
+        // HID owner; no second process writes to the device.
+        if device_op.is_none() && sleep_op.is_none() && recovery_op.is_none() {
+            let queued = shared_state.lock().ok().and_then(|mut s| {
+                // TTL: do not run an operation that went stale in the queue.
+                crate::ipc::expire_pending_device_op(&mut s, Instant::now());
+                if s.device_op_busy {
+                    return None;
+                }
+                let op = s.pending_device_op.take()?;
+                s.pending_device_op_queued_at = None;
+                s.device_op_busy = true;
+                let kind = op.kind();
+                s.busy_device_op_kind = kind;
+                crate::ipc::clear_device_op_error(&mut s, kind);
+                Some(op)
+            });
+            if let Some(op) = queued {
+                let now = Instant::now();
+                if op.is_sleep() {
+                    let mut runner = sleep_op::SleepOpRunner::new(op, now);
+                    runner.set_device_model(v1_model.name());
+                    sleep_op = Some(runner);
+                } else {
+                    let mut runner = device_op::DeviceOpRunner::new(op, now);
+                    runner.set_device_model(v1_model.name());
+                    device_op = Some(runner);
+                }
+            }
+        }
 
         if info_retry_due(last_info_request, Instant::now(), info_received) {
             hid.write(&flydigi_proto::v1::device_info_request())?;
@@ -734,6 +814,12 @@ fn run_session_inner(
             }
             got_any = true;
             last_input = Instant::now();
+            if let Some(runner) = device_op.as_mut() {
+                runner.feed(&buf[..n]);
+            }
+            if let Some(runner) = sleep_op.as_mut() {
+                runner.feed(&buf[..n]);
+            }
             if let Some(parsed) = flydigi_proto::v1::parse_input_model(&buf[..n], v1_model) {
                 pending_state = Some(parsed);
             } else if flydigi_proto::v1::is_info_response(&buf[..n]) {
@@ -763,9 +849,105 @@ fn run_session_inner(
             if let Some((info_buf, info_len)) = info_report {
                 apply_info_response(&info_buf[..info_len], &mut v1_model, shared_state);
                 info_received = true;
+                // Model confirmed — decide the fate of the recovery rollback.
+                if let Some(op) = recovery_op.take() {
+                    let mismatch = recovery_model
+                        .as_deref()
+                        .is_some_and(|m| m != v1_model.name());
+                    if mismatch {
+                        device_op::archive_mismatched_journal(
+                            &device_op::default_backup_dir(),
+                            recovery_model.as_deref().unwrap_or_default(),
+                            v1_model.name(),
+                        );
+                    } else {
+                        tracing::warn!(
+                            "обнаружена незавершённая запись конфига (журнал намерения), откат к бэкапу"
+                        );
+                        let kind = op.kind();
+                        let now = Instant::now();
+                        if op.is_sleep() {
+                            let mut runner = sleep_op::SleepOpRunner::new(op, now);
+                            runner.set_device_model(v1_model.name());
+                            sleep_op = Some(runner);
+                        } else {
+                            let mut runner = device_op::DeviceOpRunner::new(op, now);
+                            runner.set_device_model(v1_model.name());
+                            device_op = Some(runner);
+                        }
+                        if let Ok(mut s) = shared_state.lock() {
+                            s.device_op_busy = true;
+                            s.busy_device_op_kind = kind;
+                        }
+                    }
+                }
             }
         } else if last_input.elapsed() > STALL_TIMEOUT {
             anyhow::bail!("поток ввода завис: нет входных репортов дольше {STALL_TIMEOUT:?}");
+        }
+        // Config operation step: sending packets/checking deadlines.
+        if let Some(runner) = device_op.as_mut() {
+            if let Some(result) = runner.tick(&mut hid, Instant::now()) {
+                let is_led = runner.is_led();
+                let read_blob = runner.read_blob().map(|b| b.to_vec());
+                device_op = None;
+                if let Ok(mut s) = shared_state.lock() {
+                    s.device_op_busy = false;
+                    s.busy_device_op_kind = crate::ipc::DeviceOpKind::Led;
+                    match result {
+                        Ok(summary) => {
+                            if is_led {
+                                s.led_summary = Some(summary);
+                                if let Some(blob) = read_blob {
+                                    s.led_blob = Some(Arc::new(blob));
+                                }
+                            } else {
+                                s.device_summary = Some(summary);
+                                if let Some(blob) = read_blob {
+                                    s.device_blob = Some(Arc::new(blob));
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "операция с конфигом устройства не удалась");
+                            if is_led {
+                                s.led_op_error = Some(e);
+                                s.led_summary = None;
+                            } else {
+                                s.device_cfg_error = Some(e);
+                                s.device_summary = None;
+                            }
+                        }
+                    }
+                }
+                device_op::prune_default_backups();
+            }
+        }
+        // Sleep-timeout operation step (command 242): same loop, own runner.
+        if let Some(runner) = sleep_op.as_mut() {
+            if let Some(result) = runner.tick(&mut hid, Instant::now()) {
+                sleep_op = None;
+                if let Ok(mut s) = shared_state.lock() {
+                    s.device_op_busy = false;
+                    s.busy_device_op_kind = crate::ipc::DeviceOpKind::Led;
+                    match result {
+                        Ok(outcome) => {
+                            let minutes = match outcome {
+                                sleep_op::SleepOutcome::Read(v) => v,
+                                sleep_op::SleepOutcome::Written { minutes, .. } => minutes,
+                            };
+                            s.sleep_timeout_minutes = Some(minutes);
+                            s.sleep_error = None;
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "операция с таймером сна не удалась");
+                            s.sleep_error = Some(e);
+                            s.sleep_timeout_minutes = None;
+                        }
+                    }
+                }
+                device_op::prune_default_backups();
+            }
         }
 
         // IPC rumble + game FF from the virtual pad + combo mixing.
@@ -1030,6 +1212,7 @@ fn run_switch_session_inner(
         s.device_blob = None;
         s.led_op_error = None;
         s.device_cfg_error = None;
+        s.virtual_xinput_slot = None;
     }
     // Phase 2: exit this session if the user selects a different pad.
     let mut selection_seq = shared_state
@@ -1051,6 +1234,8 @@ fn run_switch_session_inner(
     let mut mixer = platform::RumbleMixer::default();
     let mut current_rumble = (0u16, 0u16);
     let mut last_rumble_sent = Instant::now();
+    let mut probe = VirtualSlotProbe::default();
+    let mut last_pad_token: Option<usize> = None;
     let mut buf = [0u8; 64];
 
     while !shutdown.load(Ordering::SeqCst) {
@@ -1086,6 +1271,7 @@ fn run_switch_session_inner(
         );
         publish_output_state(shared_state, &output_device, pad.is_some(), &output_error);
         hidhide.sync(&engine.profile().output_device, pad.is_some());
+        sync_virtual_slot_probe(&mut probe, &mut pad, &mut last_pad_token, shared_state);
         reject_pending_device_op(shared_state, "Switch Pro");
 
         let read_start = Instant::now();
@@ -1160,6 +1346,98 @@ fn run_switch_session_inner(
 /// Runs once per virtual-pad creation; None if the probe was not seen yet
 /// (the session loop retries with backoff — the probe moves the sticks,
 /// retrying every frame would jitter them in games, audit P3-5).
+/// Tracks the XInput slot of our own virtual ViGEm pad across a session.
+/// The probe runs with backoff after each pad creation, gives up after 10
+/// attempts, and publishes the discovered slot into `SharedState` so device
+/// enumeration hides it from the UI/switcher/auto-selection.
+#[derive(Default)]
+struct VirtualSlotProbe {
+    slot: Option<u32>,
+    attempts: u32,
+    next_at: Option<Instant>,
+    warned: bool,
+}
+
+impl VirtualSlotProbe {
+    /// Forget the slot (pad dropped or recreated): publish "no virtual pad".
+    fn reset(&mut self, shared_state: &Arc<Mutex<SharedState>>) {
+        self.slot = None;
+        self.attempts = 0;
+        self.next_at = None;
+        self.warned = false;
+        if let Ok(mut s) = shared_state.lock() {
+            if s.virtual_xinput_slot.is_some() {
+                s.virtual_xinput_slot = None;
+            }
+        }
+    }
+
+    /// Discover the slot if not known yet (a stick-only probe with backoff).
+    /// Returns the slot once known.
+    fn poll(
+        &mut self,
+        pad: &mut dyn platform::VirtualPad,
+        shared_state: &Arc<Mutex<SharedState>>,
+    ) -> Option<u32> {
+        if let Some(slot) = self.slot {
+            return Some(slot);
+        }
+        if self.attempts >= 10 {
+            return None;
+        }
+        let now = Instant::now();
+        if self.next_at.map(|t| now < t).unwrap_or(false) {
+            return None;
+        }
+        if let Some(slot) = probe_virtual_slot(pad) {
+            self.slot = Some(slot);
+            self.next_at = None;
+            tracing::info!(slot, "слот собственного виртуального XInput-пада определён");
+            if let Ok(mut s) = shared_state.lock() {
+                s.virtual_xinput_slot = Some(slot);
+            }
+            return Some(slot);
+        }
+        self.attempts += 1;
+        if self.attempts >= 10 {
+            if !self.warned {
+                self.warned = true;
+                tracing::warn!(
+                    "слот собственного виртуального пада не определён за 10 проб: \
+                     защита от чтения своего выхода и исключение из списка отключены"
+                );
+            }
+        } else {
+            let delay = Duration::from_millis(100)
+                .saturating_mul(1 << self.attempts.min(3))
+                .min(Duration::from_secs(1));
+            self.next_at = Some(Instant::now() + delay);
+        }
+        None
+    }
+}
+
+/// Reset the probe when the virtual pad is dropped or recreated, otherwise
+/// poll it while a pad exists. `token` identifies the current pad allocation.
+fn sync_virtual_slot_probe(
+    probe: &mut VirtualSlotProbe,
+    pad: &mut Option<Box<dyn platform::VirtualPad>>,
+    last_token: &mut Option<usize>,
+    shared_state: &Arc<Mutex<SharedState>>,
+) {
+    let token = pad.as_deref().map(|p| {
+        let ptr: *const dyn platform::VirtualPad = p;
+        ptr as *const () as usize
+    });
+    if token != *last_token {
+        *last_token = token;
+        probe.reset(shared_state);
+    }
+    if let Some(p) = pad.as_mut() {
+        probe.poll(p.as_mut(), shared_state);
+    }
+}
+
 fn probe_virtual_slot(pad: &mut dyn platform::VirtualPad) -> Option<u32> {
     use platform::windows::xinput;
     let probe = flydigi_proto::state::DeviceState {
@@ -1248,6 +1526,7 @@ fn run_xinput_session_inner(
         s.device_blob = None;
         s.led_op_error = None;
         s.device_cfg_error = None;
+        s.virtual_xinput_slot = None;
     }
     // Phase 2: exit this session if the user selects a different pad.
     let mut selection_seq = shared_state
@@ -1266,11 +1545,8 @@ fn run_xinput_session_inner(
     let mut last_metrics = Instant::now();
     // XInput slot of our own virtual pad, discovered by a probe right after
     // creation (ViGEm get_user_index is unreliable — see xinput.rs docs).
-    let mut virtual_slot: Option<u32> = None;
-    // Probe backoff (audit 2026-12-18, P3-5): 100 ms → 1 s between attempts,
-    // give up after 10 (the collision guard stays off, warned once).
-    let mut probe_attempts: u32 = 0;
-    let mut next_probe_at: Option<Instant> = None;
+    let mut probe = VirtualSlotProbe::default();
+    let mut last_pad_token: Option<usize> = None;
     let mut ipc_rumble_until: Option<Instant> = None;
     let mut fs = FrameState::default();
     let mut mixer = platform::RumbleMixer::default();
@@ -1307,39 +1583,24 @@ fn run_xinput_session_inner(
         // Guard: discover which slot our own virtual pad occupies (once per
         // creation). If it ever lands on the slot we read (physical reconnect
         // race), end the session instead of reading our own output.
-        if let Some(p) = pad.as_mut() {
-            if virtual_slot.is_none()
-                && probe_attempts < 10
-                && next_probe_at.map(|t| Instant::now() >= t).unwrap_or(true)
-            {
-                virtual_slot = probe_virtual_slot(p.as_mut());
-                if virtual_slot == Some(slot) {
+        {
+            let token = pad.as_deref().map(|p| {
+                let ptr: *const dyn platform::VirtualPad = p;
+                ptr as *const () as usize
+            });
+            if token != last_pad_token {
+                last_pad_token = token;
+                probe.reset(shared_state);
+            }
+            if let Some(p) = pad.as_mut() {
+                if probe.poll(p.as_mut(), shared_state) == Some(slot) {
                     tracing::warn!(
                         slot,
                         "слот XInput занят собственным виртуальным падом, перезапуск сессии"
                     );
                     return Ok(());
                 }
-                if virtual_slot.is_none() {
-                    probe_attempts += 1;
-                    if probe_attempts >= 10 {
-                        tracing::warn!(
-                            slot,
-                            "слот собственного виртуального пада не определён за 10 проб: \
-                             защита от чтения своего выхода отключена"
-                        );
-                    } else {
-                        let delay = Duration::from_millis(100)
-                            .saturating_mul(1 << probe_attempts.min(3))
-                            .min(Duration::from_secs(1));
-                        next_probe_at = Some(Instant::now() + delay);
-                    }
-                }
             }
-        } else {
-            virtual_slot = None;
-            probe_attempts = 0;
-            next_probe_at = None;
         }
         let read_start = Instant::now();
         match pad_in.read() {
@@ -1389,6 +1650,196 @@ fn run_xinput_session_inner(
             publish_metrics(shared_state, &mut metrics);
         }
     }
+    Ok(())
+}
+
+fn run_sony_session(
+    kind: flydigi_proto::sony::SonyKind,
+    path: &str,
+    shutdown: &AtomicBool,
+    shared_state: &Arc<Mutex<SharedState>>,
+    hotplug: &Arc<Mutex<WindowsHotplug>>,
+) -> anyhow::Result<()> {
+    let result = run_sony_session_inner(kind, path, shutdown, shared_state, hotplug);
+    clear_session_state(shared_state);
+    result
+}
+
+/// Sony DualShock 4 / DualSense / DualSense Edge over hidapi (Windows has no
+/// hid-playstation kernel driver): the raw HID input report is parsed by
+/// `flydigi_proto::sony::SonyHidState` into the same DeviceState the Linux
+/// evdev session produces; rumble is a classic-rumble output report (USB or
+/// Bluetooth with CRC32). Same engine/output path as the other sessions.
+fn run_sony_session_inner(
+    kind: flydigi_proto::sony::SonyKind,
+    path: &str,
+    shutdown: &AtomicBool,
+    shared_state: &Arc<Mutex<SharedState>>,
+    hotplug: &Arc<Mutex<WindowsHotplug>>,
+) -> anyhow::Result<()> {
+    use flydigi_proto::sony::SonyHidState;
+    let api = hidapi::HidApi::new()?;
+    let bluetooth = api
+        .device_list()
+        .find(|d| d.path().to_string_lossy() == path)
+        .map(|d| matches!(d.bus_type(), hidapi::BusType::Bluetooth))
+        .unwrap_or(false);
+    let cpath = std::ffi::CString::new(path)
+        .map_err(|_| anyhow::anyhow!("путь устройства содержит NUL: {path}"))?;
+    let hid = api
+        .open_path(&cpath)
+        .map_err(|e| anyhow::anyhow!("open {path}: {e}"))?;
+    let mut sony_hid = SonyHidState::new(kind, bluetooth);
+    let backend = platform::windows::WindowsOutput;
+    let mut pad: Option<Box<dyn platform::VirtualPad>> = None;
+    let mut output_device = String::new();
+    let mut output_attempt: Option<Instant> = None;
+    let mut output_error: Option<String> = None;
+    let mut keyboard: Option<Box<dyn VirtualKeyboard>> = match backend.create_keyboard() {
+        Ok(k) => Some(k),
+        Err(e) => {
+            tracing::warn!(error = %e, "виртуальная клавиатура недоступна: Key-действия профиля будут пропущены");
+            None
+        }
+    };
+    let mut mouse: Option<Box<dyn VirtualMouse>> = match backend.create_mouse() {
+        Ok(m) => Some(m),
+        Err(e) => {
+            tracing::warn!(error = %e, "виртуальная мышь недоступна: MouseButton-действия профиля будут пропущены");
+            None
+        }
+    };
+    tracing::info!("физическая мышь на Windows не читается (Raw Input — следующие этапы): mouse->stick пропущен");
+    // W4: hide every HID interface of the Sony pad in virtual modes.
+    let mut hidhide = HidHideManager::default();
+    hidhide.family = PadFamily::Sony;
+
+    let kind_name = kind.connected_kind();
+    if let Ok(mut s) = shared_state.lock() {
+        s.device_connected = true;
+        s.device_path = Some(path.to_string());
+        s.device_kind = kind_name.to_string();
+        s.device_info = None;
+        s.led_summary = None;
+        s.device_summary = None;
+        s.sleep_timeout_minutes = None;
+        s.sleep_error = None;
+        s.busy_device_op_kind = crate::ipc::DeviceOpKind::Led;
+        s.led_blob = None;
+        s.device_blob = None;
+        s.led_op_error = None;
+        s.device_cfg_error = None;
+        s.virtual_xinput_slot = None;
+    }
+    // Phase 2: exit this session if the user selects a different pad.
+    let mut selection_seq = shared_state
+        .lock()
+        .map(|s| s.device_selection_seq)
+        .unwrap_or(0);
+    let (mut engine, mut applied_profile_toml) = engine_from_shared(shared_state);
+    tracing::info!(
+        profile = %engine.profile().name,
+        kind = kind_name,
+        bluetooth,
+        path,
+        "Sony passthrough активен (hidapi + ViGEm/SendInput)"
+    );
+
+    const STALL_TIMEOUT: Duration = Duration::from_secs(3);
+    const METRICS_INTERVAL: Duration = Duration::from_secs(1);
+    let mut metrics = platform::LatencyMetrics::new();
+    let mut last_input = Instant::now();
+    let mut last_metrics = Instant::now();
+    let mut ipc_rumble_until: Option<Instant> = None;
+    let mut fs = FrameState::default();
+    let mut mixer = platform::RumbleMixer::default();
+    let mut probe = VirtualSlotProbe::default();
+    let mut last_pad_token: Option<usize> = None;
+    let mut buf = [0u8; 128];
+
+    while !shutdown.load(Ordering::SeqCst) {
+        if selection_requires_exit(shared_state, &mut selection_seq, path) {
+            tracing::info!(
+                kind = kind_name,
+                "выбран другой геймпад — завершаю сессию Sony (Windows)"
+            );
+            break;
+        }
+        if let Ok(mut hp) = hotplug.lock() {
+            while let Some(ev) = hp.next_event() {
+                if let HotplugEvent::Disconnected { path: ev_path, .. } = ev {
+                    if disconnect_is_session_device(&ev_path, path) {
+                        tracing::info!("устройство отключено (WM_DEVICECHANGE), завершение сессии");
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        if let Some(batch) =
+            apply_pending_profile(&mut engine, &mut applied_profile_toml, shared_state)
+        {
+            send_release_batch(&batch, &mut keyboard, &mut mouse, false);
+        }
+        sync_output_pad(
+            &backend,
+            &mut pad,
+            &mut output_device,
+            &engine.profile().output_device,
+            &mut output_attempt,
+            &mut output_error,
+        );
+        publish_output_state(shared_state, &output_device, pad.is_some(), &output_error);
+        hidhide.sync(&engine.profile().output_device, pad.is_some());
+        sync_virtual_slot_probe(&mut probe, &mut pad, &mut last_pad_token, shared_state);
+        reject_pending_device_op(shared_state, kind.name());
+
+        let read_start = Instant::now();
+        let n = hid.read_timeout(&mut buf, 5)?;
+        if n > 0 {
+            if let Some(mut s) = sony_hid.parse_input(&buf[..n]) {
+                last_input = Instant::now();
+                process_frame(
+                    shared_state,
+                    &mut engine,
+                    &mut s,
+                    &mut fs,
+                    &mut keyboard,
+                    &mut mouse,
+                    &mut pad,
+                    &mut mixer,
+                    &mut metrics,
+                    read_start,
+                )?;
+            }
+        } else if last_input.elapsed() > STALL_TIMEOUT {
+            anyhow::bail!(
+                "поток {} завис: нет входных HID-репортов дольше {STALL_TIMEOUT:?}",
+                kind.name()
+            );
+        }
+
+        // IPC rumble + game FF + combo mixing → classic rumble output report.
+        poll_ipc_rumble(shared_state, &mut mixer, &mut ipc_rumble_until);
+        if let Some(cmd) = pad
+            .as_mut()
+            .and_then(|p| p.poll_ff().transpose())
+            .transpose()?
+        {
+            mixer.set_ff(cmd);
+        }
+        mixer.set_level(engine.profile().rumble_level);
+        if let Some(cmd) = mixer.poll(Instant::now()) {
+            let (l, r) = platform::windows::xinput::rumble_motors(cmd);
+            let report = sony_hid.rumble_report((l >> 8) as u8, (r >> 8) as u8);
+            hid.write(&report)?;
+        }
+        if last_metrics.elapsed() >= METRICS_INTERVAL {
+            last_metrics = Instant::now();
+            publish_metrics(shared_state, &mut metrics);
+        }
+    }
+    let stop = sony_hid.rumble_report(0, 0);
+    let _ = hid.write(&stop);
     Ok(())
 }
 
@@ -1472,6 +1923,22 @@ mod tests {
         assert!(is_managed_instance_path(r"HID\VID_057E&PID_2009\x"));
         assert!(is_managed_instance_path(r"HID\VID_04B4&PID_2412&MI_02\x"));
         assert!(!is_managed_instance_path(r"HID\VID_045E&PID_028E\01"));
+    }
+
+    #[test]
+    fn sony_instance_paths_recognized_and_managed_cleanup_covers_them() {
+        let s = PadFamily::Sony;
+        assert!(is_family_instance_path(
+            s,
+            r"HID\VID_054C&PID_05C4&MI_03\7&abc&0&0000"
+        ));
+        assert!(is_family_instance_path(
+            s,
+            r"HID\VID_054C&PID_0CE6&COL02\8&xyz&0&0001"
+        ));
+        assert!(!is_family_instance_path(s, r"HID\VID_04B4&PID_2412\x"));
+        assert!(!is_family_instance_path(s, r"HID\VID_057E&PID_2009\x"));
+        assert!(is_managed_instance_path(r"HID\VID_054C&PID_09CC\x"));
     }
 
     #[test]

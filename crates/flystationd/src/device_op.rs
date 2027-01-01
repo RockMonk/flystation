@@ -63,9 +63,21 @@ pub trait ConfigIo {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize>;
 }
 
+#[cfg(target_os = "linux")]
 impl ConfigIo for platform::linux::HidRaw {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         platform::linux::HidRaw::write(self, data)
+    }
+}
+
+/// Windows (and cross-platform hidapi) transport: the session owns the same
+/// hidapi handle for input and config packets, so there is still a single
+/// owner of the HID interface. hidapi takes the report ID as byte 0 and pads
+/// short writes to the HID output report length itself.
+impl ConfigIo for hidapi::HidDevice {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        hidapi::HidDevice::write(self, data)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
     }
 }
 

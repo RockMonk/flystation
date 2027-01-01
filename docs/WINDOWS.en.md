@@ -1,6 +1,6 @@
 # FlyStation on Windows — port status and instructions
 
-> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) verified on hardware; W6 (installer) built and verified locally; W7a (XInput) and W7b (Switch Pro over Bluetooth) hardware-verified.
+> Stages W0–W2 implemented and verified on Windows 11 (2026-12-17); W3 (rumble/FF), W4 (HidHide), W5 (WM_DEVICECHANGE hotplug) verified on hardware; W6 (installer) built and verified locally; W7a (XInput) and W7b (Switch Pro over Bluetooth) hardware-verified. On 2027-01-01, Flydigi V1 config/LED/sleep were enabled and verified on a Vader 4 Pro, including read-back, visual LED colour, persistence after a power-cycle, and real sleep/wake; Sony sessions were implemented over hidapi but remain unverified without a physical Sony controller.
 > Russian original: [WINDOWS.md](./WINDOWS.md). Overall plan: [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
 
 ## What is implemented (W0–W2)
@@ -217,7 +217,7 @@ same as Linux):
 - HidHide hides `HID\VID_057E&PID_2009` in virtual modes (HidHideManager generalized
   for the Flydigi/Switch families; crash-leftover cleanup covers both).
 - WM_DEVICECHANGE hotplug extended to `057e:2009` — instant disconnect.
-- Config/LED operations are rejected (as for all Windows sessions).
+- Flydigi config/LED operations are rejected: the Switch Pro has no Flydigi config. They are enabled for Flydigi V1 (see limitations below).
 
 ## Known W1–W4 limitations
 
@@ -227,8 +227,14 @@ same as Linux):
   persistent blacklist, restored on native/graceful exit. ⚠️ On a force-kill (TerminateProcess)
   Drop does not run — the pad stays hidden until the next daemon start, which cleans Flydigi
   leftovers from the blacklist.
-- **Config/LED writes are disabled on Windows** until verified on hardware (the IPC gate rejects
-  every config operation, including blob reads). Same safety model as unverified models on Linux.
+- **Flydigi V1 config/LED/sleep are enabled on Windows** with the same safety model as Linux
+  (backup, intent journal, read-back, rollback on mismatch). Verified on a Vader 4 Pro on
+  2027-01-01: 500-byte LED blob and 840-byte main config reads, LED steady `#00FF00` at
+  brightness 80 with read-back, and sleep-timer read plus 5 → 6 → 5 minute writes with
+  read-back. The owner visually confirmed steady green lighting and that the colour
+  survived turning the pad off and on. Real sleep was also verified: with a 1-minute
+  timer the pad disconnected after inactivity, reconnected after waking, retained the
+  1-minute value, and was then restored to 5 minutes.
 - **The physical mouse is not read** (Raw Input not ported): mouse→stick is skipped.
 - **SendInput and UIPI**: keyboard/mouse injection into windows of elevated processes
   (run as administrator) is silently blocked by Windows unless FlyStation runs with the
@@ -237,9 +243,13 @@ same as Linux):
 - **XInput: no stall detection** (a "hung but connected" pad is indistinguishable from
   idle — the packet number does not change); `find_slot` may pick a foreign virtual pad
   (Steam Input/DS4Windows). Details in the W7a section.
-- **Sony sessions are Linux-only.** XInput (W7a) and Switch Pro (W7b) are hardware-verified.
-  On Windows the Flydigi V1 family (Vader 4 Pro, Vader 2/2 Pro and compatibles via
-  dongle/USB), XInput pads and Switch Pro controllers (incl. Bluetooth) are read.
+- **Sony sessions are implemented on Windows but not hardware-verified.** DualShock 4,
+  DualSense and DualSense Edge are read via hidapi (USB/Bluetooth, CRC32 for Bluetooth),
+  listed as devices, hidden through HidHide in virtual modes, and sent classic-rumble
+  output reports. The owner has no Sony controller, so the status remains experimental
+  until a live check. XInput (W7a) and Switch Pro (W7b) are hardware-verified. On Windows
+  the Flydigi V1 family (Vader 4 Pro, Vader 2/2 Pro and compatibles via dongle/USB),
+  XInput pads, Switch Pro controllers (incl. Bluetooth) and Sony controllers are read.
 - **M1–M4/C/Z/CAPTURE buttons** are not representable in the Xbox 360 report — map them to keys/mouse.
   GUIDE is sent via the ViGEm extension bit (0x0400) — verified on hardware (2026-12-17):
   the HOME button yields wButtons=0x0400 in XInputGetStateEx.
@@ -253,6 +263,7 @@ same as Linux):
 |---|---|
 | hidraw read of the vendor interface | hidapi `windows-native` (hid.dll, pure Rust) |
 | hidraw read of Switch Pro + init | hidapi + the same sequence (W7b) |
+| evdev read of Sony (hid-playstation) | hidapi + DS4/DualSense HID report parsing (experimental) |
 | evdev read of the XInput pad (xpad) | XInput API (xinput1_4.dll, W7a) |
 | uinput Xbox 360 pad | ViGEmBus via ViGEmClient.dll (runtime LoadLibrary, libloading) |
 | evdev keyboard/mouse | SendInput (evdev→VK table: `platform::win_keymap`) |
@@ -268,5 +279,7 @@ FF notifications land in an `Arc<Mutex<Option<RumbleCommand>>>` and are taken by
 
 ## Next (after W7)
 
-W7a/W7b are hardware-verified. Next — Raw Input (physical mouse, mouse→stick),
-code signing, Sony sessions on Windows. See [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).
+W7a/W7b are hardware-verified; Flydigi V1 config/LED/sleep are enabled and
+read-back-verified. Next — Raw Input (physical mouse, mouse→stick) and a live Sony
+session check when a Sony controller is available. The SmartScreen warning for unsigned
+binaries is accepted as the working state. See [NEXT_STEPS.en.md](./NEXT_STEPS.en.md).

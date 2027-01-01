@@ -75,8 +75,6 @@ pub struct PendingProfile {
 /// on the same hidraw as input, so there are no two owners of the HID.
 /// Reads/writes take seconds, so the IPC response is immediate, and
 /// the result appears in led_summary/device_summary/device_op_error.
-/// On Windows the whole config path is gated off until hardware
-/// verification, so the payload fields are legitimately unread there.
 /// Which device setting an operation belongs to: determines the result/error
 /// slot in SharedState and the cleanup message on disconnect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -88,7 +86,6 @@ pub enum DeviceOpKind {
 }
 
 #[derive(Debug, Clone)]
-#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub enum DeviceConfigOp {
     ReadLed,
     ReadDevice,
@@ -159,12 +156,10 @@ impl DeviceConfigOp {
 
     /// LED operation (true) or main config/sleep (false). Kept for the blob
     /// runner and legacy tests; new routing uses [`DeviceConfigOp::kind`].
-    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn is_led(&self) -> bool {
         self.kind() == DeviceOpKind::Led
     }
 
-    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn is_sleep(&self) -> bool {
         self.kind() == DeviceOpKind::Sleep
     }
@@ -238,6 +233,10 @@ pub struct SharedState {
     pub applied_output_device: String,
     /// Whether the session currently owns a live virtual pad.
     pub virtual_pad_present: bool,
+    /// XInput slot occupied by the session's own virtual ViGEm pad (Windows).
+    /// Excluded from `list_connected_pads` so the UI/switcher never offers it
+    /// as a physical gamepad; cleared when the session/pad ends.
+    pub virtual_xinput_slot: Option<u32>,
     /// Last virtual-pad creation error, until the next successful sync.
     pub output_error: Option<String>,
 }
@@ -252,7 +251,6 @@ pub fn record_device_op_error(s: &mut SharedState, kind: DeviceOpKind, msg: Stri
 }
 
 /// Clear the operation error slot matching its kind.
-#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn clear_device_op_error(s: &mut SharedState, kind: DeviceOpKind) {
     match kind {
         DeviceOpKind::Led => s.led_op_error = None,
@@ -284,35 +282,20 @@ pub fn expire_pending_device_op(s: &mut SharedState, now: Instant) {
 /// Gate for queuing an operation: the connected device must specifically be
 /// a Flydigi V1 (Switch/XInput sessions do not perform operations).
 pub(crate) fn device_op_gate_error(s: &SharedState) -> Option<String> {
-    // Windows port safety rule: config/LED blob operations stay disabled on
-    // Windows until verified on real hardware there (same policy as unverified
-    // models on Linux). Reads included: the Windows session has no config
-    // operation runner at all.
-    #[cfg(target_os = "windows")]
-    {
-        let _ = s;
-        Some(
-            "операции с конфигом и LED на Windows отключены до проверки на железе (Фаза 9)"
-                .to_string(),
-        )
+    if !s.device_connected {
+        return Some("устройство не подключено: операция с конфигом недоступна".to_string());
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        if !s.device_connected {
-            return Some("устройство не подключено: операция с конфигом недоступна".to_string());
-        }
-        if s.device_kind != "flydigi-v1" {
-            return Some(format!(
-                "операции с конфигом недоступны для {} (только Flydigi V1)",
-                if s.device_kind.is_empty() {
-                    "неизвестного типа устройства"
-                } else {
-                    s.device_kind.as_str()
-                }
-            ));
-        }
-        None
+    if s.device_kind != "flydigi-v1" {
+        return Some(format!(
+            "операции с конфигом недоступны для {} (только Flydigi V1)",
+            if s.device_kind.is_empty() {
+                "неизвестного типа устройства"
+            } else {
+                s.device_kind.as_str()
+            }
+        ));
     }
+    None
 }
 
 /// V1 model from the last device info response. None — no response yet

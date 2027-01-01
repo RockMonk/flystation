@@ -101,13 +101,44 @@ pub fn switch_path(devices: &[FoundDevice]) -> Option<String> {
         .map(|d| d.path.clone())
 }
 
-/// Enumerates connected Flydigi devices and Switch Pro Controllers.
-pub fn list() -> Result<Vec<FoundDevice>, Error> {
+/// Sony controllers expose several HID interfaces (gamepad, audio, touchpad).
+/// Pick the gamepad collection: Generic Desktop / Game Pad (0x0001/0x0005),
+/// falling back to any Generic Desktop collection when the backend reports a
+/// non-standard usage, and finally to all candidates if usage pages are
+/// unavailable (Linux libusb backends).
+pub fn sony_devices(devices: &[FoundDevice]) -> Vec<&FoundDevice> {
+    let all: Vec<&FoundDevice> = devices
+        .iter()
+        .filter(|d| crate::sony::sony_kind(d.vid, d.pid).is_some())
+        .collect();
+    let gamepad: Vec<&FoundDevice> = all
+        .iter()
+        .copied()
+        .filter(|d| d.usage_page == 0x0001 && d.usage == 0x0005)
+        .collect();
+    if !gamepad.is_empty() {
+        return gamepad;
+    }
+    let generic: Vec<&FoundDevice> = all
+        .iter()
+        .copied()
+        .filter(|d| d.usage_page == 0x0001)
+        .collect();
+    if !generic.is_empty() {
+        return generic;
+    }
+    all
+}
+
+/// Every HID interface of connected Sony controllers (gamepad, audio and
+/// touchpad collections alike). Used by HidHide on Windows to hide the whole
+/// physical pad while a virtual one is active.
+pub fn list_sony_interfaces() -> Result<Vec<FoundDevice>, Error> {
     let api = hidapi::HidApi::new()?;
     let mut out = Vec::new();
     for d in api.device_list() {
         let (vid, pid) = (d.vendor_id(), d.product_id());
-        if is_flydigi(vid, pid) || crate::switch::is_switch_pro(vid, pid) {
+        if crate::sony::sony_kind(vid, pid).is_some() {
             out.push(FoundDevice {
                 vid,
                 pid,
@@ -119,6 +150,34 @@ pub fn list() -> Result<Vec<FoundDevice>, Error> {
             });
         }
     }
+    Ok(out)
+}
+
+/// Enumerates connected Flydigi devices, Switch Pro Controllers and the
+/// gamepad HID interface of Sony controllers (DS4/DualSense/Edge).
+pub fn list() -> Result<Vec<FoundDevice>, Error> {
+    let api = hidapi::HidApi::new()?;
+    let mut out = Vec::new();
+    let mut sony = Vec::new();
+    for d in api.device_list() {
+        let (vid, pid) = (d.vendor_id(), d.product_id());
+        let dev = FoundDevice {
+            vid,
+            pid,
+            path: d.path().to_string_lossy().into_owned(),
+            interface: d.interface_number(),
+            usage_page: d.usage_page(),
+            usage: d.usage(),
+            product: d.product_string().map(|s| s.to_owned()),
+        };
+        if is_flydigi(vid, pid) || crate::switch::is_switch_pro(vid, pid) {
+            out.push(dev);
+        } else if crate::sony::sony_kind(vid, pid).is_some() {
+            sony.push(dev);
+        }
+    }
+    let filtered: Vec<FoundDevice> = sony_devices(&sony).into_iter().cloned().collect();
+    out.extend(filtered);
     Ok(out)
 }
 

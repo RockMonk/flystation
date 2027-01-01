@@ -495,19 +495,10 @@ fn led_v1_branch_honors_the_device_op_gate() {
         },
     ] {
         let resp = server.dispatch(req);
-        if cfg!(target_os = "windows") {
-            assert!(
-                !resp.ok,
-                "Windows: LED-операция должна быть запрещена гейтом"
-            );
-            assert!(resp.error.unwrap_or_default().contains("Windows"));
-            assert!(server.state.lock().unwrap().pending_device_op.is_none());
-        } else {
-            assert!(resp.ok, "Linux: Vader 2 LED разрешён: {:?}", resp.error);
-            assert!(server.state.lock().unwrap().pending_device_op.is_some());
-            // Free the slot for the next request in the loop.
-            server.state.lock().unwrap().pending_device_op = None;
-        }
+        assert!(resp.ok, "Vader 2 LED разрешён: {:?}", resp.error);
+        assert!(server.state.lock().unwrap().pending_device_op.is_some());
+        // Free the slot for the next request in the loop.
+        server.state.lock().unwrap().pending_device_op = None;
     }
     std::fs::remove_dir_all(&dir).ok();
     // A disconnected device is blocked on every OS: the V1 branch must
@@ -605,7 +596,6 @@ fn select_device_auto_clears_selection() {
 }
 
 #[test]
-#[cfg(not(target_os = "windows"))]
 fn sleep_gate_allows_only_vader4_pro() {
     // Vader 4 Pro (device_type 85/91/105) — allowed; Vader 2 / Apex 4 /
     // Vader 3 Pro / unknown — refused, since only f4's status layout
@@ -642,7 +632,6 @@ fn sleep_gate_allows_only_vader4_pro() {
 }
 
 #[test]
-#[cfg(not(target_os = "windows"))]
 fn sleep_requests_validate_gate_and_queue_one_op() {
     let (server, dir) = test_ipc_server(
         "sleep-queue",
@@ -724,7 +713,6 @@ fn sleep_requests_validate_gate_and_queue_one_op() {
 }
 
 #[test]
-#[cfg(not(target_os = "windows"))]
 fn config_write_gate_blocks_new_models_and_unknown_model() {
     // Vader 4 Pro and unknown V1 devices: writes allowed
     // (previous behavior).
@@ -764,20 +752,6 @@ fn config_write_gate_blocks_new_models_and_unknown_model() {
     let mut off = state_with_device_type(Some(85));
     off.device_connected = false;
     assert!(device_op_write_gate_error(&off).is_some());
-}
-
-/// Windows safety rule: every config/LED operation is blocked until the
-/// write path is verified on real hardware there — even for models whose
-/// Linux layout is confirmed.
-#[test]
-#[cfg(target_os = "windows")]
-fn windows_blocks_all_config_operations() {
-    for t in [Some(85u16), Some(22), Some(84), None] {
-        let s = state_with_device_type(t);
-        assert!(device_op_gate_error(&s).is_some());
-        assert!(device_op_write_gate_error(&s).is_some());
-        assert!(device_op_sleep_gate_error(&s).is_some());
-    }
 }
 
 #[test]

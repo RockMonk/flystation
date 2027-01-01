@@ -3693,3 +3693,50 @@ CI: run 52537061465 (main) и run 52537072165 (тег v0.3.5-alpha), head
   README RU/EN + WINDOWS.md; версия 0.3.5-alpha подтверждена в README внутри
   ZIP и в Linux CLI. Ранее собранные до исправления zbus артефакты в релиз
   не включались.
+
+2027-01-01 — Windows: config/LED/sleep для Flydigi V1, исключение виртуального XInput-пада, Sony-сессии через hidapi
+Файлы:
+  - crates/flydigi-proto/src/discovery.rs, crates/flydigi-proto/src/sony.rs
+  - crates/flystationd/src/device_op.rs, crates/flystationd/src/devices.rs
+  - crates/flystationd/src/ipc/server.rs, crates/flystationd/src/ipc/state.rs,
+    crates/flystationd/src/ipc/tests.rs
+  - crates/flystationd/src/main.rs, crates/flystationd/src/session_common.rs,
+    crates/flystationd/src/windows_session.rs
+  - docs/WINDOWS.md, docs/WINDOWS.en.md, docs/WINDOWS-TESTS.md,
+    docs/NEXT_STEPS.md, docs/NEXT_STEPS.en.md, FIXES.txt
+Изменение:
+  - Собственный виртуальный ViGEm-пад больше не попадает в список устройств:
+    сессии V1/Switch/XInput/Sony определяют его XInput-слот probe-репортом
+    (VirtualSlotProbe с backoff и сбросом при смене/пропаже пада), публикуют
+    слот в SharedState, а перечисление устройств исключает этот слот.
+    В XInput-сессии сохранена защита от чтения собственного выхода.
+  - Для Flydigi V1 на Windows снят общий гейт config/LED/sleep: V1-сессия
+    выполняет DeviceOpRunner/SleepOpRunner в том же HID-цикле, что и Linux,
+    включая очередь IPC с TTL, recovery journal/rollback при несовпадении
+    модели, публикацию summary/blob/ошибок и prune бэкапов при старте и после
+    операций. ConfigIo реализован для hidapi::HidDevice.
+  - Sony DualShock 4 / DualSense / DualSense Edge портированы на Windows через
+    hidapi без hid-playstation: перечисление gamepad-интерфейсов Sony,
+    разбор USB/Bluetooth input-репортов (включая CRC32), classic-rumble output,
+    HidHide для физических интерфейсов Sony и общий engine/output path.
+    Живой проверки нет: у владельца отсутствует Sony-контроллер, статус
+    остаётся experimental.
+  - Решение по SmartScreen зафиксировано: предупреждение для unsigned-
+    бинарников принято, подпись кода не планируется.
+Проверка:
+  - cargo test --workspace — OK; cargo fmt --all -- --check — OK;
+    cargo build --workspace --release — OK.
+  - Железо Windows 11, Vader 4 Pro через донгл 04b4:2412: список устройств
+    содержит только активный Flydigi VADER4, лишнего XInput-пада нет;
+    демон держит 1000 Гц, p50 около 999 мкс, виртуальный пад создан.
+  - LED: чтение блоба 500 Б; запись steady #00FF00 с яркостью 80 применена
+    и подтверждена read-back, создан бэкап LED-конфига.
+  - Основной конфиг: чтение 840 Б успешно.
+  - Таймер сна: исходные 5 минут прочитаны, запись 6 минут подтверждена
+    read-back, затем значение возвращено на 5 минут и снова подтверждено.
+  - Вручную подтверждено владельцем: подсветка ровная зелёная, цвет сохранился
+    после выключения и включения пада. Реальный сон на Windows проверен:
+    таймер 1 минута, пад отключился после бездействия, после пробуждения
+    переподключился и сохранил значение 1 минута; затем таймер возвращён
+    на 5 минут с read-back, демон снова показывает 1000 Гц.
+  - Не проверена только живая Sony-сессия: нужен физический Sony-контроллер.

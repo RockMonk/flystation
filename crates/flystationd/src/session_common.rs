@@ -84,6 +84,7 @@ pub fn clear_session_state(shared_state: &Arc<Mutex<SharedState>>) {
         s.active_profile_stem = None;
         s.applied_output_device = String::new();
         s.virtual_pad_present = false;
+        s.virtual_xinput_slot = None;
         s.output_error = None;
         // Device disconnect lifts the output mute (protection against getting stuck).
         s.output_mute_until_ms = None;

@@ -15,6 +15,9 @@
   (2026-12-17/18): hidapi-чтение V1, ViGEmBus Xbox 360, SendInput, HidHide,
   WM_DEVICECHANGE hotplug, named-pipe IPC, XInput- и Switch Pro-сессии,
   инсталлятор Inno Setup + portable ZIP. Аудит 2026-12-18 закрыт этапами A/B/C.
+  2027-01-01 включены config/LED/sleep для Flydigi V1 (read-back проверен на
+  Vader 4 Pro), собственный виртуальный XInput-пад исключён из списка устройств,
+  Sony-сессии реализованы через hidapi, но без живого Sony-пада остаются experimental.
   Подробности: [WINDOWS.md](./WINDOWS.md).
 - **Релиз v0.3.0-alpha** — один комбинированный (Linux AppImage + Windows
   zip + Setup.exe), помечен Latest, описание RU/EN + SHA256 + секция
@@ -74,7 +77,7 @@
 | Общий уровень вибрации V2 | ✅ настраивается, работает |
 | LED streamlined V2 | ✅ работает; диапазон скоростей сдвинут медленнее (0 → period 28 ≈ 4× медленнее прежнего, 100 → 5 вместо 0) — повторная живая проверка 2027-01-01: ✅ ок |
 | Оси gyro V4P (V1 DInput) | ✅ знаки по умолчанию исправлены (конвенция V2/Switch Pro: pitch вниз+, yaw вправо+, roll вправо+); **нужна живая перепроверка и удаление ручных `invert_x`/`invert_y` из профилей** (п. 2.3) |
-| Windows-регресс | ⏳ чеклист составлен: [WINDOWS-TESTS.md](./WINDOWS-TESTS.md) |
+| Windows-регресс | ⏳ чеклист: [WINDOWS-TESTS.md](./WINDOWS-TESTS.md); 2027-01-01 закрыты сборка/тесты, config/LED/sleep read-back, визуальный LED и power-cycle, реальный сон/пробуждение и исключение виртуального XInput-пада из списка |
 | Apex 4 / Vader 3 Pro / Sony | ⛔ у владельца нет устройств — остаются experimental |
 
 ### Живые проверки владельца 2027-01-01 (Linux, итог)
@@ -138,8 +141,11 @@
   Разбивка по крейтам (`cargo test --workspace` на Linux): flydigi-proto 73,
   flystation-cli 11, flystationd 73, flystation-ipc 19, flystation-ui 191,
   input-engine 193, platform 45, vdev 1, прочие цели 16 — итого 622.
-- ограничение: на Windows команды таймера заблокированы общим гейтом (как
-  config/LED до проверки на железе Windows).
+- Windows: команды таймера включены вместе с config/LED для Flydigi V1;
+  2027-01-01 на Vader 4 Pro проверены `sleep-get`, запись 5 → 6 → 5 минут
+  с read-back и реальный сон при таймере 1 минута: пад отключился после
+  бездействия, после пробуждения переподключился и сохранил значение,
+  затем таймер возвращён на 5 минут.
 
 ### 2.2. Tray-иконка — реализовано (2026-12-21); Linux проверено 2027-01-01
 Значок в трее с выходом через ПКМ реализован:
@@ -235,9 +241,10 @@ omit-last (48/49) + `SaveFlashConfig` 80/3 — цвет после power-cycle �
   игровым FF, скрытие/возврат с двумя падами, остановка демона из UI/CLI,
   повторный `packaging/windows/smoke-test.ps1`.
 - Raw Input (физическая мышь, mouse→stick).
-- Подпись кода (бинарники unsigned → SmartScreen).
-- Sony-сессии ввода на Windows (сейчас только Linux).
-- Запись конфига/LED Flydigi на Windows — включить только после проверки на железе.
+- Предупреждение SmartScreen для unsigned-бинарников принято; подпись кода не планируется.
+- Живая проверка Sony-сессий на Windows (реализованы через hidapi; нужен Sony-контроллер).
+- Проверка streamlined LED и слайдера таймера сна в UI на Windows
+  (steady LED, power-cycle и реальный сон/пробуждение уже проверены).
 
 ### Полировка Linux
 - CLI `led steady/streamlined` для V1 (сейчас CLI LED-команды работают с
@@ -277,4 +284,4 @@ omit-last (48/49) + `SaveFlashConfig` 80/3 — цвет после power-cycle �
 4. ~~Исследование таймера сна (п. 2.1)~~ — реализовано и проверено на железе
    (слайдер 0–30 мин / 0 = никогда, все значения read-back, сон/пробуждение).
 5. Параллельно: экспорт/импорт паттернов, CLI LED для V1, лимиты моторов V1.
-6. Далее Windows: Raw Input, подпись кода, Sony-сессии.
+6. Далее Windows: Raw Input и живая проверка Sony-сессий при наличии контроллера.

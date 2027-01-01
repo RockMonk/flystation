@@ -9,7 +9,6 @@
 //! windows_session.rs and docs/WINDOWS.md. Config writes stay disabled there
 //! until verified on hardware.
 
-#[cfg(target_os = "linux")]
 mod device_op;
 mod devices;
 #[cfg(target_os = "linux")]
@@ -17,7 +16,6 @@ mod hid_visibility;
 mod ipc;
 mod logging;
 mod session_common;
-#[cfg(target_os = "linux")]
 mod sleep_op;
 #[cfg(target_os = "windows")]
 mod windows_session;
@@ -89,7 +87,7 @@ fn run_daemon() -> anyhow::Result<()> {
         // the user-selected one, or the first in priority order (auto). One
         // active session at a time; SelectDevice makes the current session exit
         // so this loop re-selects the chosen pad.
-        let pads = crate::devices::list_connected_pads();
+        let pads = crate::devices::list_connected_pads(None);
         let selected = shared_state
             .lock()
             .ok()
