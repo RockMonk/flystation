@@ -77,7 +77,7 @@ impl ConfigIo for platform::linux::HidRaw {
 impl ConfigIo for hidapi::HidDevice {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         hidapi::HidDevice::write(self, data)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+            .map_err(|e| std::io::Error::other(e.to_string()))
     }
 }
 

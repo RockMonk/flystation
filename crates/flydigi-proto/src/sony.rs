@@ -755,7 +755,7 @@ mod tests {
         r[b + 1] = 0; // ly min
         r[b + 2] = 128;
         r[b + 3] = 128;
-        r[b + 4] = 0x00 | 0x20 | 0x10; // hat Up (0) + Cross + Square
+        r[b + 4] = 0x20 | 0x10; // hat Up (0) + Cross + Square
         r[b + 5] = 0x01 | 0x20 | 0x40; // L1 + Options + L3
         r[b + 6] = 0x01; // PS Home
         r[b + 7] = 200; // L2
